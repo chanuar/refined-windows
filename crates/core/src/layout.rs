@@ -30,6 +30,10 @@ impl Dpi {
         Self(dots_per_inch)
     }
 
+    pub const fn value(self) -> u32 {
+        self.0
+    }
+
     pub fn to_pixels(self, device_independent: u32) -> i32 {
         let scaled = (u64::from(device_independent) * u64::from(self.0) + 48) / 96;
         i32::try_from(scaled).unwrap_or(i32::MAX)
