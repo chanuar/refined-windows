@@ -1,6 +1,6 @@
 # Refined Windows
 
-Native Windows 11 app in Rust that draws glass pills (GitHub, Codex and Claude limits, system, media) over the taskbar band, with a panel per pill. More Windows improvements may follow as optional modules, so avoid baking "bar" into names. Status: design only, no code yet.
+Native Windows 11 app in Rust that draws glass pills (GitHub, Codex and Claude limits, system, media) over the taskbar band, with a panel per pill. More Windows improvements may follow as optional modules, so avoid baking "bar" into names. Status: early development.
 
 ## Where code will belong
 
@@ -15,8 +15,12 @@ Keep these boundaries. The UI thread never blocks on I/O.
 
 ## Code style
 
-- Self-explanatory code: clear names and short functions instead of comments.
-- Comment only what the code cannot say, such as why a Windows API workaround is needed. No comments that restate the code, no commented-out code, no section banners.
+Full rules in `CONTRIBUTING.md`. The ones agents break most:
+
+- Self-explanatory code: clear names and short functions instead of comments. Comment only what the code cannot say. No comments that restate the code, no commented-out code, no section banners.
+- Every `unsafe` block needs a `// SAFETY:` comment. `unsafe` is forbidden in `core` and `sources`.
+- No `unwrap`, `todo!`, `dbg!` outside tests. Lint exceptions use `#[expect(lint, reason = "...")]`, never `#[allow]`.
+- Do not add dependencies or change `rust-toolchain.toml`, lint levels or `deny.toml` without saying why.
 
 ## Contracts
 
@@ -25,6 +29,16 @@ Keep these boundaries. The UI thread never blocks on I/O.
 - Timestamps from sources are Unix seconds, UTC. Convert to local time only for display.
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
+
+## Hard rule: test before pushing
+
+Nothing is pushed, merged or opened as a pull request until it has been built and tested locally and shown to work:
+
+1. All checks below pass on the exact commit being pushed.
+2. The change was run for real: the app starts, and the affected pill, panel or behavior was exercised by hand on Windows 11. A green build alone is not enough.
+3. The pull request says what was run and what was seen.
+
+If something cannot be tested locally, do not push it; say what is missing.
 
 ## Never
 
@@ -37,10 +51,9 @@ Keep these boundaries. The UI thread never blocks on I/O.
 
 ## Checks before handoff
 
-None yet. Once code exists:
-
 ```sh
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny check
 ```

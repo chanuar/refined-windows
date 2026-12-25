@@ -4,5 +4,5 @@
 
 ## How I tested it
 
-- [ ] `cargo fmt --check`, `cargo clippy`, `cargo test` pass
-- [ ] Tested by hand on Windows 11 (say which situations, if it touches how pills hide or show)
+- [ ] `cargo fmt`, `cargo clippy`, `cargo test` and `cargo deny check` pass locally on this commit
+- [ ] I ran the app on Windows 11 and saw the change working (describe what you did and saw above)
