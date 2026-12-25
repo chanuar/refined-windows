@@ -29,7 +29,7 @@ The tools enforce most of it, and CI fails on any warning.
 - **Lints:** Clippy with the `pedantic` group, configured in the root `Cargo.toml`. To silence a lint in one place, use `#[expect(lint, reason = "...")]`; `#[allow]` is rejected.
 - **No panics in app code:** no `unwrap`, `todo!` or `dbg!`. Return errors instead. Tests may unwrap.
 - **Errors:** each crate defines its own error enum implementing `std::error::Error`. Errors shown to the user explain what failed and what to do.
-- **Unsafe:** only in `crates/shell` and `crates/app`, where Windows APIs need it. `core` and `sources` forbid it. Every `unsafe` block has a `// SAFETY:` comment saying why it is sound; this is the one kind of comment that is always required.
+- **Unsafe:** only in `crates/shell`, `crates/net` and `crates/app`, where Windows APIs need it. `core` and `sources` forbid it. Every `unsafe` block has a `// SAFETY:` comment saying why it is sound; this is the one kind of comment that is always required.
 - **Comments:** otherwise, write self-explanatory code with clear names and short functions. Comment only what the code cannot say.
 - **Boundaries:** `core` has no Windows code, `sources` has no UI, `shell` does no file or network I/O.
 - **Dependencies:** as few as possible, each one justified in its pull request. They must pass `cargo deny check` (licenses compatible with GPL-3.0, no known vulnerabilities, crates.io only). `Cargo.lock` is committed.
