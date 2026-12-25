@@ -74,6 +74,7 @@ version = "0.1.0"
 name = "refined-windows-net"
 version = "0.1.0"
 dependencies = [
+ "refined-windows-core",
  "refined-windows-sources",
  "windows",
 ]

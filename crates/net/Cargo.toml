@@ -16,3 +16,6 @@ windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Networking_WinHttp",
 ] }
+
+[dev-dependencies]
+refined-windows-core.workspace = true
