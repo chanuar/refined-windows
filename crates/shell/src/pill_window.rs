@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, MA_NOACTIVATE,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
-    SetWindowTextW, WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    SetWindowTextW, WM_LBUTTONUP, WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
@@ -15,7 +15,9 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 use refined_windows_core::layout::{Dpi, Rect};
 
 use crate::appearance::Look;
+use crate::control::{self, WM_PILL_CLICK};
 use crate::glass::{Glass, PillVisual};
+use crate::presenter::PillView;
 use crate::win32::register_class;
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Pill");
@@ -38,12 +40,7 @@ impl PillWindow {
         register_class(instance, CLASS_NAME, Some(pill_proc), HBRUSH::default())
     }
 
-    pub(crate) fn create(
-        instance: HINSTANCE,
-        taskbar: HWND,
-        glass: &Glass,
-        label: &str,
-    ) -> Result<Self> {
+    pub(crate) fn create(instance: HINSTANCE, taskbar: HWND, glass: &Glass) -> Result<Self> {
         // SAFETY: the class is registered by `register`, every pointer argument is null or static,
         // and owning the window by the taskbar keeps it above the taskbar in z-order.
         let hwnd = unsafe {
@@ -62,7 +59,7 @@ impl PillWindow {
                 None,
             )
         }?;
-        let created = Self::prepare(hwnd, glass, label);
+        let created = Self::prepare(hwnd, glass);
         if created.is_err() {
             // SAFETY: the window was just created by this thread and nothing else refers to it.
             let _destroyed = unsafe { DestroyWindow(hwnd) };
@@ -70,12 +67,11 @@ impl PillWindow {
         created
     }
 
-    fn prepare(hwnd: HWND, glass: &Glass, label: &str) -> Result<Self> {
+    fn prepare(hwnd: HWND, glass: &Glass) -> Result<Self> {
         set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
         set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
-        set_accessible_name(hwnd, label);
         Ok(Self {
-            visual: PillVisual::new(glass, hwnd, label.to_owned())?,
+            visual: PillVisual::new(glass, hwnd)?,
             hwnd,
             shown_at: None,
             drawn_at: None,
@@ -123,11 +119,19 @@ impl PillWindow {
         self.drawn_at = drawn.is_ok().then_some(placement);
     }
 
-    pub(crate) fn set_label(&mut self, label: &str) {
-        self.visual.set_label(label);
+    pub(crate) fn set_view(&mut self, view: Option<&PillView>) {
+        self.visual.set_scene(view.map(|view| view.scene.clone()));
         self.drawn_at = None;
         self.shown_at = None;
-        set_accessible_name(self.hwnd, label);
+        set_accessible_name(self.hwnd, view.map_or("", |view| view.name.as_str()));
+    }
+
+    pub(crate) fn is(&self, handle: isize) -> bool {
+        self.hwnd.0 as isize == handle
+    }
+
+    pub(crate) fn shown_rect(&self) -> Option<Rect> {
+        self.shown_at.map(|placement| placement.rect)
     }
 
     pub(crate) fn is_alive(&self) -> bool {
@@ -185,6 +189,10 @@ fn set_window_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T)
 extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_MOUSEACTIVATE {
         return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default());
+    }
+    if message == WM_LBUTTONUP {
+        control::post(WM_PILL_CLICK, WPARAM(0), LPARAM(hwnd.0 as isize));
+        return LRESULT(0);
     }
     // SAFETY: the arguments are passed through unchanged from the system.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }

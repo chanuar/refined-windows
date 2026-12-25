@@ -1,0 +1,323 @@
+use std::cell::Cell;
+
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, SetWindowRgn};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW,
+    SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetWindowPos, SetWindowTextW, WA_INACTIVE,
+    WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
+
+use refined_windows_core::layout::Rect;
+use refined_windows_core::scene::{Action, Point, Scene};
+
+use crate::appearance::Look;
+use crate::control::{self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER};
+use crate::glass::Glass;
+use crate::panel_visual::{MARGIN_DIPS, PanelVisual, scale_of};
+use crate::win32::register_class;
+
+const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const GAP_ABOVE_BAND_DIPS: f32 = 12.0;
+const EDGE_DIPS: f32 = 12.0;
+
+thread_local! {
+    static OVER_ACTION: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) struct Anchor {
+    pub(crate) pill: Rect,
+    pub(crate) band: Rect,
+    pub(crate) dpi: u32,
+}
+
+pub(crate) struct PanelWindow {
+    hwnd: HWND,
+    visual: PanelVisual,
+    scene: Scene,
+    hovered: Option<usize>,
+    dpi: u32,
+    pub(crate) pill: usize,
+}
+
+impl PanelWindow {
+    pub(crate) fn register(instance: HINSTANCE) -> Result<()> {
+        register_class(instance, CLASS_NAME, Some(panel_proc), HBRUSH::default())
+    }
+
+    pub(crate) fn open(
+        instance: HINSTANCE,
+        taskbar: HWND,
+        glass: &Glass,
+        look: Look,
+        pill: usize,
+        scene: Scene,
+        anchor: &Anchor,
+    ) -> Result<Self> {
+        // SAFETY: the class is registered by `register`, every pointer argument is null or static,
+        // and owning the window by the taskbar keeps it above the taskbar in z-order.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                CLASS_NAME,
+                PCWSTR::null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                Some(taskbar),
+                None,
+                Some(instance),
+                None,
+            )
+        }?;
+        let opened = Self::prepare(hwnd, glass, look, pill, scene, anchor);
+        if opened.is_err() {
+            // SAFETY: the window was just created by this thread and nothing else refers to it.
+            let _destroyed = unsafe { DestroyWindow(hwnd) };
+        }
+        opened
+    }
+
+    fn prepare(
+        hwnd: HWND,
+        glass: &Glass,
+        look: Look,
+        pill: usize,
+        scene: Scene,
+        anchor: &Anchor,
+    ) -> Result<Self> {
+        set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
+        set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
+        let visual = PanelVisual::new(glass, hwnd)?;
+        visual.apply_look(glass, look)?;
+        visual.draw(glass, &scene, None, anchor.dpi)?;
+        let panel = Self {
+            hwnd,
+            visual,
+            scene,
+            hovered: None,
+            dpi: anchor.dpi,
+            pill,
+        };
+        panel.place(anchor)?;
+        // SAFETY: the click that opened the panel was input to this process, so it may take the
+        // foreground; failing only means Esc will not reach the panel.
+        let _focused = unsafe { SetForegroundWindow(hwnd) };
+        panel.visual.animate_open(glass, anchor.dpi)?;
+        Ok(panel)
+    }
+
+    pub(crate) fn update(&mut self, glass: &Glass, scene: Scene, anchor: &Anchor) -> Result<()> {
+        if scene == self.scene && anchor.dpi == self.dpi {
+            return Ok(());
+        }
+        self.scene = scene;
+        self.dpi = anchor.dpi;
+        self.hovered = None;
+        self.visual.draw(glass, &self.scene, None, self.dpi)?;
+        self.place(anchor)
+    }
+
+    pub(crate) fn apply_look(&self, glass: &Glass, look: Look) -> Result<()> {
+        self.visual.apply_look(glass, look)
+    }
+
+    pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
+        let hovered = client.and_then(|client| {
+            let point = self.to_scene(client);
+            self.scene
+                .hits
+                .iter()
+                .position(|hit| hit.area.contains(point))
+        });
+        OVER_ACTION.with(|cell| cell.set(hovered.is_some()));
+        if hovered == self.hovered {
+            return;
+        }
+        self.hovered = hovered;
+        let area = hovered
+            .and_then(|index| self.scene.hits.get(index))
+            .map(|hit| hit.area);
+        let _drawn = self.visual.draw(glass, &self.scene, area, self.dpi);
+    }
+
+    pub(crate) fn click(&self, client: (i32, i32)) -> Click {
+        let point = self.to_scene(client);
+        if let Some(hit) = self.scene.hit(point) {
+            return Click::Action(hit.action.clone());
+        }
+        let size = self.scene.size;
+        let inside =
+            point.x >= 0.0 && point.y >= 0.0 && point.x < size.width && point.y < size.height;
+        if inside {
+            Click::Nothing
+        } else {
+            Click::Outside
+        }
+    }
+
+    pub(crate) fn set_accessible_name(&self, name: &str) {
+        // SAFETY: `hwnd` is a window owned by this thread and the text is copied during the call.
+        let _set = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) };
+    }
+
+    fn to_scene(&self, (x, y): (i32, i32)) -> Point {
+        let scale = scale_of(self.dpi);
+        let margin = (MARGIN_DIPS * scale).round();
+        Point {
+            x: (to_f32(x) - margin) / scale,
+            y: (to_f32(y) - margin) / scale,
+        }
+    }
+
+    fn place(&self, anchor: &Anchor) -> Result<()> {
+        let rect = window_rect(self.scene.size.width, self.scene.size.height, anchor);
+        self.keep_off_band(rect, anchor.band);
+        // SAFETY: `hwnd` is a window owned by this thread.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                rect.left,
+                rect.top,
+                rect.width(),
+                rect.height(),
+                SWP_SHOWWINDOW,
+            )
+        }
+    }
+
+    fn keep_off_band(&self, rect: Rect, band: Rect) {
+        let visible_height = (band.top - rect.top).clamp(0, rect.height());
+        // SAFETY: CreateRectRgn only allocates a region from plain coordinates.
+        let region = unsafe { CreateRectRgn(0, 0, rect.width(), visible_height) };
+        // SAFETY: `hwnd` is a window owned by this thread; on success the system owns `region`.
+        let applied = unsafe { SetWindowRgn(self.hwnd, Some(region), true) };
+        if applied == 0 {
+            // SAFETY: the system refused the region, so it is still ours to free.
+            let _deleted = unsafe { DeleteObject(region.into()) };
+        }
+    }
+}
+
+impl Drop for PanelWindow {
+    fn drop(&mut self) {
+        OVER_ACTION.with(|cell| cell.set(false));
+        // SAFETY: the window was created by this thread; destroying a dead handle only fails.
+        let _destroyed = unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+pub(crate) enum Click {
+    Action(Action),
+    Nothing,
+    Outside,
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "panel geometry is a few thousand pixels at most"
+)]
+fn window_rect(width: f32, height: f32, anchor: &Anchor) -> Rect {
+    let scale = scale_of(anchor.dpi);
+    let margin = (MARGIN_DIPS * scale).round() as i32;
+    let width = (width * scale).ceil() as i32;
+    let height = (height * scale).ceil() as i32;
+    let edge = (EDGE_DIPS * scale).round() as i32;
+    let max_left = (anchor.band.right - edge - width).max(anchor.band.left + edge);
+    let left = anchor.pill.left.clamp(anchor.band.left + edge, max_left);
+    let bottom = anchor.band.top - (GAP_ABOVE_BAND_DIPS * scale).round() as i32;
+    Rect {
+        left: left - margin,
+        top: bottom - height - margin,
+        right: left + width + margin,
+        bottom: bottom + margin,
+    }
+}
+
+fn to_f32(value: i32) -> f32 {
+    f32::from(i16::try_from(value).unwrap_or(i16::MAX))
+}
+
+pub(crate) fn client_point(lparam: LPARAM) -> (i32, i32) {
+    let packed = lparam.0.to_le_bytes();
+    let x = i16::from_le_bytes([packed[0], packed[1]]);
+    let y = i16::from_le_bytes([packed[2], packed[3]]);
+    (i32::from(x), i32::from(y))
+}
+
+fn set_window_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) -> Result<()> {
+    // SAFETY: `value` points to a live value of the type DWM expects for `attribute`, and its
+    // exact size is passed.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            attribute,
+            std::ptr::from_ref(value).cast(),
+            u32::try_from(size_of::<T>())?,
+        )
+    }
+}
+
+fn post_to_control(message: u32, lparam: LPARAM) {
+    control::post(message, WPARAM(0), lparam);
+}
+
+fn track_leave(hwnd: HWND) {
+    let mut tracking = TRACKMOUSEEVENT {
+        cbSize: u32::try_from(size_of::<TRACKMOUSEEVENT>()).unwrap_or_default(),
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: `tracking` is fully initialised and `hwnd` is this thread's window.
+    let _tracked = unsafe { TrackMouseEvent(&raw mut tracking) };
+}
+
+extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_ACTIVATE if (wparam.0 & 0xFFFF) == usize::try_from(WA_INACTIVE).unwrap_or_default() => {
+            post_to_control(WM_PANEL_CLOSE, LPARAM(0));
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wparam.0 == usize::from(VK_ESCAPE.0) => {
+            post_to_control(WM_PANEL_CLOSE, LPARAM(0));
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            post_to_control(WM_PANEL_HOVER, lparam);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            post_to_control(WM_PANEL_HOVER, LPARAM(-1));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            post_to_control(WM_PANEL_CLICK, lparam);
+            LRESULT(0)
+        }
+        WM_SETCURSOR if OVER_ACTION.with(Cell::get) => {
+            // SAFETY: IDC_HAND is a system cursor, loaded without a module handle.
+            if let Ok(hand) = unsafe { LoadCursorW(None, IDC_HAND) } {
+                // SAFETY: `hand` is a shared system cursor.
+                unsafe { SetCursor(Some(hand)) };
+            }
+            LRESULT(1)
+        }
+        // SAFETY: the arguments are passed through unchanged from the system.
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}

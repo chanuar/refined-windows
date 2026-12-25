@@ -1,25 +1,26 @@
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_REGULAR, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
-    IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
+    IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
+use refined_windows_core::scene::{Size, TextMetrics, TextStyle, Weight};
+
 const PREFERRED_FAMILY: PCWSTR = w!("Segoe UI Variable Text");
 const FALLBACK_FAMILY: PCWSTR = w!("Segoe UI");
-const LABEL_SIZE_AT_STANDARD_DPI: f32 = 13.0;
-const STANDARD_DPI: f32 = 96.0;
+const UNBOUNDED: f32 = 100_000.0;
 
 pub(crate) struct Text {
     factory: IDWriteFactory,
     family: PCWSTR,
 }
 
-pub(crate) struct LaidOutLabel {
+pub(crate) struct LaidOutText {
     pub(crate) layout: IDWriteTextLayout,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
+    pub(crate) size: Size,
 }
 
 impl Text {
@@ -34,45 +35,79 @@ impl Text {
         Ok(Self { factory, family })
     }
 
-    pub(crate) fn label_width_in_dips(&self, label: &str) -> Result<f32> {
-        Ok(self.lay_out(label, STANDARD_DPI)?.width)
-    }
-
-    pub(crate) fn lay_out(&self, label: &str, dpi: f32) -> Result<LaidOutLabel> {
-        let format = self.label_format(dpi)?;
-        let text = HSTRING::from(label);
-        // SAFETY: `text` and `format` are valid for the duration of the call.
+    pub(crate) fn lay_out(
+        &self,
+        text: &str,
+        style: TextStyle,
+        max_width: Option<f32>,
+    ) -> Result<LaidOutText> {
+        let format = self.format(style, max_width.is_some())?;
+        let content = HSTRING::from(text);
+        let width = max_width.unwrap_or(UNBOUNDED);
+        // SAFETY: `content` and `format` are valid for the duration of the call.
         let layout = unsafe {
             self.factory
-                .CreateTextLayout(&text, &format, f32::MAX, f32::MAX)
+                .CreateTextLayout(&content, &format, width, UNBOUNDED)
         }?;
         let mut metrics = DWRITE_TEXT_METRICS::default();
         // SAFETY: `metrics` is a valid out pointer owned by this frame.
         unsafe { layout.GetMetrics(&raw mut metrics) }?;
-        Ok(LaidOutLabel {
+        let measured = metrics.widthIncludingTrailingWhitespace;
+        Ok(LaidOutText {
             layout,
-            width: metrics.widthIncludingTrailingWhitespace,
-            height: metrics.height,
+            size: Size {
+                width: max_width.map_or(measured, |limit| measured.min(limit)),
+                height: metrics.height,
+            },
         })
     }
 
-    fn label_format(&self, dpi: f32) -> Result<IDWriteTextFormat> {
-        let size = LABEL_SIZE_AT_STANDARD_DPI * dpi / STANDARD_DPI;
+    fn format(&self, style: TextStyle, trimmed: bool) -> Result<IDWriteTextFormat> {
         // SAFETY: the family and locale names are static strings and the system collection is used.
         let format = unsafe {
             self.factory.CreateTextFormat(
                 self.family,
                 None,
-                DWRITE_FONT_WEIGHT_REGULAR,
+                font_weight(style.weight),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                w!("en-us"),
+                style.size,
+                w!("es-es"),
             )
         }?;
         // SAFETY: `format` was just created and is not shared.
         unsafe { format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP) }?;
+        if trimmed {
+            // SAFETY: `format` is live; the factory creates a sign that matches it.
+            let sign = unsafe { self.factory.CreateEllipsisTrimmingSign(&format) }?;
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            // SAFETY: `trimming` outlives the call and `sign` is a live COM object.
+            unsafe { format.SetTrimming(&raw const trimming, &sign) }?;
+        }
         Ok(format)
+    }
+}
+
+impl TextMetrics for Text {
+    fn measure(&self, text: &str, style: TextStyle) -> Size {
+        self.lay_out(text, style, None).map_or(
+            Size {
+                width: 0.0,
+                height: 0.0,
+            },
+            |laid_out| laid_out.size,
+        )
+    }
+}
+
+const fn font_weight(weight: Weight) -> DWRITE_FONT_WEIGHT {
+    match weight {
+        Weight::Regular => DWRITE_FONT_WEIGHT_REGULAR,
+        Weight::Semibold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
     }
 }
 

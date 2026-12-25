@@ -1,4 +1,5 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -11,7 +12,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, FindWindowW, KillTimer,
-    PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, WM_APP, WM_CLOSE, WM_DESTROY,
+    PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
     WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -20,36 +21,33 @@ use windows::core::{PCWSTR, Result, w};
 use refined_windows_core::layout::{BandSpacing, Dpi, PillRequest, Rect, place_pills};
 
 use crate::appearance::{Look, Material};
+use crate::control::{
+    self, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PILL_CLICK,
+};
 use crate::fullscreen::{self, Appbar, ForegroundHook, WM_APPBAR};
 use crate::glass::Glass;
-use crate::notifier::{Labels, Notifier, WM_WAKE};
+use crate::notifier::{Notifier, WM_WAKE};
+use crate::panel_window::{Anchor, Click, PanelWindow, client_point};
 use crate::pill_window::PillWindow;
+use crate::presenter::{PillView, Pills, Presenter};
 use crate::taskbar;
 use crate::win32::{module_instance, register_class, run_message_loop};
 
 const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
 const RELAYOUT_DELAY_MS: u32 = 300;
-const WM_FOREGROUND_CHANGED: u32 = WM_APP + 3;
-const LABEL_PADDING_DIPS: f32 = 14.0;
+const REOPEN_GUARD: Duration = Duration::from_millis(300);
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PillContent {
-    pub label: String,
-    pub priority: u8,
 }
 
 struct State {
     pills: Vec<PillWindow>,
     glass: Glass,
     instance: HINSTANCE,
-    contents: Vec<PillContent>,
-    requests: Vec<PillRequest>,
+    priorities: Vec<u8>,
+    views: Vec<Option<PillView>>,
     material: Material,
     look: Option<Look>,
     owner: Option<HWND>,
@@ -58,7 +56,9 @@ struct State {
     appbar: Option<Appbar>,
     _foreground_hook: Option<ForegroundHook>,
     fullscreen: bool,
-    on_wake: Box<dyn FnMut(&mut Labels<'_>)>,
+    presenter: Box<dyn Presenter>,
+    panel: Option<PanelWindow>,
+    panel_closed: Option<(usize, Instant)>,
 }
 
 impl State {
@@ -72,6 +72,7 @@ impl State {
         }
         self.fullscreen = fullscreen::foreground_hides_pills(band.window);
         if self.fullscreen {
+            self.close_panel();
             self.pills.iter_mut().for_each(PillWindow::hide);
             return;
         }
@@ -86,12 +87,26 @@ impl State {
     }
 
     fn placements(&self, band: Rect, dpi: Dpi) -> Vec<Option<Rect>> {
-        let shown: Vec<usize> = (0..self.contents.len())
-            .filter(|&index| !self.contents[index].label.is_empty())
+        let shown: Vec<(usize, PillRequest)> = self
+            .views
+            .iter()
+            .zip(&self.priorities)
+            .enumerate()
+            .filter_map(|(index, (view, &priority))| {
+                view.as_ref().map(|view| {
+                    (
+                        index,
+                        PillRequest {
+                            width: dips_to_whole(view.scene.size.width),
+                            priority,
+                        },
+                    )
+                })
+            })
             .collect();
-        let requests: Vec<PillRequest> = shown.iter().map(|&index| self.requests[index]).collect();
-        let mut placements = vec![None; self.contents.len()];
-        for (index, rect) in
+        let requests: Vec<PillRequest> = shown.iter().map(|&(_, request)| request).collect();
+        let mut placements = vec![None; self.views.len()];
+        for ((index, _), rect) in
             shown
                 .into_iter()
                 .zip(place_pills(band, dpi, BandSpacing::DEFAULT, &requests))
@@ -111,29 +126,115 @@ impl State {
     }
 
     fn wake(&mut self) {
-        let mut texts: Vec<String> = self
-            .contents
-            .iter()
-            .map(|content| content.label.clone())
-            .collect();
-        let mut labels = Labels::new(&mut texts);
-        (self.on_wake)(&mut labels);
-        if !labels.changed() {
+        let mut pills = Pills::new(&mut self.views, self.glass.text());
+        self.presenter.refresh(&mut pills);
+        let changed = pills.into_changed();
+        if changed.is_empty() {
             return;
         }
-        for (index, text) in texts.into_iter().enumerate() {
-            if self.contents[index].label == text {
-                continue;
+        for index in changed {
+            if let (Some(pill), Some(view)) = (self.pills.get_mut(index), self.views.get(index)) {
+                pill.set_view(view.as_ref());
             }
-            if let Ok(width) = measure_one(&self.glass, &text, self.contents[index].priority) {
-                self.requests[index] = width;
-            }
-            if let Some(pill) = self.pills.get_mut(index) {
-                pill.set_label(&text);
-            }
-            self.contents[index].label = text;
         }
         self.relayout();
+        self.refresh_panel();
+    }
+
+    fn toggle_panel(&mut self, pill_handle: isize) {
+        let Some(pill) = self.pills.iter().position(|window| window.is(pill_handle)) else {
+            return;
+        };
+        if self.panel.as_ref().is_some_and(|panel| panel.pill == pill) {
+            self.close_panel();
+            return;
+        }
+        if self
+            .panel_closed
+            .is_some_and(|(closed, at)| closed == pill && at.elapsed() < REOPEN_GUARD)
+        {
+            return;
+        }
+        self.close_panel();
+        self.open_panel(pill);
+    }
+
+    fn open_panel(&mut self, pill: usize) {
+        let (Some(anchor), Some(owner)) = (self.anchor(pill), self.owner) else {
+            return;
+        };
+        let Some(scene) = self.presenter.panel(pill, self.glass.text()) else {
+            return;
+        };
+        let look = self.material.current_look();
+        if let Ok(panel) = PanelWindow::open(
+            self.instance,
+            owner,
+            &self.glass,
+            look,
+            pill,
+            scene,
+            &anchor,
+        ) {
+            if let Some(Some(view)) = self.views.get(pill) {
+                panel.set_accessible_name(&view.name);
+            }
+            self.panel = Some(panel);
+        }
+    }
+
+    fn refresh_panel(&mut self) {
+        let Some(pill) = self.panel.as_ref().map(|panel| panel.pill) else {
+            return;
+        };
+        let (Some(anchor), Some(scene)) = (
+            self.anchor(pill),
+            self.presenter.panel(pill, self.glass.text()),
+        ) else {
+            self.close_panel();
+            return;
+        };
+        if let Some(panel) = self.panel.as_mut()
+            && panel.update(&self.glass, scene, &anchor).is_err()
+        {
+            self.close_panel();
+        }
+    }
+
+    fn close_panel(&mut self) {
+        if let Some(panel) = self.panel.take() {
+            self.panel_closed = Some((panel.pill, Instant::now()));
+        }
+    }
+
+    fn hover_panel(&mut self, lparam: LPARAM) {
+        let point = (lparam.0 >= 0).then(|| client_point(lparam));
+        if let Some(panel) = self.panel.as_mut() {
+            panel.hover(&self.glass, point);
+        }
+    }
+
+    fn click_panel(&mut self, lparam: LPARAM) {
+        let Some(panel) = self.panel.as_ref() else {
+            return;
+        };
+        match panel.click(client_point(lparam)) {
+            Click::Action(action) => {
+                self.close_panel();
+                self.presenter.act(&action);
+            }
+            Click::Outside => self.close_panel(),
+            Click::Nothing => {}
+        }
+    }
+
+    fn anchor(&self, pill: usize) -> Option<Anchor> {
+        let band = taskbar::primary_band()?;
+        Some(Anchor {
+            pill: self.pills.get(pill)?.shown_rect()?,
+            band: band.rect,
+            dpi: band.dpi.value(),
+        })
     }
 
     fn refresh_look(&mut self) {
@@ -145,6 +246,9 @@ impl State {
             .pills
             .iter()
             .all(|pill| pill.apply_look(&self.glass, look).is_ok());
+        if let Some(panel) = &self.panel {
+            let _applied = panel.apply_look(&self.glass, look);
+        }
         self.look = applied.then_some(look);
     }
 
@@ -155,11 +259,14 @@ impl State {
         self.owner = None;
         self.look = None;
         let created: Result<Vec<_>> = self
-            .contents
+            .views
             .iter()
-            .map(|content| PillWindow::create(self.instance, taskbar, &self.glass, &content.label))
+            .map(|_| PillWindow::create(self.instance, taskbar, &self.glass))
             .collect();
-        if let Ok(pills) = created {
+        if let Ok(mut pills) = created {
+            for (pill, view) in pills.iter_mut().zip(&self.views) {
+                pill.set_view(view.as_ref());
+            }
             self.pills = pills;
             self.owner = Some(taskbar);
         }
@@ -172,9 +279,9 @@ pub struct Shell {
 
 impl Shell {
     pub fn create(
-        contents: Vec<PillContent>,
+        priorities: Vec<u8>,
         material: Material,
-        on_wake: Box<dyn FnMut(&mut Labels<'_>)>,
+        presenter: Box<dyn Presenter>,
     ) -> Result<Self> {
         // SAFETY: called once at startup, before any window exists.
         let _aware =
@@ -187,20 +294,21 @@ impl Shell {
             HBRUSH::default(),
         )?;
         PillWindow::register(instance)?;
+        PanelWindow::register(instance)?;
         let control = create_control_window(instance)?;
         listen_for_energy_saver(control);
-        CONTROL.with(|cell| cell.set(Some(control)));
+        control::remember(control);
         // SAFETY: the message name is a static string.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let glass = Glass::new()?;
-        let requests = measure(&glass, &contents)?;
+        let views = vec![None; priorities.len()];
 
         let mut state = State {
             pills: Vec::new(),
             glass,
             instance,
-            contents,
-            requests,
+            priorities,
+            views,
             material,
             look: None,
             owner: None,
@@ -209,7 +317,9 @@ impl Shell {
             appbar: None,
             _foreground_hook: ForegroundHook::install(Some(on_foreground_changed)),
             fullscreen: false,
-            on_wake,
+            presenter,
+            panel: None,
+            panel_closed: None,
         };
         state.relayout();
         STATE.with(|cell| cell.replace(Some(state)));
@@ -238,21 +348,6 @@ pub fn ask_running_instance_to_quit() -> bool {
     };
     // SAFETY: WM_CLOSE carries no pointers, so posting it to another process is sound.
     unsafe { PostMessageW(Some(control), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
-}
-
-fn measure(glass: &Glass, contents: &[PillContent]) -> Result<Vec<PillRequest>> {
-    contents
-        .iter()
-        .map(|content| measure_one(glass, &content.label, content.priority))
-        .collect()
-}
-
-fn measure_one(glass: &Glass, label: &str, priority: u8) -> Result<PillRequest> {
-    let width = glass.label_width_in_dips(label)?;
-    Ok(PillRequest {
-        width: dips_to_whole(width + 2.0 * LABEL_PADDING_DIPS),
-        priority,
-    })
 }
 
 #[expect(
@@ -306,12 +401,7 @@ extern "system" fn on_foreground_changed(
     _thread: u32,
     _time: u32,
 ) {
-    let Some(control) = CONTROL.with(Cell::get) else {
-        return;
-    };
-    // SAFETY: the message carries no pointers and `control` belongs to this thread.
-    let _posted =
-        unsafe { PostMessageW(Some(control), WM_FOREGROUND_CHANGED, WPARAM(0), LPARAM(0)) };
+    control::post(WM_FOREGROUND_CHANGED, WPARAM(0), LPARAM(0));
 }
 
 fn with_state(action: impl FnOnce(&mut State)) {
@@ -353,7 +443,28 @@ extern "system" fn control_proc(
             with_state(State::relayout);
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+        WM_PILL_CLICK => {
+            with_state(|state| state.toggle_panel(lparam.0));
+            LRESULT(0)
+        }
+        WM_PANEL_CLOSE => {
+            with_state(State::close_panel);
+            LRESULT(0)
+        }
+        WM_PANEL_HOVER => {
+            with_state(|state| state.hover_panel(lparam));
+            LRESULT(0)
+        }
+        WM_PANEL_CLICK => {
+            with_state(|state| state.click_panel(lparam));
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            with_state(State::close_panel);
+            schedule_relayout(hwnd);
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
             schedule_relayout(hwnd);
             LRESULT(0)
         }

@@ -1,0 +1,318 @@
+use refined_windows_core::scene::{
+    Area, Color, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
+};
+
+use crate::theme::{AMBER_TEXT, SECONDARY, TEXT, style};
+
+pub(crate) const LIMITS_PANEL_WIDTH: f32 = 392.0;
+const PADDING_X: f32 = 22.0;
+const PADDING_TOP: f32 = 20.0;
+const PADDING_BOTTOM: f32 = 18.0;
+const SECTION_GAP: f32 = 16.0;
+const SECTION_PADDING_TOP: f32 = 14.0;
+const ROW_GAP: f32 = 10.0;
+const LINE_GAP: f32 = 6.0;
+const BAR_HEIGHT: f32 = 6.0;
+const ICON_SIZE: f32 = 13.0;
+const DIVIDER: Color = Color::white(26);
+const BAR_TRACK: Color = Color::white(31);
+const LABEL: Color = Color::white(219);
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ServiceSection {
+    pub(crate) name: &'static str,
+    pub(crate) plan: Option<String>,
+    pub(crate) windows: Vec<WindowRow>,
+    pub(crate) note: Option<Note>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WindowRow {
+    pub(crate) label: &'static str,
+    pub(crate) percent: String,
+    pub(crate) fraction: f32,
+    pub(crate) color: Color,
+    pub(crate) reset: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Note {
+    pub(crate) text: String,
+    pub(crate) warning: bool,
+}
+
+struct Column<'a> {
+    shapes: Vec<Shape>,
+    metrics: &'a dyn TextMetrics,
+    left: f32,
+    right: f32,
+    y: f32,
+}
+
+impl Column<'_> {
+    fn width(&self) -> f32 {
+        self.right - self.left
+    }
+
+    fn text_at(&mut self, content: &str, style: TextStyle, x: f32, max_width: Option<f32>) -> Size {
+        let size = self.metrics.measure(content, style);
+        self.shapes.push(Shape::Text {
+            origin: Point { x, y: self.y },
+            text: content.to_owned(),
+            style,
+            max_width,
+        });
+        size
+    }
+
+    fn line(&mut self, content: &str, style: TextStyle) {
+        let size = self.text_at(content, style, self.left, Some(self.width()));
+        self.y += size.height;
+    }
+
+    fn spread(&mut self, start: &str, start_style: TextStyle, end: &str, end_style: TextStyle) {
+        let end_size = self.metrics.measure(end, end_style);
+        let room = (self.width() - end_size.width - 8.0).max(0.0);
+        let start_size = self.text_at(start, start_style, self.left, Some(room));
+        self.text_at(end, end_style, self.right - end_size.width, None);
+        self.y += start_size.height.max(end_size.height);
+    }
+
+    fn divider(&mut self) {
+        self.shapes.push(Shape::Box {
+            area: Area::new(self.left, self.y, self.width(), 1.0),
+            radius: 0.0,
+            fill: DIVIDER,
+        });
+        self.y += 1.0;
+    }
+
+    fn bar(&mut self, fraction: f32, color: Color) {
+        let radius = BAR_HEIGHT / 2.0;
+        self.shapes.push(Shape::Box {
+            area: Area::new(self.left, self.y, self.width(), BAR_HEIGHT),
+            radius,
+            fill: BAR_TRACK,
+        });
+        let filled = self.width() * fraction.clamp(0.0, 1.0);
+        if filled > 0.0 {
+            self.shapes.push(Shape::Box {
+                area: Area::new(self.left, self.y, filled.max(BAR_HEIGHT), BAR_HEIGHT),
+                radius,
+                fill: color,
+            });
+        }
+        self.y += BAR_HEIGHT;
+    }
+
+    fn gap(&mut self, amount: f32) {
+        self.y += amount;
+    }
+}
+
+pub(crate) fn limits_panel(sections: &[ServiceSection], metrics: &dyn TextMetrics) -> Scene {
+    let mut column = Column {
+        shapes: Vec::new(),
+        metrics,
+        left: PADDING_X,
+        right: LIMITS_PANEL_WIDTH - PADDING_X,
+        y: PADDING_TOP,
+    };
+    column.line("Límites de uso", style(16.0, Weight::Semibold, TEXT));
+    for section in sections {
+        column.gap(SECTION_GAP);
+        column.divider();
+        column.gap(SECTION_PADDING_TOP);
+        draw_section(&mut column, section);
+    }
+    column.gap(PADDING_BOTTOM);
+    let mut scene = Scene::new(Size {
+        width: LIMITS_PANEL_WIDTH,
+        height: column.y.ceil(),
+    });
+    scene.shapes = column.shapes;
+    scene
+}
+
+fn draw_section(column: &mut Column<'_>, section: &ServiceSection) {
+    let name_style = style(14.0, Weight::Semibold, TEXT);
+    let name = column.text_at(section.name, name_style, column.left, None);
+    if let Some(plan) = &section.plan {
+        let plan_style = style(12.0, Weight::Regular, SECONDARY);
+        let plan_size = metrics_height(column, plan, plan_style);
+        let saved = column.y;
+        column.y += (name.height - plan_size).max(0.0) / 2.0 + 1.0;
+        let x = column.left + name.width + 8.0;
+        column.text_at(plan, plan_style, x, Some(column.right - x));
+        column.y = saved;
+    }
+    column.y += name.height;
+    for row in &section.windows {
+        column.gap(ROW_GAP);
+        column.spread(
+            row.label,
+            style(13.0, Weight::Regular, LABEL),
+            &row.percent,
+            style(13.0, Weight::Semibold, TEXT),
+        );
+        column.gap(LINE_GAP);
+        column.bar(row.fraction, row.color);
+        column.gap(LINE_GAP);
+        column.line(&row.reset, style(12.0, Weight::Regular, SECONDARY));
+    }
+    if let Some(note) = &section.note {
+        column.gap(ROW_GAP);
+        draw_note(column, note);
+    }
+}
+
+fn metrics_height(column: &Column<'_>, text: &str, style: TextStyle) -> f32 {
+    column.metrics.measure(text, style).height
+}
+
+fn draw_note(column: &mut Column<'_>, note: &Note) {
+    let color = if note.warning { AMBER_TEXT } else { SECONDARY };
+    let text_style = style(12.0, Weight::Regular, color);
+    let height = metrics_height(column, &note.text, text_style);
+    clock_icon(
+        &mut column.shapes,
+        Point {
+            x: column.left + ICON_SIZE / 2.0,
+            y: column.y + height / 2.0,
+        },
+        color,
+    );
+    let x = column.left + ICON_SIZE + 7.0;
+    column.text_at(&note.text, text_style, x, Some(column.right - x));
+    column.y += height;
+}
+
+fn clock_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
+    let scale = ICON_SIZE / 24.0;
+    let stroke = 2.2 * scale;
+    shapes.push(Shape::CircleOutline {
+        center,
+        radius: 9.0 * scale,
+        stroke,
+        color,
+    });
+    let at = |x: f32, y: f32| Point {
+        x: center.x + (x - 12.0) * scale,
+        y: center.y + (y - 12.0) * scale,
+    };
+    shapes.push(Shape::Line {
+        from: at(12.0, 7.0),
+        to: at(12.0, 12.0),
+        stroke,
+        color,
+    });
+    shapes.push(Shape::Line {
+        from: at(12.0, 12.0),
+        to: at(15.0, 14.0),
+        stroke,
+        color,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::MINT;
+
+    struct FixedWidthText;
+
+    impl TextMetrics for FixedWidthText {
+        fn measure(&self, text: &str, style: TextStyle) -> Size {
+            let characters = f32::from(u16::try_from(text.chars().count()).unwrap_or(u16::MAX));
+            Size {
+                width: characters * style.size * 0.5,
+                height: style.size * 1.3,
+            }
+        }
+    }
+
+    fn row(fraction: f32) -> WindowRow {
+        WindowRow {
+            label: "Ventana de 5 horas",
+            percent: "40%".to_owned(),
+            fraction,
+            color: MINT,
+            reset: "Se reinicia a las 20:34, dentro de 1 h 11 min".to_owned(),
+        }
+    }
+
+    fn section(windows: Vec<WindowRow>, note: Option<Note>) -> ServiceSection {
+        ServiceSection {
+            name: "Codex",
+            plan: Some("plan Plus".to_owned()),
+            windows,
+            note,
+        }
+    }
+
+    fn texts(scene: &Scene) -> Vec<&str> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn bars(scene: &Scene) -> Vec<f32> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Box { area, fill, .. } if *fill != DIVIDER && *fill != BAR_TRACK => {
+                    Some(area.width)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_panel_has_the_fixed_width_and_grows_with_rows() {
+        let one = limits_panel(&[section(vec![row(0.4)], None)], &FixedWidthText);
+        let two = limits_panel(&[section(vec![row(0.4), row(0.7)], None)], &FixedWidthText);
+        assert_eq!(one.size.width, LIMITS_PANEL_WIDTH);
+        assert!(two.size.height > one.size.height);
+    }
+
+    #[test]
+    fn each_section_shows_its_name_plan_rows_and_note() {
+        let note = Note {
+            text: "Actualizado a las 19:23 (hace 1 min)".to_owned(),
+            warning: false,
+        };
+        let scene = limits_panel(&[section(vec![row(0.4)], Some(note))], &FixedWidthText);
+        assert_eq!(
+            texts(&scene),
+            vec![
+                "Límites de uso",
+                "Codex",
+                "plan Plus",
+                "Ventana de 5 horas",
+                "40%",
+                "Se reinicia a las 20:34, dentro de 1 h 11 min",
+                "Actualizado a las 19:23 (hace 1 min)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bar_fills_its_share_of_the_width() {
+        let scene = limits_panel(&[section(vec![row(0.5)], None)], &FixedWidthText);
+        let width = LIMITS_PANEL_WIDTH - 2.0 * PADDING_X;
+        assert_eq!(bars(&scene), vec![width / 2.0]);
+    }
+
+    #[test]
+    fn an_empty_bar_draws_only_its_track() {
+        let scene = limits_panel(&[section(vec![row(0.0)], None)], &FixedWidthText);
+        assert_eq!(bars(&scene), Vec::<f32>::new());
+    }
+}

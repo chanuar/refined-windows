@@ -11,9 +11,8 @@ use windows::UI::Composition::{
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext,
-    ID2D1Factory1,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
@@ -29,7 +28,10 @@ use windows::Win32::System::WinRT::{
 };
 use windows::core::{Error, Interface, Result};
 
+use refined_windows_core::scene::{Point, Scene};
+
 use crate::appearance::Look;
+use crate::paint::Painter;
 use crate::saturation::saturated;
 use crate::text::Text;
 
@@ -45,27 +47,21 @@ const SOLID_FILL: Color = Color {
     G: 0x20,
     B: 0x24,
 };
-const BORDER: D2D1_COLOR_F = D2D1_COLOR_F {
+pub(crate) const BORDER: D2D1_COLOR_F = D2D1_COLOR_F {
     r: 1.0,
     g: 1.0,
     b: 1.0,
     a: 0.12,
 };
-const LABEL: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 1.0,
-    g: 1.0,
-    b: 1.0,
-    a: 0.92,
-};
-const STANDARD_DPI: f32 = 96.0;
+pub(crate) const STANDARD_DPI: f32 = 96.0;
 const BACKDROP_SATURATION: f32 = 1.4;
 
 pub(crate) struct Glass {
-    compositor: Compositor,
-    graphics: CompositionGraphicsDevice,
-    blurred_backdrop: CompositionBrush,
-    tint: CompositionColorBrush,
-    solid_fill: CompositionColorBrush,
+    pub(crate) compositor: Compositor,
+    pub(crate) graphics: CompositionGraphicsDevice,
+    pub(crate) blurred_backdrop: CompositionBrush,
+    pub(crate) tint: CompositionColorBrush,
+    pub(crate) solid_fill: CompositionColorBrush,
     text: Text,
     _queue: DispatcherQueueController,
 }
@@ -92,8 +88,8 @@ impl Glass {
         })
     }
 
-    pub(crate) fn label_width_in_dips(&self, label: &str) -> Result<f32> {
-        self.text.label_width_in_dips(label)
+    pub(crate) const fn text(&self) -> &Text {
+        &self.text
     }
 }
 
@@ -104,11 +100,11 @@ pub(crate) struct PillVisual {
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     surface: CompositionDrawingSurface,
-    label: String,
+    scene: Option<Scene>,
 }
 
 impl PillVisual {
-    pub(crate) fn new(glass: &Glass, window: HWND, label: String) -> Result<Self> {
+    pub(crate) fn new(glass: &Glass, window: HWND) -> Result<Self> {
         let interop: ICompositorDesktopInterop = glass.compositor.cast()?;
         // SAFETY: `window` is a live window owned by this thread, which also owns the compositor.
         let target = unsafe { interop.CreateDesktopWindowTarget(window, true) }?;
@@ -143,12 +139,12 @@ impl PillVisual {
             backdrop,
             tint,
             surface,
-            label,
+            scene: None,
         })
     }
 
-    pub(crate) fn set_label(&mut self, label: &str) {
-        label.clone_into(&mut self.label);
+    pub(crate) fn set_scene(&mut self, scene: Option<Scene>) {
+        self.scene = scene;
     }
 
     pub(crate) fn apply_look(&self, glass: &Glass, look: Look) -> Result<()> {
@@ -196,29 +192,25 @@ impl PillVisual {
         size: Vector2,
         dpi: f32,
     ) -> Result<()> {
-        let border_width = (dpi / STANDARD_DPI).round().max(1.0);
+        let scale = dpi / STANDARD_DPI;
+        let width = size.x / scale;
+        let height = size.y / scale;
+        let border_width = scale.round().max(1.0) / scale;
         let inset = border_width / 2.0;
         let outline = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: inset,
                 top: inset,
-                right: size.x - inset,
-                bottom: size.y - inset,
+                right: width - inset,
+                bottom: height - inset,
             },
-            radiusX: size.y / 2.0 - inset,
-            radiusY: size.y / 2.0 - inset,
+            radiusX: height / 2.0 - inset,
+            radiusY: height / 2.0 - inset,
         };
-        let label = glass.text.lay_out(&self.label, dpi)?;
-        let origin = Vector2::new(
-            ((size.x - label.width) / 2.0).round(),
-            ((size.y - label.height) / 2.0).round(),
-        );
         // SAFETY: `context` is the device context returned by BeginDraw and stays valid until
         // EndDraw; every pointer passed below refers to a local that outlives its call.
-        unsafe {
-            context.SetDpi(STANDARD_DPI, STANDARD_DPI);
-        }
-        let shift = Matrix3x2::translation(to_f32(offset.x), to_f32(offset.y));
+        unsafe { context.SetDpi(dpi, dpi) };
+        let shift = Matrix3x2::translation(to_f32(offset.x) / scale, to_f32(offset.y) / scale);
         // SAFETY: as above, `context` is valid until EndDraw.
         unsafe { context.SetTransform(&raw const shift) };
         // SAFETY: as above, `context` is valid until EndDraw.
@@ -227,27 +219,22 @@ impl PillVisual {
         // transparent black.
         unsafe { context.Clear(None) };
         let border_color = BORDER;
-        let label_color = LABEL;
         // SAFETY: as above, and the color is a local that outlives the call.
         let border = unsafe { context.CreateSolidColorBrush(&raw const border_color, None) }?;
-        // SAFETY: as above, and the color is a local that outlives the call.
-        let ink = unsafe { context.CreateSolidColorBrush(&raw const label_color, None) }?;
         // SAFETY: as above, `outline` outlives the call and no stroke style is used.
         unsafe { context.DrawRoundedRectangle(&raw const outline, &border, border_width, None) };
-        // SAFETY: as above, the layout and brush are live COM objects.
-        unsafe {
-            context.DrawTextLayout(
-                origin,
-                &label.layout,
-                &ink,
-                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-            );
-        }
-        Ok(())
+        let Some(scene) = &self.scene else {
+            return Ok(());
+        };
+        let origin = Point {
+            x: ((width - scene.size.width) / 2.0).round(),
+            y: ((height - scene.size.height) / 2.0).round(),
+        };
+        Painter::new(context, &glass.text)?.paint(scene, origin)
     }
 }
 
-fn filling_sprite(compositor: &Compositor) -> Result<SpriteVisual> {
+pub(crate) fn filling_sprite(compositor: &Compositor) -> Result<SpriteVisual> {
     let sprite = compositor.CreateSpriteVisual()?;
     sprite.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
     Ok(sprite)
@@ -291,7 +278,7 @@ fn create_software_graphics_device(compositor: &Compositor) -> Result<Compositio
     unsafe { interop.CreateGraphicsDevice(&d2d) }
 }
 
-fn to_f32(pixels: i32) -> f32 {
+pub(crate) fn to_f32(pixels: i32) -> f32 {
     f32::from(i16::try_from(pixels).unwrap_or(i16::MAX))
 }
 
