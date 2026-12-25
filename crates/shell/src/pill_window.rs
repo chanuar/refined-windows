@@ -1,41 +1,54 @@
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, MA_NOACTIVATE,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
-    SetWindowTextW, WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowTextW, WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{HSTRING, PCWSTR, Result, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
-use refined_windows_core::layout::Rect;
+use refined_windows_core::layout::{Dpi, Rect};
 
+use crate::appearance::Look;
+use crate::glass::{Glass, PillVisual};
 use crate::win32::register_class;
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Pill");
-const PLACEHOLDER_FILL: COLORREF = COLORREF(0x0024_2220);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Placement {
+    rect: Rect,
+    dpi: Dpi,
+}
 
 pub(crate) struct PillWindow {
+    visual: PillVisual,
     hwnd: HWND,
-    shown_at: Option<Rect>,
+    shown_at: Option<Placement>,
+    drawn_at: Option<Placement>,
 }
 
 impl PillWindow {
     pub(crate) fn register(instance: HINSTANCE) -> Result<()> {
-        // SAFETY: creating a solid brush has no preconditions; it lives as long as the class.
-        let fill = unsafe { CreateSolidBrush(PLACEHOLDER_FILL) };
-        register_class(instance, CLASS_NAME, Some(pill_proc), fill)
+        register_class(instance, CLASS_NAME, Some(pill_proc), HBRUSH::default())
     }
 
-    pub(crate) fn create(instance: HINSTANCE, taskbar: HWND) -> Result<Self> {
+    pub(crate) fn create(
+        instance: HINSTANCE,
+        taskbar: HWND,
+        glass: &Glass,
+        label: &str,
+    ) -> Result<Self> {
         // SAFETY: the class is registered by `register`, every pointer argument is null or static,
         // and owning the window by the taskbar keeps it above the taskbar in z-order.
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
                 CLASS_NAME,
                 PCWSTR::null(),
                 WS_POPUP,
@@ -49,27 +62,36 @@ impl PillWindow {
                 None,
             )
         }?;
-        let corners = DWMWCP_ROUND;
-        // SAFETY: the attribute value is a DWM_WINDOW_CORNER_PREFERENCE that outlives the call,
-        // and its exact size is passed.
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                (&raw const corners).cast(),
-                u32::try_from(size_of::<DWM_WINDOW_CORNER_PREFERENCE>())?,
-            )
-        }?;
+        let created = Self::prepare(hwnd, glass, label);
+        if created.is_err() {
+            // SAFETY: the window was just created by this thread and nothing else refers to it.
+            let _destroyed = unsafe { DestroyWindow(hwnd) };
+        }
+        created
+    }
+
+    fn prepare(hwnd: HWND, glass: &Glass, label: &str) -> Result<Self> {
+        set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
+        set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
+        set_accessible_name(hwnd, label);
         Ok(Self {
+            visual: PillVisual::new(glass, hwnd, label.to_owned())?,
             hwnd,
             shown_at: None,
+            drawn_at: None,
         })
     }
 
-    pub(crate) fn show_at(&mut self, rect: Rect) {
-        if self.shown_at == Some(rect) {
+    pub(crate) fn apply_look(&self, glass: &Glass, look: Look) -> Result<()> {
+        self.visual.apply_look(glass, look)
+    }
+
+    pub(crate) fn show_at(&mut self, glass: &Glass, rect: Rect, dpi: Dpi) {
+        let placement = Placement { rect, dpi };
+        if self.shown_at == Some(placement) {
             return;
         }
+        self.redraw_if_needed(glass, placement);
         // SAFETY: `hwnd` is a window owned by this thread.
         let moved = unsafe {
             SetWindowPos(
@@ -82,12 +104,30 @@ impl PillWindow {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )
         };
-        self.shown_at = moved.is_ok().then_some(rect);
+        self.shown_at = moved.is_ok().then_some(placement);
     }
 
-    pub(crate) fn set_label(&self, text: &str) {
-        // SAFETY: `hwnd` is a window owned by this thread and the text is copied during the call.
-        let _set = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(text)) };
+    fn redraw_if_needed(&mut self, glass: &Glass, placement: Placement) {
+        let same_size = self.drawn_at.is_some_and(|drawn| {
+            drawn.dpi == placement.dpi
+                && drawn.rect.width() == placement.rect.width()
+                && drawn.rect.height() == placement.rect.height()
+        });
+        if same_size {
+            return;
+        }
+        let rect = placement.rect;
+        let drawn = self
+            .visual
+            .resize(glass, rect.width(), rect.height(), placement.dpi.value());
+        self.drawn_at = drawn.is_ok().then_some(placement);
+    }
+
+    pub(crate) fn set_label(&mut self, label: &str) {
+        self.visual.set_label(label);
+        self.drawn_at = None;
+        self.shown_at = None;
+        set_accessible_name(self.hwnd, label);
     }
 
     pub(crate) fn is_alive(&self) -> bool {
@@ -121,6 +161,24 @@ impl Drop for PillWindow {
             // SAFETY: the window was created by this thread and is still alive.
             let _destroyed = unsafe { DestroyWindow(self.hwnd) };
         }
+    }
+}
+
+fn set_accessible_name(hwnd: HWND, label: &str) {
+    // SAFETY: `hwnd` is a window owned by this thread and the text is copied during the call.
+    let _set = unsafe { SetWindowTextW(hwnd, &HSTRING::from(label)) };
+}
+
+fn set_window_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) -> Result<()> {
+    // SAFETY: `value` points to a live value of the type DWM expects for `attribute`, and its
+    // exact size is passed.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            attribute,
+            std::ptr::from_ref(value).cast(),
+            u32::try_from(size_of::<T>())?,
+        )
     }
 }
 

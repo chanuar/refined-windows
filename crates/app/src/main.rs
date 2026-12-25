@@ -14,7 +14,7 @@ use std::error::Error;
 use std::process::ExitCode;
 use std::sync::mpsc;
 
-use refined_windows_shell::{PillRequest, Shell};
+use refined_windows_shell::{Material, PillContent, Shell};
 
 use refined_windows_core::time::{Clock, SystemClock};
 
@@ -22,6 +22,8 @@ use crate::data_thread::DataThread;
 use crate::settings::Settings;
 use crate::single_instance::SingleInstance;
 use crate::view::View;
+
+const SOLID_PILLS_VARIABLE: &str = "REFINED_WINDOWS_SOLID_PILLS";
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
@@ -50,6 +52,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     let mut view = View::default();
     let shell = Shell::create(
         pills(),
+        material(),
         Box::new(move |labels| {
             for update in inbox.try_iter() {
                 view.apply(update);
@@ -64,25 +67,22 @@ fn start() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn pills() -> Vec<PillRequest> {
-    vec![
-        PillRequest {
-            width: 64,
-            priority: 3,
-        },
-        PillRequest {
-            width: 150,
-            priority: 4,
-        },
-        PillRequest {
-            width: 210,
-            priority: 2,
-        },
-        PillRequest {
-            width: 200,
-            priority: 1,
-        },
-    ]
+fn pills() -> Vec<PillContent> {
+    [3, 4, 2, 1]
+        .into_iter()
+        .map(|priority| PillContent {
+            label: String::new(),
+            priority,
+        })
+        .collect()
+}
+
+fn material() -> Material {
+    if std::env::var_os(SOLID_PILLS_VARIABLE).is_some() {
+        Material::AlwaysSolid
+    } else {
+        Material::FollowSystem
+    }
 }
 
 fn quit() -> ExitCode {

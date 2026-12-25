@@ -1,9 +1,12 @@
+mod appearance;
+mod glass;
 mod notifier;
 mod pill_window;
 mod shell;
 mod taskbar;
+mod text;
 mod win32;
 
+pub use appearance::Material;
 pub use notifier::{Labels, Notifier};
-pub use refined_windows_core::layout::PillRequest;
-pub use shell::{Shell, ask_running_instance_to_quit};
+pub use shell::{PillContent, Shell, ask_running_instance_to_quit};
