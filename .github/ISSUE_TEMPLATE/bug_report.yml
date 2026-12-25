@@ -1,0 +1,53 @@
+name: Bug report
+description: Something does not work or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a game in borderless window mode
+        2. Press Alt+Tab
+        3. The pills stay visible over the game
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Run `winver` and copy the version and build.
+      placeholder: Windows 11 24H2, build 26100.2605
+    validations:
+      required: true
+  - type: input
+    id: monitors
+    attributes:
+      label: Monitors
+      description: Resolution and scale of each monitor, and which one is the main one.
+      placeholder: 2560x1440 at 100% (main), 1920x1080 at 100%
+    validations:
+      required: true
+  - type: textarea
+    id: taskbar
+    attributes:
+      label: Taskbar setup
+      description: Icon alignment, auto-hide, Windhawk mods or other taskbar tools you use.
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or logs
+      description: Remove any personal information before attaching.
