@@ -4,6 +4,7 @@ mod autostart;
 mod paths;
 mod settings;
 mod single_instance;
+mod statusline;
 
 use std::error::Error;
 use std::process::ExitCode;
@@ -17,6 +18,7 @@ fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         None => run(),
         Some("quit") => quit(),
+        Some("statusline") => statusline::run(),
         Some(_) => ExitCode::from(2),
     }
 }
