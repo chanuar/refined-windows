@@ -1,19 +1,24 @@
 use std::cell::RefCell;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::System::Power::RegisterPowerSettingNotification;
+use windows::Win32::System::SystemServices::GUID_POWER_SAVING_STATUS;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, FindWindowW, KillTimer, PostMessageW, PostQuitMessage,
-    RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, FindWindowW, KillTimer,
+    PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
-use refined_windows_core::layout::{BandSpacing, PillRequest, place_pills};
+use refined_windows_core::layout::{BandSpacing, Dpi, PillRequest, Rect, place_pills};
 
+use crate::appearance::{Look, Material};
+use crate::glass::Glass;
 use crate::notifier::{Labels, Notifier, WM_WAKE};
 use crate::pill_window::PillWindow;
 use crate::taskbar;
@@ -22,18 +27,28 @@ use crate::win32::{module_instance, register_class, run_message_loop};
 const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
 const RELAYOUT_DELAY_MS: u32 = 300;
+const LABEL_PADDING_DIPS: f32 = 14.0;
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PillContent {
+    pub label: String,
+    pub priority: u8,
+}
+
 struct State {
-    instance: HINSTANCE,
-    requests: Vec<PillRequest>,
-    owner: Option<HWND>,
     pills: Vec<PillWindow>,
+    glass: Glass,
+    instance: HINSTANCE,
+    contents: Vec<PillContent>,
+    requests: Vec<PillRequest>,
+    material: Material,
+    look: Option<Look>,
+    owner: Option<HWND>,
     taskbar_created: u32,
-    labels: Vec<String>,
     on_wake: Box<dyn FnMut(&mut Labels<'_>)>,
 }
 
@@ -46,41 +61,82 @@ impl State {
         if self.owner != Some(band.window) || !self.pills.iter().all(PillWindow::is_alive) {
             self.attach_to(band.window);
         }
-        let placed = place_pills(band.rect, band.dpi, BandSpacing::DEFAULT, &self.requests);
-        for (pill, rect) in self.pills.iter_mut().zip(placed) {
+        self.refresh_look();
+        let placements = self.placements(band.rect, band.dpi);
+        for (pill, rect) in self.pills.iter_mut().zip(placements) {
             match rect {
-                Some(rect) => pill.show_at(rect),
+                Some(rect) => pill.show_at(&self.glass, rect, band.dpi),
                 None => pill.hide(),
             }
         }
     }
 
+    fn placements(&self, band: Rect, dpi: Dpi) -> Vec<Option<Rect>> {
+        let shown: Vec<usize> = (0..self.contents.len())
+            .filter(|&index| !self.contents[index].label.is_empty())
+            .collect();
+        let requests: Vec<PillRequest> = shown.iter().map(|&index| self.requests[index]).collect();
+        let mut placements = vec![None; self.contents.len()];
+        for (index, rect) in
+            shown
+                .into_iter()
+                .zip(place_pills(band, dpi, BandSpacing::DEFAULT, &requests))
+        {
+            placements[index] = rect;
+        }
+        placements
+    }
+
+    fn wake(&mut self) {
+        let mut texts: Vec<String> = self
+            .contents
+            .iter()
+            .map(|content| content.label.clone())
+            .collect();
+        let mut labels = Labels::new(&mut texts);
+        (self.on_wake)(&mut labels);
+        if !labels.changed() {
+            return;
+        }
+        for (index, text) in texts.into_iter().enumerate() {
+            if self.contents[index].label == text {
+                continue;
+            }
+            if let Ok(width) = measure_one(&self.glass, &text, self.contents[index].priority) {
+                self.requests[index] = width;
+            }
+            if let Some(pill) = self.pills.get_mut(index) {
+                pill.set_label(&text);
+            }
+            self.contents[index].label = text;
+        }
+        self.relayout();
+    }
+
+    fn refresh_look(&mut self) {
+        let look = self.material.current_look();
+        if self.look == Some(look) {
+            return;
+        }
+        let applied = self
+            .pills
+            .iter()
+            .all(|pill| pill.apply_look(&self.glass, look).is_ok());
+        self.look = applied.then_some(look);
+    }
+
     fn attach_to(&mut self, taskbar: HWND) {
         self.pills.clear();
         self.owner = None;
+        self.look = None;
         let created: Result<Vec<_>> = self
-            .requests
+            .contents
             .iter()
-            .map(|_| PillWindow::create(self.instance, taskbar))
+            .map(|content| PillWindow::create(self.instance, taskbar, &self.glass, &content.label))
             .collect();
         if let Ok(pills) = created {
             self.pills = pills;
             self.owner = Some(taskbar);
-            self.apply_labels();
-        }
-    }
-
-    fn wake(&mut self) {
-        let mut labels = Labels::new(&mut self.labels);
-        (self.on_wake)(&mut labels);
-        if labels.changed() {
-            self.apply_labels();
-        }
-    }
-
-    fn apply_labels(&self) {
-        for (pill, label) in self.pills.iter().zip(&self.labels) {
-            pill.set_label(label);
         }
     }
 }
@@ -91,7 +147,8 @@ pub struct Shell {
 
 impl Shell {
     pub fn create(
-        requests: Vec<PillRequest>,
+        contents: Vec<PillContent>,
+        material: Material,
         on_wake: Box<dyn FnMut(&mut Labels<'_>)>,
     ) -> Result<Self> {
         // SAFETY: called once at startup, before any window exists.
@@ -106,18 +163,23 @@ impl Shell {
         )?;
         PillWindow::register(instance)?;
         let control = create_control_window(instance)?;
+        listen_for_energy_saver(control);
         // SAFETY: the message name is a static string.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        let glass = Glass::new()?;
+        let requests = measure(&glass, &contents)?;
 
-        let labels = vec![String::new(); requests.len()];
         let mut state = State {
-            instance,
-            requests,
-            labels,
-            on_wake,
-            owner: None,
             pills: Vec::new(),
+            glass,
+            instance,
+            contents,
+            requests,
+            material,
+            look: None,
+            owner: None,
             taskbar_created,
+            on_wake,
         };
         state.relayout();
         STATE.with(|cell| cell.replace(Some(state)));
@@ -148,6 +210,30 @@ pub fn ask_running_instance_to_quit() -> bool {
     unsafe { PostMessageW(Some(control), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
 }
 
+fn measure(glass: &Glass, contents: &[PillContent]) -> Result<Vec<PillRequest>> {
+    contents
+        .iter()
+        .map(|content| measure_one(glass, &content.label, content.priority))
+        .collect()
+}
+
+fn measure_one(glass: &Glass, label: &str, priority: u8) -> Result<PillRequest> {
+    let width = glass.label_width_in_dips(label)?;
+    Ok(PillRequest {
+        width: dips_to_whole(width + 2.0 * LABEL_PADDING_DIPS),
+        priority,
+    })
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "pill widths are small positive numbers of device independent pixels"
+)]
+fn dips_to_whole(dips: f32) -> u32 {
+    dips.ceil().max(0.0) as u32
+}
+
 fn create_control_window(instance: HINSTANCE) -> Result<HWND> {
     // SAFETY: the class is registered above and every pointer argument is null or static.
     unsafe {
@@ -166,6 +252,19 @@ fn create_control_window(instance: HINSTANCE) -> Result<HWND> {
             None,
         )
     }
+}
+
+fn listen_for_energy_saver(control: HWND) {
+    let setting = GUID_POWER_SAVING_STATUS;
+    // SAFETY: `control` is this thread's window and lives until the process exits, so the
+    // registration never outlives its recipient.
+    let _registration = unsafe {
+        RegisterPowerSettingNotification(
+            HANDLE(control.0),
+            &raw const setting,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )
+    };
 }
 
 fn with_state(action: impl FnOnce(&mut State)) {
@@ -207,13 +306,17 @@ extern "system" fn control_proc(
             with_state(State::relayout);
             LRESULT(0)
         }
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+            schedule_relayout(hwnd);
+            LRESULT(0)
+        }
         WM_WAKE => {
             with_state(State::wake);
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+        WM_POWERBROADCAST => {
             schedule_relayout(hwnd);
-            LRESULT(0)
+            LRESULT(1)
         }
         _ if is_taskbar_created(message) => {
             schedule_relayout(hwnd);
