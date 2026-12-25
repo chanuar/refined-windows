@@ -2,6 +2,7 @@ mod appearance;
 mod glass;
 mod notifier;
 mod pill_window;
+mod saturation;
 mod shell;
 mod taskbar;
 mod text;

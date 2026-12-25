@@ -5,8 +5,8 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionBackdropBrush, CompositionColorBrush, CompositionDrawingSurface,
-    CompositionGraphicsDevice, Compositor, ContainerVisual, RectangleClip, SpriteVisual,
+    CompositionBrush, CompositionColorBrush, CompositionDrawingSurface, CompositionGraphicsDevice,
+    Compositor, ContainerVisual, RectangleClip, SpriteVisual,
 };
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
@@ -30,6 +30,7 @@ use windows::Win32::System::WinRT::{
 use windows::core::{Error, Interface, Result};
 
 use crate::appearance::Look;
+use crate::saturation::saturated;
 use crate::text::Text;
 
 const TINT: Color = Color {
@@ -57,11 +58,12 @@ const LABEL: D2D1_COLOR_F = D2D1_COLOR_F {
     a: 0.92,
 };
 const STANDARD_DPI: f32 = 96.0;
+const BACKDROP_SATURATION: f32 = 1.4;
 
 pub(crate) struct Glass {
     compositor: Compositor,
     graphics: CompositionGraphicsDevice,
-    host_backdrop: CompositionBackdropBrush,
+    blurred_backdrop: CompositionBrush,
     tint: CompositionColorBrush,
     solid_fill: CompositionColorBrush,
     text: Text,
@@ -76,7 +78,11 @@ impl Glass {
         let compositor = Compositor::new()?;
         let graphics = create_software_graphics_device(&compositor)?;
         Ok(Self {
-            host_backdrop: compositor.CreateHostBackdropBrush()?,
+            blurred_backdrop: saturated(
+                &compositor,
+                &compositor.CreateHostBackdropBrush()?.cast()?,
+                BACKDROP_SATURATION,
+            )?,
             tint: compositor.CreateColorBrushWithColor(TINT)?,
             solid_fill: compositor.CreateColorBrushWithColor(SOLID_FILL)?,
             text: Text::new()?,
@@ -147,7 +153,7 @@ impl PillVisual {
 
     pub(crate) fn apply_look(&self, glass: &Glass, look: Look) -> Result<()> {
         match look {
-            Look::Glass => self.backdrop.SetBrush(&glass.host_backdrop)?,
+            Look::Glass => self.backdrop.SetBrush(&glass.blurred_backdrop)?,
             Look::Solid => self.backdrop.SetBrush(&glass.solid_fill)?,
         }
         self.tint.SetIsVisible(look == Look::Glass)
