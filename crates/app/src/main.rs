@@ -14,6 +14,11 @@ mod settings;
 mod single_instance;
 mod statusline;
 mod theme;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "usage alerts are not wired yet")
+)]
+mod toast;
 mod view;
 
 use std::error::Error;
