@@ -63,6 +63,8 @@ pub struct PullRequest {
     pub number: u32,
     pub url: String,
     pub checks: CheckState,
+    #[serde(default)]
+    pub updated_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,4 +81,35 @@ pub enum CheckState {
     Failure,
     Pending,
     NoChecks,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SNAPSHOT_SAVED_BEFORE_UPDATE_TIMES: &str = r#"{
+        "login": "ana-sample",
+        "calendar": { "total": 0, "weeks": [] },
+        "month_commits": { "total": 0, "top_repositories": [] },
+        "authored_pull_requests": {
+            "total": 1,
+            "items": [{
+                "title": "Add dark theme toggle",
+                "repository": "ana-sample/lantern",
+                "number": 42,
+                "url": "https://github.com/ana-sample/lantern/pull/42",
+                "checks": "Success"
+            }]
+        },
+        "review_requests": { "total": 0, "items": [] },
+        "default_branches": [],
+        "warnings": []
+    }"#;
+
+    #[test]
+    fn a_snapshot_saved_by_an_older_version_still_loads() {
+        let snapshot: GitHubSnapshot =
+            serde_json::from_str(SNAPSHOT_SAVED_BEFORE_UPDATE_TIMES).unwrap();
+        assert_eq!(snapshot.authored_pull_requests.items[0].updated_at, None);
+    }
 }

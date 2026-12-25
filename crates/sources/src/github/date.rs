@@ -119,6 +119,31 @@ pub(crate) fn iso_date_time_utc(moment: Timestamp) -> String {
     format!("{date}T{hours:02}:{minutes:02}:{seconds:02}Z")
 }
 
+pub(crate) fn parse_iso_date_time_utc(text: &str) -> Option<Timestamp> {
+    let (date, time) = text.split_once('T')?;
+    let date = CalendarDate::parse_iso(date)?;
+    let mut parts = time.strip_suffix('Z')?.split(':');
+    let hours: i64 = parse_bounded(parts.next()?, 24)?;
+    let minutes: i64 = parse_bounded(parts.next()?, 60)?;
+    let seconds: i64 = parse_bounded(parts.next()?, 60)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let second_of_day = hours * 3600 + minutes * 60 + seconds;
+    Some(Timestamp::from_unix_seconds(
+        date.start_utc()
+            .unix_seconds()
+            .saturating_add(second_of_day),
+    ))
+}
+
+fn parse_bounded(digits: &str, limit: i64) -> Option<i64> {
+    if digits.len() != 2 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|value| *value < limit)
+}
+
 const fn is_leap_year(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
@@ -237,5 +262,42 @@ mod tests {
             iso_date_time_utc(at(1_798_200_000 + 3_723)),
             "2026-12-25T13:02:03Z"
         );
+    }
+
+    #[test]
+    fn parses_utc_date_times_as_unix_seconds() {
+        assert_eq!(
+            parse_iso_date_time_utc("2026-12-25T13:02:03Z"),
+            Some(at(1_798_200_000 + 3_723))
+        );
+        assert_eq!(parse_iso_date_time_utc("1970-01-01T00:00:00Z"), Some(at(0)));
+    }
+
+    #[test]
+    fn formatting_and_parsing_date_times_round_trip() {
+        let moment = at(1_798_203_723);
+        assert_eq!(
+            parse_iso_date_time_utc(&iso_date_time_utc(moment)),
+            Some(moment)
+        );
+    }
+
+    #[test]
+    fn rejects_date_times_that_are_not_utc_or_out_of_range() {
+        for text in [
+            "2026-12-25",
+            "2026-12-25T13:02:03",
+            "2026-12-25T13:02:03+01:00",
+            "2026-12-25T24:00:00Z",
+            "2026-12-25T13:60:00Z",
+            "2026-12-25T13:02:60Z",
+            "2026-12-25T13:02Z",
+            "2026-12-25T13:02:03:04Z",
+            "2026-12-25T1:02:03Z",
+            "2026-12-25T+1:02:03Z",
+            "2026-02-30T13:02:03Z",
+        ] {
+            assert_eq!(parse_iso_date_time_utc(text), None, "{text}");
+        }
     }
 }

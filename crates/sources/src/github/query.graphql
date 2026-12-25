@@ -70,6 +70,7 @@ fragment PullRequestSummary on PullRequest {
   title
   number
   url
+  updatedAt
   repository {
     nameWithOwner
   }

@@ -3,7 +3,9 @@ use std::{cmp::Reverse, error::Error, fmt};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::date::CalendarDate;
+use refined_windows_core::time::Timestamp;
+
+use super::date::{CalendarDate, parse_iso_date_time_utc};
 use super::model::{
     BranchChecks, CheckState, ContributionCalendar, ContributionDay, ContributionWeek,
     GitHubSnapshot, MonthCommits, PullRequest, PullRequestList, RepositoryCommits,
@@ -198,6 +200,11 @@ impl From<RawPullRequest> for PullRequest {
             number: raw.number,
             url: raw.url,
             checks: check_state(head_rollup.as_ref()),
+            updated_at: raw
+                .updated_at
+                .as_deref()
+                .and_then(parse_iso_date_time_utc)
+                .map(Timestamp::unix_seconds),
         }
     }
 }
@@ -306,10 +313,12 @@ struct RawRepositoryConnection {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawPullRequest {
     title: String,
     number: u32,
     url: String,
+    updated_at: Option<String>,
     repository: RawRepositoryName,
     commits: Option<RawCommitConnection>,
 }
@@ -424,8 +433,45 @@ mod tests {
                 number: 42,
                 url: "https://github.com/ana-sample/lantern/pull/42".to_owned(),
                 checks: CheckState::Success,
+                updated_at: Some(1_798_129_200),
             }
         );
+    }
+
+    #[test]
+    fn reads_when_pull_requests_were_last_updated() {
+        let snapshot = parsed();
+        let authored: Vec<Option<i64>> = snapshot
+            .authored_pull_requests
+            .items
+            .iter()
+            .map(|pull| pull.updated_at)
+            .collect();
+        assert_eq!(
+            authored,
+            [
+                Some(1_798_129_200),
+                Some(1_797_843_600),
+                Some(1_796_083_199)
+            ]
+        );
+        assert_eq!(
+            snapshot.review_requests.items[0].updated_at,
+            Some(1_798_188_300)
+        );
+    }
+
+    #[test]
+    fn an_unreadable_update_time_is_unknown() {
+        let mut response = fixture_json();
+        response["data"]["viewer"]["pullRequests"]["nodes"][0]["updatedAt"] = json!("yesterday");
+        response["data"]["viewer"]["pullRequests"]["nodes"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("updatedAt");
+        let items = parse_json(&response).unwrap().authored_pull_requests.items;
+        assert_eq!(items[0].updated_at, None);
+        assert_eq!(items[1].updated_at, None);
     }
 
     #[test]
