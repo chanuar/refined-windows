@@ -1,0 +1,46 @@
+# Refined Windows
+
+Native Windows 11 app in Rust that draws glass pills (GitHub, Codex and Claude limits, system, media) over the taskbar band, with a panel per pill. More Windows improvements may follow as optional modules, so avoid baking "bar" into names. Status: design only, no code yet.
+
+## Where code will belong
+
+Cargo workspace, one executable:
+
+- `crates/core`: domain types and rules, no `windows` dependency.
+- `crates/sources`: one module per data source, no UI.
+- `crates/shell`: windows, composition, drawing, placement, visibility, hotkeys. No file or network I/O.
+- `crates/app`: binary, settings, single instance, `statusline` subcommand.
+
+Keep these boundaries. The UI thread never blocks on I/O.
+
+## Code style
+
+- Self-explanatory code: clear names and short functions instead of comments.
+- Comment only what the code cannot say, such as why a Windows API workaround is needed. No comments that restate the code, no commented-out code, no section banners.
+
+## Contracts
+
+- Codex limits: `account/rateLimits/read` over `codex app-server` stdio; session `.jsonl` files as fallback. Field names follow the installed Codex version, check `codex app-server generate-json-schema` when they change.
+- Claude limits: `statusLine` stdin JSON, `rate_limits.five_hour` and `rate_limits.seven_day`.
+- Timestamps from sources are Unix seconds, UTC. Convert to local time only for display.
+- Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
+- Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
+
+## Never
+
+- Add code under a license incompatible with GPL-3.0-or-later.
+- Copy code from Smooth or other taskbar projects. This project is written from scratch, even where licenses would allow reuse.
+- Write tokens to disk, log them, or read Codex or Claude credential files.
+- Commit real personal data: usage numbers, contribution data, paths with a user name, screenshots with private info. Fixtures are invented.
+- Commit anything under `private/`.
+- Require administrator rights or install drivers.
+
+## Checks before handoff
+
+None yet. Once code exists:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
