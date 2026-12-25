@@ -1,10 +1,12 @@
 use windows::Win32::Foundation::{HINSTANCE, RECT};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, IDC_ARROW, LoadCursorW, MSG, RegisterClassW, WNDCLASSW, WNDPROC,
+    DispatchMessageW, GetMessageW, IDC_ARROW, LoadCursorW, MSG, RegisterClassW, SW_SHOWNORMAL,
+    WNDCLASSW, WNDPROC,
 };
-use windows::core::{Error, PCWSTR, Result};
+use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 use refined_windows_core::layout::Rect;
 
@@ -57,5 +59,22 @@ pub(crate) const fn rect_from_win32(rect: RECT) -> Rect {
         top: rect.top,
         right: rect.right,
         bottom: rect.bottom,
+    }
+}
+
+pub(crate) fn open_in_browser(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    // SAFETY: every string outlives the call and no window or parameters are passed.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }

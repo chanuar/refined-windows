@@ -168,6 +168,10 @@ impl PanelWindow {
         }
     }
 
+    pub(crate) fn sent(&self, wparam: WPARAM) -> bool {
+        self.hwnd.0 as usize == wparam.0
+    }
+
     pub(crate) fn set_accessible_name(&self, name: &str) {
         // SAFETY: `hwnd` is a window owned by this thread and the text is copied during the call.
         let _set = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) };
@@ -184,7 +188,7 @@ impl PanelWindow {
 
     fn place(&self, anchor: &Anchor) -> Result<()> {
         let rect = window_rect(self.scene.size.width, self.scene.size.height, anchor);
-        self.keep_off_band(rect, anchor.band);
+        self.keep_inside_band_monitor(rect, anchor.band);
         // SAFETY: `hwnd` is a window owned by this thread.
         unsafe {
             SetWindowPos(
@@ -199,10 +203,12 @@ impl PanelWindow {
         }
     }
 
-    fn keep_off_band(&self, rect: Rect, band: Rect) {
-        let visible_height = (band.top - rect.top).clamp(0, rect.height());
+    fn keep_inside_band_monitor(&self, rect: Rect, band: Rect) {
+        let left = (band.left - rect.left).clamp(0, rect.width());
+        let right = (band.right - rect.left).clamp(left, rect.width());
+        let bottom = (band.top - rect.top).clamp(0, rect.height());
         // SAFETY: CreateRectRgn only allocates a region from plain coordinates.
-        let region = unsafe { CreateRectRgn(0, 0, rect.width(), visible_height) };
+        let region = unsafe { CreateRectRgn(left, 0, right, bottom) };
         // SAFETY: `hwnd` is a window owned by this thread; on success the system owns `region`.
         let applied = unsafe { SetWindowRgn(self.hwnd, Some(region), true) };
         if applied == 0 {
@@ -271,8 +277,8 @@ fn set_window_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T)
     }
 }
 
-fn post_to_control(message: u32, lparam: LPARAM) {
-    control::post(message, WPARAM(0), lparam);
+fn post_to_control(message: u32, panel: HWND, lparam: LPARAM) {
+    control::post(message, WPARAM(panel.0 as usize), lparam);
 }
 
 fn track_leave(hwnd: HWND) {
@@ -289,24 +295,24 @@ fn track_leave(hwnd: HWND) {
 extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
         WM_ACTIVATE if (wparam.0 & 0xFFFF) == usize::try_from(WA_INACTIVE).unwrap_or_default() => {
-            post_to_control(WM_PANEL_CLOSE, LPARAM(0));
+            post_to_control(WM_PANEL_CLOSE, hwnd, LPARAM(0));
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 == usize::from(VK_ESCAPE.0) => {
-            post_to_control(WM_PANEL_CLOSE, LPARAM(0));
+            post_to_control(WM_PANEL_CLOSE, hwnd, LPARAM(0));
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
             track_leave(hwnd);
-            post_to_control(WM_PANEL_HOVER, lparam);
+            post_to_control(WM_PANEL_HOVER, hwnd, lparam);
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            post_to_control(WM_PANEL_HOVER, LPARAM(-1));
+            post_to_control(WM_PANEL_HOVER, hwnd, LPARAM(-1));
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            post_to_control(WM_PANEL_CLICK, lparam);
+            post_to_control(WM_PANEL_CLICK, hwnd, lparam);
             LRESULT(0)
         }
         WM_SETCURSOR if OVER_ACTION.with(Cell::get) => {
