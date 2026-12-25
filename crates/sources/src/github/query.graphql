@@ -1,0 +1,85 @@
+query RefinedWindowsGitHub($calendarFrom: DateTime!, $monthFrom: DateTime!, $to: DateTime!) {
+  viewer {
+    login
+    calendar: contributionsCollection(from: $calendarFrom, to: $to) {
+      contributionCalendar {
+        totalContributions
+        weeks {
+          contributionDays {
+            date
+            contributionCount
+          }
+        }
+      }
+    }
+    month: contributionsCollection(from: $monthFrom, to: $to) {
+      totalCommitContributions
+      commitContributionsByRepository(maxRepositories: 25) {
+        repository {
+          nameWithOwner
+        }
+        contributions {
+          totalCount
+        }
+      }
+    }
+    pullRequests(states: OPEN, first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      totalCount
+      nodes {
+        ...PullRequestSummary
+      }
+    }
+    repositories(
+      first: 10
+      ownerAffiliations: OWNER
+      isArchived: false
+      orderBy: {field: PUSHED_AT, direction: DESC}
+    ) {
+      nodes {
+        nameWithOwner
+        url
+        defaultBranchRef {
+          name
+          target {
+            ... on Commit {
+              statusCheckRollup {
+                state
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  reviewRequests: search(
+    query: "is:pr is:open archived:false review-requested:@me"
+    type: ISSUE
+    first: 20
+  ) {
+    issueCount
+    nodes {
+      ...PullRequestSummary
+    }
+  }
+  rateLimit {
+    cost
+  }
+}
+
+fragment PullRequestSummary on PullRequest {
+  title
+  number
+  url
+  repository {
+    nameWithOwner
+  }
+  commits(last: 1) {
+    nodes {
+      commit {
+        statusCheckRollup {
+          state
+        }
+      }
+    }
+  }
+}
