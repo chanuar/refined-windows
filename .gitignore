@@ -1,0 +1,8 @@
+/target
+*.log
+*.etl
+.env
+.env.*
+.vs/
+.idea/
+Thumbs.db
