@@ -1,9 +1,14 @@
+mod client;
 mod date;
 mod model;
 mod parse;
 mod request;
 mod token;
 
+pub use client::{
+    FetchError, Fetched, GRAPHQL_ENDPOINT, GitHubClient, HttpResponse, RateLimit, Transport,
+    TransportError,
+};
 pub use date::CalendarDate;
 pub use model::{
     BranchChecks, CheckState, ContributionCalendar, ContributionDay, ContributionWeek,
