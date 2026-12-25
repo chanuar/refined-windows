@@ -1,0 +1,161 @@
+use std::time::Duration;
+
+use crate::time::Timestamp;
+
+#[derive(Debug, Clone)]
+pub struct Scheduler<J> {
+    jobs: Vec<Job<J>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Job<J> {
+    id: J,
+    every: Duration,
+    next_at: Timestamp,
+}
+
+impl<J: Copy + PartialEq> Default for Scheduler<J> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<J: Copy + PartialEq> Scheduler<J> {
+    pub const fn new() -> Self {
+        Self { jobs: Vec::new() }
+    }
+
+    pub fn add(&mut self, id: J, every: Duration, first_at: Timestamp) {
+        self.jobs.retain(|job| job.id != id);
+        self.jobs.push(Job {
+            id,
+            every,
+            next_at: first_at,
+        });
+    }
+
+    pub fn set_interval(&mut self, id: J, every: Duration, now: Timestamp) {
+        if let Some(job) = self.job_mut(id) {
+            job.every = every;
+            job.next_at = job.next_at.min(now.plus(every));
+        }
+    }
+
+    pub fn run_soon(&mut self, id: J, now: Timestamp) {
+        if let Some(job) = self.job_mut(id) {
+            job.next_at = now;
+        }
+    }
+
+    pub fn next_due(&self) -> Option<Timestamp> {
+        self.jobs.iter().map(|job| job.next_at).min()
+    }
+
+    pub fn take_due(&mut self, now: Timestamp) -> Vec<J> {
+        let mut due = Vec::new();
+        for job in &mut self.jobs {
+            if job.next_at <= now {
+                due.push(job.id);
+                job.next_at = now.plus(job.every);
+            }
+        }
+        due
+    }
+
+    fn job_mut(&mut self, id: J) -> Option<&mut Job<J>> {
+        self.jobs.iter_mut().find(|job| job.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Task {
+        Fast,
+        Slow,
+    }
+
+    fn at(seconds: i64) -> Timestamp {
+        Timestamp::from_unix_seconds(seconds)
+    }
+
+    fn scheduler() -> Scheduler<Task> {
+        let mut scheduler = Scheduler::new();
+        scheduler.add(Task::Fast, Duration::from_mins(1), at(100));
+        scheduler.add(Task::Slow, Duration::from_mins(15), at(400));
+        scheduler
+    }
+
+    #[test]
+    fn an_empty_scheduler_has_nothing_due() {
+        let mut empty: Scheduler<Task> = Scheduler::new();
+        assert_eq!(empty.next_due(), None);
+        assert_eq!(empty.take_due(at(1_000)), Vec::<Task>::new());
+    }
+
+    #[test]
+    fn next_due_is_the_earliest_job() {
+        assert_eq!(scheduler().next_due(), Some(at(100)));
+    }
+
+    #[test]
+    fn nothing_runs_before_its_time() {
+        assert_eq!(scheduler().take_due(at(99)), Vec::<Task>::new());
+    }
+
+    #[test]
+    fn a_due_job_runs_once_and_is_rescheduled_from_now() {
+        let mut scheduler = scheduler();
+        assert_eq!(scheduler.take_due(at(100)), vec![Task::Fast]);
+        assert_eq!(scheduler.take_due(at(100)), Vec::<Task>::new());
+        assert_eq!(scheduler.next_due(), Some(at(160)));
+    }
+
+    #[test]
+    fn after_a_long_sleep_each_job_runs_once_without_catching_up() {
+        let mut scheduler = scheduler();
+        assert_eq!(scheduler.take_due(at(10_000)), vec![Task::Fast, Task::Slow]);
+        assert_eq!(scheduler.next_due(), Some(at(10_060)));
+        assert_eq!(scheduler.take_due(at(10_059)), Vec::<Task>::new());
+    }
+
+    #[test]
+    fn run_soon_makes_a_job_due_now() {
+        let mut scheduler = scheduler();
+        scheduler.run_soon(Task::Slow, at(50));
+        assert_eq!(scheduler.take_due(at(50)), vec![Task::Slow]);
+    }
+
+    #[test]
+    fn a_shorter_interval_brings_the_next_run_closer() {
+        let mut scheduler = scheduler();
+        scheduler.take_due(at(400));
+        scheduler.set_interval(Task::Slow, Duration::from_mins(1), at(420));
+        assert!(scheduler.take_due(at(480)).contains(&Task::Slow));
+    }
+
+    #[test]
+    fn a_longer_interval_does_not_postpone_the_next_run() {
+        let mut scheduler = scheduler();
+        scheduler.set_interval(Task::Fast, Duration::from_mins(5), at(0));
+        assert_eq!(scheduler.next_due(), Some(at(100)));
+    }
+
+    #[test]
+    fn adding_a_job_again_replaces_it() {
+        let mut scheduler = scheduler();
+        scheduler.add(Task::Fast, Duration::from_mins(2), at(900));
+        assert_eq!(scheduler.next_due(), Some(at(400)));
+    }
+
+    #[test]
+    fn unknown_jobs_are_ignored() {
+        let mut only_fast = Scheduler::new();
+        only_fast.add(Task::Fast, Duration::from_mins(1), at(100));
+        only_fast.run_soon(Task::Slow, at(0));
+        only_fast.set_interval(Task::Slow, Duration::from_mins(1), at(0));
+        assert_eq!(only_fast.next_due(), Some(at(100)));
+    }
+}
