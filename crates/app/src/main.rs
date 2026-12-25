@@ -4,6 +4,14 @@ mod autostart;
 mod cache;
 mod data_thread;
 mod kernel;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the pills and panels that show local times are not wired yet"
+    )
+)]
+mod local_time;
 mod paths;
 mod settings;
 mod single_instance;
