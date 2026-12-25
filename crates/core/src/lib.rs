@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod alerts;
 pub mod freshness;
 pub mod fullscreen;
 pub mod layout;
