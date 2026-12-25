@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 refined-windows-core = { path = "crates/core" }
+refined-windows-net = { path = "crates/net" }
 refined-windows-shell = { path = "crates/shell" }
 refined-windows-sources = { path = "crates/sources" }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }

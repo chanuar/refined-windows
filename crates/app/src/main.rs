@@ -1,18 +1,27 @@
 #![windows_subsystem = "windows"]
 
 mod autostart;
+mod cache;
+mod data_thread;
+mod kernel;
 mod paths;
 mod settings;
 mod single_instance;
 mod statusline;
+mod view;
 
 use std::error::Error;
 use std::process::ExitCode;
+use std::sync::mpsc;
 
 use refined_windows_shell::{PillRequest, Shell};
 
+use refined_windows_core::time::{Clock, SystemClock};
+
+use crate::data_thread::DataThread;
 use crate::settings::Settings;
 use crate::single_instance::SingleInstance;
+use crate::view::View;
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
@@ -37,7 +46,21 @@ fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
     let settings = Settings::load_or_create(&folder.join(Settings::FILE_NAME))?;
     autostart::apply(settings.start_with_windows)?;
-    Shell::create(pills())?.run()?;
+    let (updates, inbox) = mpsc::channel();
+    let mut view = View::default();
+    let shell = Shell::create(
+        pills(),
+        Box::new(move |labels| {
+            for update in inbox.try_iter() {
+                view.apply(update);
+            }
+            view.write_labels(labels, SystemClock.now());
+        }),
+    )?;
+    let data = DataThread::spawn(folder, shell.notifier(), updates)?;
+    let result = shell.run();
+    data.stop();
+    result?;
     Ok(())
 }
 

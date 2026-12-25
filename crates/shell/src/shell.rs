@@ -14,6 +14,7 @@ use windows::core::{PCWSTR, Result, w};
 
 use refined_windows_core::layout::{BandSpacing, PillRequest, place_pills};
 
+use crate::notifier::{Labels, Notifier, WM_WAKE};
 use crate::pill_window::PillWindow;
 use crate::taskbar;
 use crate::win32::{module_instance, register_class, run_message_loop};
@@ -32,6 +33,8 @@ struct State {
     owner: Option<HWND>,
     pills: Vec<PillWindow>,
     taskbar_created: u32,
+    labels: Vec<String>,
+    on_wake: Box<dyn FnMut(&mut Labels<'_>)>,
 }
 
 impl State {
@@ -63,16 +66,34 @@ impl State {
         if let Ok(pills) = created {
             self.pills = pills;
             self.owner = Some(taskbar);
+            self.apply_labels();
+        }
+    }
+
+    fn wake(&mut self) {
+        let mut labels = Labels::new(&mut self.labels);
+        (self.on_wake)(&mut labels);
+        if labels.changed() {
+            self.apply_labels();
+        }
+    }
+
+    fn apply_labels(&self) {
+        for (pill, label) in self.pills.iter().zip(&self.labels) {
+            pill.set_label(label);
         }
     }
 }
 
 pub struct Shell {
-    _control: HWND,
+    control: HWND,
 }
 
 impl Shell {
-    pub fn create(requests: Vec<PillRequest>) -> Result<Self> {
+    pub fn create(
+        requests: Vec<PillRequest>,
+        on_wake: Box<dyn FnMut(&mut Labels<'_>)>,
+    ) -> Result<Self> {
         // SAFETY: called once at startup, before any window exists.
         let _aware =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -88,19 +109,26 @@ impl Shell {
         // SAFETY: the message name is a static string.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
 
+        let labels = vec![String::new(); requests.len()];
         let mut state = State {
             instance,
             requests,
+            labels,
+            on_wake,
             owner: None,
             pills: Vec::new(),
             taskbar_created,
         };
         state.relayout();
         STATE.with(|cell| cell.replace(Some(state)));
-        Ok(Self { _control: control })
+        Ok(Self { control })
     }
 
-    pub fn run(self) -> Result<()> {
+    pub fn notifier(&self) -> Notifier {
+        Notifier::new(self.control)
+    }
+
+    pub fn run(&self) -> Result<()> {
         run_message_loop()
     }
 }
@@ -177,6 +205,10 @@ extern "system" fn control_proc(
             // SAFETY: the timer was set on this window by `schedule_relayout`.
             let _killed = unsafe { KillTimer(Some(hwnd), RELAYOUT_TIMER) };
             with_state(State::relayout);
+            LRESULT(0)
+        }
+        WM_WAKE => {
+            with_state(State::wake);
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {

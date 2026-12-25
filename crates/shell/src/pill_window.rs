@@ -7,9 +7,9 @@ use windows::Win32::Graphics::Gdi::CreateSolidBrush;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, MA_NOACTIVATE,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
-    WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowTextW, WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use refined_windows_core::layout::Rect;
 
@@ -83,6 +83,11 @@ impl PillWindow {
             )
         };
         self.shown_at = moved.is_ok().then_some(rect);
+    }
+
+    pub(crate) fn set_label(&self, text: &str) {
+        // SAFETY: `hwnd` is a window owned by this thread and the text is copied during the call.
+        let _set = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(text)) };
     }
 
     pub(crate) fn is_alive(&self) -> bool {
