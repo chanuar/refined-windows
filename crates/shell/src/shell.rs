@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, Result, w};
 
 use refined_windows_core::layout::{BandSpacing, Dpi, PillRequest, Rect, place_pills};
+use refined_windows_core::scene::Action;
 
 use crate::appearance::{Look, Material};
 use crate::control::{
@@ -31,7 +32,7 @@ use crate::panel_window::{Anchor, Click, PanelWindow, client_point};
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::taskbar;
-use crate::win32::{module_instance, register_class, run_message_loop};
+use crate::win32::{module_instance, open_in_browser, register_class, run_message_loop};
 
 const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
@@ -207,21 +208,27 @@ impl State {
         }
     }
 
-    fn hover_panel(&mut self, lparam: LPARAM) {
+    fn close_panel_from(&mut self, sender: WPARAM) {
+        if self.panel.as_ref().is_some_and(|panel| panel.sent(sender)) {
+            self.close_panel();
+        }
+    }
+
+    fn hover_panel(&mut self, sender: WPARAM, lparam: LPARAM) {
         let point = (lparam.0 >= 0).then(|| client_point(lparam));
-        if let Some(panel) = self.panel.as_mut() {
+        if let Some(panel) = self.panel.as_mut().filter(|panel| panel.sent(sender)) {
             panel.hover(&self.glass, point);
         }
     }
 
-    fn click_panel(&mut self, lparam: LPARAM) {
-        let Some(panel) = self.panel.as_ref() else {
+    fn click_panel(&mut self, sender: WPARAM, lparam: LPARAM) {
+        let Some(panel) = self.panel.as_ref().filter(|panel| panel.sent(sender)) else {
             return;
         };
         match panel.click(client_point(lparam)) {
-            Click::Action(action) => {
+            Click::Action(Action::OpenUrl(url)) => {
                 self.close_panel();
-                self.presenter.act(&action);
+                open_in_browser(&url);
             }
             Click::Outside => self.close_panel(),
             Click::Nothing => {}
@@ -448,15 +455,15 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_PANEL_CLOSE => {
-            with_state(State::close_panel);
+            with_state(|state| state.close_panel_from(wparam));
             LRESULT(0)
         }
         WM_PANEL_HOVER => {
-            with_state(|state| state.hover_panel(lparam));
+            with_state(|state| state.hover_panel(wparam, lparam));
             LRESULT(0)
         }
         WM_PANEL_CLICK => {
-            with_state(|state| state.click_panel(lparam));
+            with_state(|state| state.click_panel(wparam, lparam));
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
