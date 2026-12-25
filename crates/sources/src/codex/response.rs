@@ -28,6 +28,22 @@ pub enum Plan {
 }
 
 impl Plan {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Free => "Free",
+            Self::Go => "Go",
+            Self::Plus => "Plus",
+            Self::Pro => "Pro",
+            Self::ProLite => "Pro Lite",
+            Self::ProMax => "Pro Max",
+            Self::Team => "Team",
+            Self::Business => "Business",
+            Self::Enterprise => "Enterprise",
+            Self::Edu => "Edu",
+            Self::Other(name) => name,
+        }
+    }
+
     fn from_wire_name(name: &str) -> Option<Self> {
         let plan = match name {
             "unknown" => return None,
