@@ -34,7 +34,7 @@ use crate::saturation::saturated;
 use crate::text::Text;
 
 const TINT: Color = Color {
-    A: 140,
+    A: 166,
     R: 20,
     G: 20,
     B: 24,
