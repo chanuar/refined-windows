@@ -1,4 +1,5 @@
 mod appearance;
+mod fullscreen;
 mod glass;
 mod notifier;
 mod pill_window;
