@@ -9,6 +9,7 @@ Cargo workspace, one executable:
 - `crates/core`: domain types and rules, no `windows` dependency.
 - `crates/sources`: one module per data source, no UI.
 - `crates/shell`: windows, composition, drawing, placement, visibility, hotkeys. No file or network I/O.
+- `crates/net`: HTTPS over WinHTTP. The only crate besides `shell` and `app` allowed to use `unsafe`.
 - `crates/app`: binary, settings, single instance, `statusline` subcommand.
 
 Keep these boundaries. The UI thread never blocks on I/O.

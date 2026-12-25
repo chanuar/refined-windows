@@ -71,6 +71,13 @@ name = "refined-windows-core"
 version = "0.1.0"
 
 [[package]]
+name = "refined-windows-net"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "refined-windows-shell"
 version = "0.1.0"
 dependencies = [
