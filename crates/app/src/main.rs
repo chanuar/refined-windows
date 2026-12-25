@@ -3,6 +3,14 @@
 mod autostart;
 mod cache;
 mod data_thread;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the pills and panels that show these texts are not wired yet"
+    )
+)]
+mod format;
 mod kernel;
 #[cfg_attr(
     not(test),
