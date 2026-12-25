@@ -8,7 +8,7 @@ mod single_instance;
 use std::error::Error;
 use std::process::ExitCode;
 
-use refined_windows_shell::MessageWindow;
+use refined_windows_shell::{PillRequest, Shell};
 
 use crate::settings::Settings;
 use crate::single_instance::SingleInstance;
@@ -35,8 +35,29 @@ fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
     let settings = Settings::load_or_create(&folder.join(Settings::FILE_NAME))?;
     autostart::apply(settings.start_with_windows)?;
-    MessageWindow::create()?.run()?;
+    Shell::create(pills())?.run()?;
     Ok(())
+}
+
+fn pills() -> Vec<PillRequest> {
+    vec![
+        PillRequest {
+            width: 64,
+            priority: 3,
+        },
+        PillRequest {
+            width: 150,
+            priority: 4,
+        },
+        PillRequest {
+            width: 210,
+            priority: 2,
+        },
+        PillRequest {
+            width: 200,
+            priority: 1,
+        },
+    ]
 }
 
 fn quit() -> ExitCode {

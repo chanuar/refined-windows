@@ -1,3 +1,7 @@
-mod message_window;
+mod pill_window;
+mod shell;
+mod taskbar;
+mod win32;
 
-pub use message_window::{MessageWindow, ask_running_instance_to_quit};
+pub use refined_windows_core::layout::PillRequest;
+pub use shell::{Shell, ask_running_instance_to_quit};

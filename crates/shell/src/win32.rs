@@ -1,0 +1,61 @@
+use windows::Win32::Foundation::{HINSTANCE, RECT};
+use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, IDC_ARROW, LoadCursorW, MSG, RegisterClassW, WNDCLASSW, WNDPROC,
+};
+use windows::core::{Error, PCWSTR, Result};
+
+use refined_windows_core::layout::Rect;
+
+pub(crate) fn module_instance() -> Result<HINSTANCE> {
+    // SAFETY: passing no module name returns the handle of the running executable.
+    let module = unsafe { GetModuleHandleW(PCWSTR::null()) }?;
+    Ok(module.into())
+}
+
+pub(crate) fn register_class(
+    instance: HINSTANCE,
+    name: PCWSTR,
+    procedure: WNDPROC,
+    background: HBRUSH,
+) -> Result<()> {
+    // SAFETY: IDC_ARROW is a system cursor, loaded without a module handle.
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }?;
+    let class = WNDCLASSW {
+        lpfnWndProc: procedure,
+        hInstance: instance,
+        lpszClassName: name,
+        hCursor: cursor,
+        hbrBackground: background,
+        ..WNDCLASSW::default()
+    };
+    // SAFETY: `class` is fully initialized and its class name is a static string.
+    if unsafe { RegisterClassW(&raw const class) } == 0 {
+        return Err(Error::from_thread());
+    }
+    Ok(())
+}
+
+pub(crate) fn run_message_loop() -> Result<()> {
+    let mut message = MSG::default();
+    loop {
+        // SAFETY: `message` is a valid MSG owned by this frame.
+        match unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 {
+            0 => return Ok(()),
+            -1 => return Err(Error::from_thread()),
+            _ => {}
+        }
+        // SAFETY: `message` was just filled in by GetMessageW.
+        unsafe { DispatchMessageW(&raw const message) };
+    }
+}
+
+pub(crate) const fn rect_from_win32(rect: RECT) -> Rect {
+    Rect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
