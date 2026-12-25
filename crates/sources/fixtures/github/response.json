@@ -1,0 +1,118 @@
+{
+  "data": {
+    "viewer": {
+      "login": "ana-sample",
+      "calendar": {
+        "contributionCalendar": {
+          "totalContributions": 23,
+          "weeks": [
+            {
+              "contributionDays": [
+                { "date": "2026-03-05", "contributionCount": 2 },
+                { "date": "2026-03-06", "contributionCount": 0 },
+                { "date": "2026-03-07", "contributionCount": 1 }
+              ]
+            },
+            {
+              "contributionDays": [
+                { "date": "2026-03-08", "contributionCount": 0 },
+                { "date": "2026-03-09", "contributionCount": 4 },
+                { "date": "2026-03-10", "contributionCount": 3 },
+                { "date": "2026-03-11", "contributionCount": 5 },
+                { "date": "2026-03-12", "contributionCount": 2 },
+                { "date": "2026-03-13", "contributionCount": 6 },
+                { "date": "2026-03-14", "contributionCount": 0 }
+              ]
+            }
+          ]
+        }
+      },
+      "month": {
+        "totalCommitContributions": 61,
+        "commitContributionsByRepository": [
+          { "repository": { "nameWithOwner": "ana-sample/lantern" }, "contributions": { "totalCount": 21 } },
+          { "repository": { "nameWithOwner": "ana-sample/notes" }, "contributions": { "totalCount": 5 } },
+          { "repository": { "nameWithOwner": "ana-sample/tidepool" }, "contributions": { "totalCount": 14 } },
+          { "repository": { "nameWithOwner": "ana-sample/sketches" }, "contributions": { "totalCount": 2 } },
+          { "repository": { "nameWithOwner": "northwind-labs/api" }, "contributions": { "totalCount": 11 } },
+          { "repository": { "nameWithOwner": "ana-sample/dotfiles" }, "contributions": { "totalCount": 8 } }
+        ]
+      },
+      "pullRequests": {
+        "totalCount": 3,
+        "nodes": [
+          {
+            "title": "Add dark theme toggle",
+            "number": 42,
+            "url": "https://github.com/ana-sample/lantern/pull/42",
+            "repository": { "nameWithOwner": "ana-sample/lantern" },
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] }
+          },
+          null,
+          {
+            "title": "Retry uploads on timeout",
+            "number": 7,
+            "url": "https://github.com/ana-sample/tidepool/pull/7",
+            "repository": { "nameWithOwner": "ana-sample/tidepool" },
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE" } } }] }
+          },
+          {
+            "title": "Document the export endpoint",
+            "number": 318,
+            "url": "https://github.com/northwind-labs/api/pull/318",
+            "repository": { "nameWithOwner": "northwind-labs/api" },
+            "commits": { "nodes": [] }
+          }
+        ]
+      },
+      "repositories": {
+        "nodes": [
+          {
+            "nameWithOwner": "ana-sample/lantern",
+            "url": "https://github.com/ana-sample/lantern",
+            "defaultBranchRef": { "name": "main", "target": { "statusCheckRollup": { "state": "FAILURE" } } }
+          },
+          {
+            "nameWithOwner": "ana-sample/tidepool",
+            "url": "https://github.com/ana-sample/tidepool",
+            "defaultBranchRef": { "name": "main", "target": { "statusCheckRollup": { "state": "SUCCESS" } } }
+          },
+          {
+            "nameWithOwner": "ana-sample/empty-idea",
+            "url": "https://github.com/ana-sample/empty-idea",
+            "defaultBranchRef": null
+          },
+          {
+            "nameWithOwner": "ana-sample/notes",
+            "url": "https://github.com/ana-sample/notes",
+            "defaultBranchRef": { "name": "trunk", "target": { "statusCheckRollup": null } }
+          },
+          {
+            "nameWithOwner": "ana-sample/dotfiles",
+            "url": "https://github.com/ana-sample/dotfiles",
+            "defaultBranchRef": { "name": "main", "target": { "statusCheckRollup": { "state": "ERROR" } } }
+          },
+          {
+            "nameWithOwner": "ana-sample/sketches",
+            "url": "https://github.com/ana-sample/sketches",
+            "defaultBranchRef": { "name": "main", "target": {} }
+          }
+        ]
+      }
+    },
+    "reviewRequests": {
+      "issueCount": 2,
+      "nodes": [
+        {
+          "title": "Paginate the orders list",
+          "number": 321,
+          "url": "https://github.com/northwind-labs/api/pull/321",
+          "repository": { "nameWithOwner": "northwind-labs/api" },
+          "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "PENDING" } } }] }
+        },
+        {}
+      ]
+    },
+    "rateLimit": { "cost": 1 }
+  }
+}

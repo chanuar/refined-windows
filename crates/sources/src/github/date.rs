@@ -49,6 +49,17 @@ impl CalendarDate {
         Self::from_days_since_unix_epoch(self.days_since_unix_epoch().saturating_sub(days))
     }
 
+    pub(crate) fn parse_iso(text: &str) -> Option<Self> {
+        let mut parts = text.split('-');
+        let year = parts.next()?.parse().ok()?;
+        let month = parts.next()?.parse().ok()?;
+        let day = parts.next()?.parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Self::new(year, month, day)
+    }
+
     fn days_since_unix_epoch(self) -> i64 {
         let march_based_year = if self.month <= 2 {
             self.year - 1
@@ -198,6 +209,18 @@ mod tests {
     #[test]
     fn first_of_month_keeps_year_and_month() {
         assert_eq!(date(2026, 12, 25).first_of_month(), date(2026, 12, 1));
+    }
+
+    #[test]
+    fn parses_iso_dates() {
+        assert_eq!(
+            CalendarDate::parse_iso("2026-03-07"),
+            Some(date(2026, 3, 7))
+        );
+        assert_eq!(CalendarDate::parse_iso("2026-02-30"), None);
+        assert_eq!(CalendarDate::parse_iso("2026-03"), None);
+        assert_eq!(CalendarDate::parse_iso("2026-03-07-01"), None);
+        assert_eq!(CalendarDate::parse_iso("March 7"), None);
     }
 
     #[test]
