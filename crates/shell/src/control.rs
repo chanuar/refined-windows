@@ -1,0 +1,26 @@
+use std::cell::Cell;
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+pub(crate) const WM_FOREGROUND_CHANGED: u32 = WM_APP + 3;
+pub(crate) const WM_PANEL_CLOSE: u32 = WM_APP + 4;
+pub(crate) const WM_PANEL_HOVER: u32 = WM_APP + 5;
+pub(crate) const WM_PANEL_CLICK: u32 = WM_APP + 6;
+pub(crate) const WM_PILL_CLICK: u32 = WM_APP + 7;
+
+thread_local! {
+    static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };
+}
+
+pub(crate) fn remember(control: HWND) {
+    CONTROL.with(|cell| cell.set(Some(control)));
+}
+
+pub(crate) fn post(message: u32, wparam: WPARAM, lparam: LPARAM) {
+    let Some(control) = CONTROL.with(Cell::get) else {
+        return;
+    };
+    // SAFETY: these messages carry window handles or packed coordinates by value, never pointers.
+    let _posted = unsafe { PostMessageW(Some(control), message, wparam, lparam) };
+}

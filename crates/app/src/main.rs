@@ -20,24 +20,27 @@ mod kernel;
     )
 )]
 mod local_time;
+mod panel_scenes;
 mod paths;
+mod pill_scenes;
 mod settings;
 mod single_instance;
 mod statusline;
+mod theme;
 mod view;
 
 use std::error::Error;
 use std::process::ExitCode;
 use std::sync::mpsc;
 
-use refined_windows_shell::{Material, PillContent, Shell};
+use refined_windows_shell::{Material, Shell};
 
-use refined_windows_core::time::{Clock, SystemClock};
+use refined_windows_core::time::SystemClock;
 
 use crate::data_thread::DataThread;
 use crate::settings::Settings;
 use crate::single_instance::SingleInstance;
-use crate::view::View;
+use crate::view::{AppPresenter, PILL_PRIORITIES};
 
 const SOLID_PILLS_VARIABLE: &str = "REFINED_WINDOWS_SOLID_PILLS";
 
@@ -65,32 +68,16 @@ fn start() -> Result<(), Box<dyn Error>> {
     let settings = Settings::load_or_create(&folder.join(Settings::FILE_NAME))?;
     autostart::apply(settings.start_with_windows)?;
     let (updates, inbox) = mpsc::channel();
-    let mut view = View::default();
     let shell = Shell::create(
-        pills(),
+        PILL_PRIORITIES.to_vec(),
         material(),
-        Box::new(move |labels| {
-            for update in inbox.try_iter() {
-                view.apply(update);
-            }
-            view.write_labels(labels, SystemClock.now());
-        }),
+        Box::new(AppPresenter::new(inbox, SystemClock)),
     )?;
     let data = DataThread::spawn(folder, shell.notifier(), updates)?;
     let result = shell.run();
     data.stop();
     result?;
     Ok(())
-}
-
-fn pills() -> Vec<PillContent> {
-    [3, 4, 2, 1]
-        .into_iter()
-        .map(|priority| PillContent {
-            label: String::new(),
-            priority,
-        })
-        .collect()
 }
 
 fn material() -> Material {

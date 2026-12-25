@@ -24,6 +24,7 @@ const CLAUDE_EVERY: Duration = Duration::from_mins(1);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Update {
     Codex(Reading<UsageLimits>),
+    CodexPlan(String),
     Claude(Reading<UsageLimits>),
     GitHub(Reading<GitHubSnapshot>),
     Failed(Source, String),
@@ -125,6 +126,9 @@ impl Worker {
         if let Some(reading) = &self.cache.codex {
             self.outbox.send(Update::Codex(reading.clone()));
         }
+        if let Some(plan) = &self.cache.codex_plan {
+            self.outbox.send(Update::CodexPlan(plan.clone()));
+        }
         if let Some(reading) = &self.cache.github {
             self.outbox.send(Update::GitHub(reading.clone()));
         }
@@ -162,9 +166,14 @@ impl Worker {
                 };
                 self.scheduler.set_interval(Job::Codex, every, now);
                 let reading = Reading::new(read.limits, now);
+                let plan = read.plan.as_ref().map(|plan| plan.name().to_owned());
                 self.cache.codex = Some(reading.clone());
+                self.cache.codex_plan.clone_from(&plan);
                 self.save_cache();
                 self.outbox.send(Update::Codex(reading));
+                if let Some(plan) = plan {
+                    self.outbox.send(Update::CodexPlan(plan));
+                }
             }
             Err(error) => self
                 .outbox

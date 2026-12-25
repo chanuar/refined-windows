@@ -1,0 +1,50 @@
+use refined_windows_core::scene::{Action, Scene, TextMetrics};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PillView {
+    pub scene: Scene,
+    pub name: String,
+}
+
+pub trait Presenter {
+    fn refresh(&mut self, pills: &mut Pills<'_>);
+
+    fn panel(&mut self, _pill: usize, _metrics: &dyn TextMetrics) -> Option<Scene> {
+        None
+    }
+
+    fn act(&mut self, _action: &Action) {}
+}
+
+pub struct Pills<'a> {
+    views: &'a mut [Option<PillView>],
+    changed: Vec<usize>,
+    metrics: &'a dyn TextMetrics,
+}
+
+impl<'a> Pills<'a> {
+    pub(crate) fn new(views: &'a mut [Option<PillView>], metrics: &'a dyn TextMetrics) -> Self {
+        Self {
+            views,
+            changed: Vec::new(),
+            metrics,
+        }
+    }
+
+    pub fn metrics(&self) -> &dyn TextMetrics {
+        self.metrics
+    }
+
+    pub fn set(&mut self, pill: usize, view: Option<PillView>) {
+        if let Some(current) = self.views.get_mut(pill)
+            && *current != view
+        {
+            *current = view;
+            self.changed.push(pill);
+        }
+    }
+
+    pub(crate) fn into_changed(self) -> Vec<usize> {
+        self.changed
+    }
+}

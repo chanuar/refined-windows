@@ -1,8 +1,13 @@
 mod appearance;
+mod control;
 mod fullscreen;
 mod glass;
 mod notifier;
+mod paint;
+mod panel_visual;
+mod panel_window;
 mod pill_window;
+mod presenter;
 mod saturation;
 mod shell;
 mod taskbar;
@@ -10,5 +15,6 @@ mod text;
 mod win32;
 
 pub use appearance::Material;
-pub use notifier::{Labels, Notifier};
-pub use shell::{PillContent, Shell, ask_running_instance_to_quit};
+pub use notifier::Notifier;
+pub use presenter::{PillView, Pills, Presenter};
+pub use shell::{Shell, ask_running_instance_to_quit};
