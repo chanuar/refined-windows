@@ -1,15 +1,17 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::Power::RegisterPowerSettingNotification;
 use windows::Win32::System::SystemServices::GUID_POWER_SAVING_STATUS;
+use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, FindWindowW, KillTimer,
-    PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY,
+    PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, WM_APP, WM_CLOSE, WM_DESTROY,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
     WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -18,6 +20,7 @@ use windows::core::{PCWSTR, Result, w};
 use refined_windows_core::layout::{BandSpacing, Dpi, PillRequest, Rect, place_pills};
 
 use crate::appearance::{Look, Material};
+use crate::fullscreen::{self, Appbar, ForegroundHook, WM_APPBAR};
 use crate::glass::Glass;
 use crate::notifier::{Labels, Notifier, WM_WAKE};
 use crate::pill_window::PillWindow;
@@ -27,10 +30,12 @@ use crate::win32::{module_instance, register_class, run_message_loop};
 const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
 const RELAYOUT_DELAY_MS: u32 = 300;
+const WM_FOREGROUND_CHANGED: u32 = WM_APP + 3;
 const LABEL_PADDING_DIPS: f32 = 14.0;
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +54,10 @@ struct State {
     look: Option<Look>,
     owner: Option<HWND>,
     taskbar_created: u32,
+    control: HWND,
+    appbar: Option<Appbar>,
+    _foreground_hook: Option<ForegroundHook>,
+    fullscreen: bool,
     on_wake: Box<dyn FnMut(&mut Labels<'_>)>,
 }
 
@@ -60,6 +69,11 @@ impl State {
         };
         if self.owner != Some(band.window) || !self.pills.iter().all(PillWindow::is_alive) {
             self.attach_to(band.window);
+        }
+        self.fullscreen = fullscreen::foreground_hides_pills(band.window);
+        if self.fullscreen {
+            self.pills.iter_mut().for_each(PillWindow::hide);
+            return;
         }
         self.refresh_look();
         let placements = self.placements(band.rect, band.dpi);
@@ -85,6 +99,15 @@ impl State {
             placements[index] = rect;
         }
         placements
+    }
+
+    fn refresh_fullscreen(&mut self) {
+        let Some(owner) = self.owner else {
+            return;
+        };
+        if fullscreen::foreground_hides_pills(owner) != self.fullscreen {
+            self.relayout();
+        }
     }
 
     fn wake(&mut self) {
@@ -127,6 +150,8 @@ impl State {
 
     fn attach_to(&mut self, taskbar: HWND) {
         self.pills.clear();
+        self.appbar = None;
+        self.appbar = Appbar::register(self.control);
         self.owner = None;
         self.look = None;
         let created: Result<Vec<_>> = self
@@ -164,6 +189,7 @@ impl Shell {
         PillWindow::register(instance)?;
         let control = create_control_window(instance)?;
         listen_for_energy_saver(control);
+        CONTROL.with(|cell| cell.set(Some(control)));
         // SAFETY: the message name is a static string.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let glass = Glass::new()?;
@@ -179,6 +205,10 @@ impl Shell {
             look: None,
             owner: None,
             taskbar_created,
+            control,
+            appbar: None,
+            _foreground_hook: ForegroundHook::install(Some(on_foreground_changed)),
+            fullscreen: false,
             on_wake,
         };
         state.relayout();
@@ -267,6 +297,23 @@ fn listen_for_energy_saver(control: HWND) {
     };
 }
 
+extern "system" fn on_foreground_changed(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _window: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let Some(control) = CONTROL.with(Cell::get) else {
+        return;
+    };
+    // SAFETY: the message carries no pointers and `control` belongs to this thread.
+    let _posted =
+        unsafe { PostMessageW(Some(control), WM_FOREGROUND_CHANGED, WPARAM(0), LPARAM(0)) };
+}
+
 fn with_state(action: impl FnOnce(&mut State)) {
     STATE.with(|cell| {
         if let Ok(mut state) = cell.try_borrow_mut()
@@ -308,6 +355,15 @@ extern "system" fn control_proc(
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
             schedule_relayout(hwnd);
+            LRESULT(0)
+        }
+        WM_APPBAR if wparam.0 == usize::try_from(ABN_FULLSCREENAPP).unwrap_or(usize::MAX) => {
+            with_state(State::refresh_fullscreen);
+            schedule_relayout(hwnd);
+            LRESULT(0)
+        }
+        WM_FOREGROUND_CHANGED => {
+            with_state(State::refresh_fullscreen);
             LRESULT(0)
         }
         WM_WAKE => {
