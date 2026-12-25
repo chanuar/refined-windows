@@ -59,9 +59,11 @@ name = "refined-windows"
 version = "0.1.0"
 dependencies = [
  "refined-windows-core",
+ "refined-windows-net",
  "refined-windows-shell",
  "refined-windows-sources",
  "serde",
+ "serde_json",
  "toml",
  "windows",
 ]
