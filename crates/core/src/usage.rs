@@ -46,6 +46,18 @@ pub struct UsageWindow {
     pub resets_at: Timestamp,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct UsageLimits {
+    pub short: Option<UsageWindow>,
+    pub weekly: Option<UsageWindow>,
+}
+
+impl UsageLimits {
+    pub const fn is_empty(&self) -> bool {
+        self.short.is_none() && self.weekly.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WindowState {
     Active { used: Percent, time_left: Duration },
@@ -158,6 +170,26 @@ mod tests {
         assert_eq!(state.shown_percent(), Percent::ZERO);
         assert_eq!(state.level(), Level::Normal);
         assert!(state.is_pending_confirmation());
+    }
+
+    #[test]
+    fn limits_without_windows_are_empty() {
+        assert!(UsageLimits::default().is_empty());
+    }
+
+    #[test]
+    fn limits_with_either_window_are_not_empty() {
+        let window = five_hour_window(10.0, 10_000);
+        let only_short = UsageLimits {
+            short: Some(window),
+            weekly: None,
+        };
+        let only_weekly = UsageLimits {
+            short: None,
+            weekly: Some(window),
+        };
+        assert!(!only_short.is_empty());
+        assert!(!only_weekly.is_empty());
     }
 
     #[test]
