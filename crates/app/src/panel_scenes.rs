@@ -1,9 +1,10 @@
 use refined_windows_core::scene::{
-    Area, Color, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
+    Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
 
 use crate::theme::{AMBER_TEXT, SECONDARY, TEXT, style};
 
+pub(crate) const BAR_HEIGHT_DIPS: f32 = BAR_HEIGHT;
 pub(crate) const LIMITS_PANEL_WIDTH: f32 = 392.0;
 const PADDING_X: f32 = 22.0;
 const PADDING_TOP: f32 = 20.0;
@@ -41,20 +42,63 @@ pub(crate) struct Note {
     pub(crate) warning: bool,
 }
 
-struct Column<'a> {
-    shapes: Vec<Shape>,
-    metrics: &'a dyn TextMetrics,
-    left: f32,
-    right: f32,
-    y: f32,
+pub(crate) struct Column<'a> {
+    pub(crate) shapes: Vec<Shape>,
+    pub(crate) hits: Vec<HitArea>,
+    pub(crate) metrics: &'a dyn TextMetrics,
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+    pub(crate) y: f32,
 }
 
-impl Column<'_> {
-    fn width(&self) -> f32 {
+impl<'a> Column<'a> {
+    pub(crate) fn new(metrics: &'a dyn TextMetrics, width: f32, padding_x: f32, top: f32) -> Self {
+        Self {
+            shapes: Vec::new(),
+            hits: Vec::new(),
+            metrics,
+            left: padding_x,
+            right: width - padding_x,
+            y: top,
+        }
+    }
+
+    pub(crate) fn into_scene(self, width: f32, padding_bottom: f32) -> Scene {
+        let mut scene = Scene::new(Size {
+            width,
+            height: (self.y + padding_bottom).ceil(),
+        });
+        scene.shapes = self.shapes;
+        scene.hits = self.hits;
+        scene
+    }
+
+    pub(crate) fn link(&mut self, area: Area, url: &str) {
+        self.hits.push(HitArea {
+            area,
+            action: Action::OpenUrl(url.to_owned()),
+        });
+    }
+
+    pub(crate) fn measure(&self, content: &str, style: TextStyle) -> Size {
+        self.metrics.measure(content, style)
+    }
+
+    pub(crate) fn fill(&mut self, area: Area, radius: f32, fill: Color) {
+        self.shapes.push(Shape::Box { area, radius, fill });
+    }
+
+    pub(crate) fn width(&self) -> f32 {
         self.right - self.left
     }
 
-    fn text_at(&mut self, content: &str, style: TextStyle, x: f32, max_width: Option<f32>) -> Size {
+    pub(crate) fn text_at(
+        &mut self,
+        content: &str,
+        style: TextStyle,
+        x: f32,
+        max_width: Option<f32>,
+    ) -> Size {
         let size = self.metrics.measure(content, style);
         self.shapes.push(Shape::Text {
             origin: Point { x, y: self.y },
@@ -65,12 +109,18 @@ impl Column<'_> {
         size
     }
 
-    fn line(&mut self, content: &str, style: TextStyle) {
+    pub(crate) fn line(&mut self, content: &str, style: TextStyle) {
         let size = self.text_at(content, style, self.left, Some(self.width()));
         self.y += size.height;
     }
 
-    fn spread(&mut self, start: &str, start_style: TextStyle, end: &str, end_style: TextStyle) {
+    pub(crate) fn spread(
+        &mut self,
+        start: &str,
+        start_style: TextStyle,
+        end: &str,
+        end_style: TextStyle,
+    ) {
         let end_size = self.metrics.measure(end, end_style);
         let room = (self.width() - end_size.width - 8.0).max(0.0);
         let start_size = self.text_at(start, start_style, self.left, Some(room));
@@ -78,7 +128,7 @@ impl Column<'_> {
         self.y += start_size.height.max(end_size.height);
     }
 
-    fn divider(&mut self) {
+    pub(crate) fn divider(&mut self) {
         self.shapes.push(Shape::Box {
             area: Area::new(self.left, self.y, self.width(), 1.0),
             radius: 0.0,
@@ -87,37 +137,32 @@ impl Column<'_> {
         self.y += 1.0;
     }
 
-    fn bar(&mut self, fraction: f32, color: Color) {
-        let radius = BAR_HEIGHT / 2.0;
-        self.shapes.push(Shape::Box {
-            area: Area::new(self.left, self.y, self.width(), BAR_HEIGHT),
-            radius,
-            fill: BAR_TRACK,
-        });
-        let filled = self.width() * fraction.clamp(0.0, 1.0);
-        if filled > 0.0 {
-            self.shapes.push(Shape::Box {
-                area: Area::new(self.left, self.y, filled.max(BAR_HEIGHT), BAR_HEIGHT),
-                radius,
-                fill: color,
-            });
-        }
+    pub(crate) fn bar(&mut self, fraction: f32, color: Color) {
+        self.bar_at(
+            Area::new(self.left, self.y, self.width(), BAR_HEIGHT),
+            fraction,
+            color,
+        );
         self.y += BAR_HEIGHT;
     }
 
-    fn gap(&mut self, amount: f32) {
+    pub(crate) fn bar_at(&mut self, track: Area, fraction: f32, color: Color) {
+        let radius = track.height / 2.0;
+        self.fill(track, radius, BAR_TRACK);
+        let filled = track.width * fraction.clamp(0.0, 1.0);
+        if filled > 0.0 {
+            let width = filled.max(track.height);
+            self.fill(Area { width, ..track }, radius, color);
+        }
+    }
+
+    pub(crate) fn gap(&mut self, amount: f32) {
         self.y += amount;
     }
 }
 
 pub(crate) fn limits_panel(sections: &[ServiceSection], metrics: &dyn TextMetrics) -> Scene {
-    let mut column = Column {
-        shapes: Vec::new(),
-        metrics,
-        left: PADDING_X,
-        right: LIMITS_PANEL_WIDTH - PADDING_X,
-        y: PADDING_TOP,
-    };
+    let mut column = Column::new(metrics, LIMITS_PANEL_WIDTH, PADDING_X, PADDING_TOP);
     column.line("Límites de uso", style(16.0, Weight::Semibold, TEXT));
     for section in sections {
         column.gap(SECTION_GAP);
@@ -125,13 +170,7 @@ pub(crate) fn limits_panel(sections: &[ServiceSection], metrics: &dyn TextMetric
         column.gap(SECTION_PADDING_TOP);
         draw_section(&mut column, section);
     }
-    column.gap(PADDING_BOTTOM);
-    let mut scene = Scene::new(Size {
-        width: LIMITS_PANEL_WIDTH,
-        height: column.y.ceil(),
-    });
-    scene.shapes = column.shapes;
-    scene
+    column.into_scene(LIMITS_PANEL_WIDTH, PADDING_BOTTOM)
 }
 
 fn draw_section(column: &mut Column<'_>, section: &ServiceSection) {
@@ -187,7 +226,7 @@ fn draw_note(column: &mut Column<'_>, note: &Note) {
     column.y += height;
 }
 
-fn clock_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
+pub(crate) fn clock_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
     let scale = ICON_SIZE / 24.0;
     let stroke = 2.2 * scale;
     shapes.push(Shape::CircleOutline {

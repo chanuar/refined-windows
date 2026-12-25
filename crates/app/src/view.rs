@@ -5,19 +5,30 @@ use refined_windows_core::scene::{Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter};
-use refined_windows_sources::github::{CheckState, GitHubSnapshot};
+use refined_windows_sources::github::{
+    CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList,
+};
 
 use crate::data_thread::Update;
 use crate::format;
+use crate::github_panel::{
+    GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
+};
 use crate::local_time::{LocalDateTime, to_local};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
-use crate::theme::{AMBER, RED, TRANSPARENT, level_color};
+use crate::theme::{AMBER, MINT, RED, TRANSPARENT, level_color};
 
 pub(crate) const GITHUB_PILL: usize = 0;
 pub(crate) const LIMITS_PILL: usize = 1;
 pub(crate) const PILL_PRIORITIES: [u8; 4] = [3, 4, 2, 1];
 const MINI_GRID_WEEKS: usize = 8;
+const MIN_WEEKS_FOR_FIRST_MONTH: usize = 3;
+const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
+const EPOCH_WEEKDAY_FROM_SUNDAY: i64 = 4;
+const PULLS_URL: &str = "https://github.com/pulls";
+const REVIEWS_URL: &str = "https://github.com/pulls/review-requested";
+const NO_CHECKS: refined_windows_core::scene::Color = refined_windows_core::scene::Color::white(89);
 const FIVE_HOURS: std::time::Duration = std::time::Duration::from_hours(5);
 
 pub(crate) struct AppPresenter<C> {
@@ -54,6 +65,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let local = to_local(now)?;
         match pill {
             LIMITS_PILL => self.view.limits_panel(now, local, metrics),
+            GITHUB_PILL => self.view.github_panel(now, local, metrics),
             _ => None,
         }
     }
@@ -121,6 +133,79 @@ impl View {
             },
         ];
         Some(limits_panel(&sections, metrics))
+    }
+
+    fn github_panel(
+        &self,
+        now: Timestamp,
+        local: LocalDateTime,
+        metrics: &dyn TextMetrics,
+    ) -> Option<Scene> {
+        let reading = self.github.as_ref()?;
+        let snapshot = &reading.value;
+        let stale = reading.freshness(Source::GitHub, now) == Freshness::Stale;
+        let online = !(self.github_failed && stale);
+        let read =
+            format::last_read_github(local, to_local(reading.read_at)?, reading.age(now), online);
+        let profile = format!("https://github.com/{}", snapshot.login);
+        let panel = GitHubPanel {
+            status: format!("{} · {read}", snapshot.login),
+            status_warning: stale,
+            tiles: vec![
+                tile(
+                    snapshot.calendar.total,
+                    "contribuciones en un año".to_owned(),
+                    &profile,
+                    false,
+                ),
+                tile(
+                    snapshot.month_commits.total,
+                    format::commits_this_month(local.month()),
+                    &profile,
+                    false,
+                ),
+                tile(
+                    snapshot.authored_pull_requests.total,
+                    "PRs tuyas abiertas".to_owned(),
+                    PULLS_URL,
+                    false,
+                ),
+                tile(
+                    snapshot.review_requests.total,
+                    "pendientes de tu revisión".to_owned(),
+                    REVIEWS_URL,
+                    snapshot.review_requests.total > 0,
+                ),
+            ],
+            weeks: snapshot.calendar.weeks.iter().map(week_slots).collect(),
+            months: month_starts(&snapshot.calendar.weeks),
+            left_lists: vec![
+                pull_request_list(
+                    "Pendientes de tu revisión",
+                    &snapshot.review_requests,
+                    REVIEWS_URL,
+                    |_| AMBER,
+                ),
+                pull_request_list(
+                    "Tus PRs abiertas",
+                    &snapshot.authored_pull_requests,
+                    PULLS_URL,
+                    |pull| check_color(pull.checks),
+                ),
+            ],
+            right_lists: vec![failure_list(snapshot)],
+            repositories: snapshot
+                .month_commits
+                .top_repositories
+                .iter()
+                .map(|repository| RepositoryBar {
+                    name: repository.repository.clone(),
+                    commits: repository.commits,
+                    url: format!("https://github.com/{}", repository.repository),
+                })
+                .collect(),
+        };
+        Some(github_panel(&panel, metrics))
     }
 
     fn github_pill(
@@ -295,14 +380,118 @@ fn last_weeks(snapshot: &GitHubSnapshot) -> Vec<[Option<u32>; 7]> {
     let weeks = &snapshot.calendar.weeks;
     weeks[weeks.len().saturating_sub(MINI_GRID_WEEKS)..]
         .iter()
-        .map(|week| {
-            let mut days = [None; 7];
-            for (slot, day) in days.iter_mut().zip(&week.days) {
-                *slot = Some(day.count);
-            }
-            days
-        })
+        .map(week_slots)
         .collect()
+}
+
+fn week_slots(week: &ContributionWeek) -> [Option<u32>; 7] {
+    let mut days = [None; 7];
+    for day in &week.days {
+        let days_since_epoch = day
+            .date
+            .start_utc()
+            .unix_seconds()
+            .div_euclid(SECONDS_PER_DAY);
+        let sunday_first = (days_since_epoch + EPOCH_WEEKDAY_FROM_SUNDAY).rem_euclid(7);
+        if let Some(slot) = usize::try_from(sunday_first)
+            .ok()
+            .and_then(|index| days.get_mut(index))
+        {
+            *slot = Some(day.count);
+        }
+    }
+    days
+}
+
+fn month_starts(weeks: &[ContributionWeek]) -> Vec<MonthStart> {
+    let mut starts: Vec<MonthStart> = Vec::new();
+    let mut previous = None;
+    for (index, week) in weeks.iter().enumerate() {
+        let Some(first) = week.days.first() else {
+            continue;
+        };
+        let month = first.date.month();
+        if previous != Some(month) {
+            starts.push(MonthStart {
+                week: index,
+                label: format::month_label(month),
+            });
+            previous = Some(month);
+        }
+    }
+    if let [first, second, ..] = starts.as_slice()
+        && second.week - first.week < MIN_WEEKS_FOR_FIRST_MONTH
+    {
+        starts.remove(0);
+    }
+    starts
+}
+
+fn tile(value: u32, caption: String, url: &str, highlight: bool) -> Tile {
+    Tile {
+        value: value.to_string(),
+        caption,
+        url: url.to_owned(),
+        highlight,
+    }
+}
+
+fn pull_request_list(
+    title: &'static str,
+    list: &PullRequestList,
+    all_url: &str,
+    dot: impl Fn(&PullRequest) -> refined_windows_core::scene::Color,
+) -> RowList {
+    let rows: Vec<Row> = list
+        .items
+        .iter()
+        .take(MAX_ROWS)
+        .map(|pull| Row {
+            title: pull.title.clone(),
+            meta: format!("{} #{}", pull.repository, pull.number),
+            dot: dot(pull),
+            url: pull.url.clone(),
+        })
+        .collect();
+    let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+    RowList {
+        title,
+        more: (list.total > shown).then(|| Row {
+            title: format!("Ver las {} en GitHub", list.total),
+            meta: String::new(),
+            dot: TRANSPARENT,
+            url: all_url.to_owned(),
+        }),
+        rows,
+        empty: "Ninguna",
+    }
+}
+
+fn failure_list(snapshot: &GitHubSnapshot) -> RowList {
+    RowList {
+        title: "GitHub Actions fallidas",
+        rows: snapshot
+            .failing_default_branches()
+            .take(MAX_ROWS)
+            .map(|branch| Row {
+                title: branch.repository.clone(),
+                meta: format!("falló en {}", branch.branch),
+                dot: RED,
+                url: format!("{}/actions", branch.repository_url),
+            })
+            .collect(),
+        empty: "Ningún fallo en las ramas principales",
+        more: None,
+    }
+}
+
+const fn check_color(checks: CheckState) -> refined_windows_core::scene::Color {
+    match checks {
+        CheckState::Success => MINT,
+        CheckState::Failure => RED,
+        CheckState::Pending => AMBER,
+        CheckState::NoChecks => NO_CHECKS,
+    }
 }
 
 fn attention_dot(snapshot: &GitHubSnapshot) -> Option<refined_windows_core::scene::Color> {
@@ -416,6 +605,56 @@ mod tests {
             panel(&view)
                 .iter()
                 .any(|text| text.starts_with("Sin datos nuevos desde"))
+        );
+    }
+
+    fn week(dates: &[(i64, u8, u8)]) -> ContributionWeek {
+        ContributionWeek {
+            days: dates
+                .iter()
+                .map(
+                    |&(year, month, day)| refined_windows_sources::github::ContributionDay {
+                        date: refined_windows_sources::github::CalendarDate::new(year, month, day)
+                            .expect("valid date"),
+                        count: u32::from(day),
+                    },
+                )
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn days_land_on_their_weekday_row_with_sunday_first() {
+        let partial = week(&[(2026, 12, 23), (2026, 12, 24), (2026, 12, 25)]);
+        assert_eq!(
+            week_slots(&partial),
+            [None, None, None, Some(23), Some(24), Some(25), None]
+        );
+    }
+
+    #[test]
+    fn a_month_starting_too_close_to_the_first_label_replaces_it() {
+        let weeks = [
+            week(&[(2026, 11, 22)]),
+            week(&[(2026, 11, 29)]),
+            week(&[(2026, 12, 6)]),
+            week(&[(2026, 12, 13)]),
+            week(&[(2026, 12, 20)]),
+            week(&[(2026, 12, 27)]),
+            week(&[(2027, 1, 3)]),
+        ];
+        assert_eq!(
+            month_starts(&weeks),
+            vec![
+                MonthStart {
+                    week: 2,
+                    label: "dic"
+                },
+                MonthStart {
+                    week: 6,
+                    label: "ene"
+                },
+            ]
         );
     }
 

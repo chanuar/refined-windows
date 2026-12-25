@@ -77,6 +77,7 @@ impl LocalDateTime {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn year(self) -> i32 {
         self.year
     }
@@ -99,10 +100,6 @@ impl LocalDateTime {
 
     pub(crate) const fn minute(self) -> u8 {
         self.minute
-    }
-
-    pub(crate) fn same_day(self, other: Self) -> bool {
-        self.days_until(other) == 0
     }
 
     pub(crate) fn days_until(self, later: Self) -> i64 {
@@ -305,12 +302,12 @@ mod tests {
     }
 
     #[test]
-    fn same_day_ignores_the_time() {
+    fn the_same_day_is_zero_days_away_whatever_the_time() {
         let morning = LocalDateTime::at(2026, 12, 25, 0, 0);
         let night = LocalDateTime::at(2026, 12, 25, 23, 59);
         let next_morning = LocalDateTime::at(2026, 12, 26, 0, 0);
-        assert!(morning.same_day(night));
-        assert!(!night.same_day(next_morning));
+        assert_eq!(morning.days_until(night), 0);
+        assert_eq!(night.days_until(next_morning), 1);
         assert_eq!(morning.year(), 2026);
         assert_eq!((morning.month(), morning.day()), (12, 25));
     }

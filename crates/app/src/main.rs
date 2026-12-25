@@ -3,22 +3,9 @@
 mod autostart;
 mod cache;
 mod data_thread;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the pills and panels that show these texts are not wired yet"
-    )
-)]
 mod format;
+mod github_panel;
 mod kernel;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the pills and panels that show local times are not wired yet"
-    )
-)]
 mod local_time;
 mod panel_scenes;
 mod paths;
