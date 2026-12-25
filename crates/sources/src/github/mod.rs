@@ -2,6 +2,7 @@ mod date;
 mod model;
 mod parse;
 mod request;
+mod token;
 
 pub use date::CalendarDate;
 pub use model::{
@@ -10,3 +11,4 @@ pub use model::{
 };
 pub use parse::{GraphQlError, ParseError, parse_response};
 pub use request::{QueryWindow, request_body};
+pub use token::{GhCli, Token, TokenError, TokenSource};
