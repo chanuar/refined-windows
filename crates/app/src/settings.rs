@@ -1,17 +1,28 @@
 use std::io;
 use std::path::Path;
 
+use refined_windows_core::hotkey::Hotkey;
 use serde::Deserialize;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
     pub(crate) start_with_windows: bool,
+    pub(crate) hotkey: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            start_with_windows: false,
+            hotkey: Hotkey::DEFAULT.to_string(),
+        }
+    }
 }
 
 impl Settings {
     pub(crate) const FILE_NAME: &str = "settings.toml";
-    const DEFAULT_FILE: &str = "start_with_windows = false\n";
+    const DEFAULT_FILE: &str = "start_with_windows = false\nhotkey = \"Ctrl+Alt+B\"\n";
 
     pub(crate) fn load_or_create(path: &Path) -> io::Result<Self> {
         match std::fs::read_to_string(path) {
@@ -45,6 +56,12 @@ mod tests {
     fn start_with_windows_is_read() {
         let settings = Settings::parse_or_default("start_with_windows = true");
         assert!(settings.start_with_windows);
+    }
+
+    #[test]
+    fn the_hotkey_is_read_as_written() {
+        let settings = Settings::parse_or_default("hotkey = \"Win+Shift+F9\"");
+        assert_eq!(settings.hotkey, "Win+Shift+F9");
     }
 
     #[test]

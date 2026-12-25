@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, SetWindowRgn};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW,
@@ -21,7 +21,7 @@ use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Action, Point, Scene};
 
 use crate::appearance::Look;
-use crate::control::{self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER};
+use crate::control::{self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY};
 use crate::glass::Glass;
 use crate::panel_visual::{MARGIN_DIPS, PanelVisual, scale_of};
 use crate::win32::register_class;
@@ -300,6 +300,18 @@ extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         }
         WM_KEYDOWN if wparam.0 == usize::from(VK_ESCAPE.0) => {
             post_to_control(WM_PANEL_CLOSE, hwnd, LPARAM(0));
+            LRESULT(0)
+        }
+        WM_KEYDOWN
+            if [VK_LEFT, VK_RIGHT, VK_SPACE]
+                .iter()
+                .any(|key| usize::from(key.0) == wparam.0) =>
+        {
+            post_to_control(
+                WM_PANEL_KEY,
+                hwnd,
+                LPARAM(isize::try_from(wparam.0).unwrap_or_default()),
+            );
             LRESULT(0)
         }
         WM_MOUSEMOVE => {

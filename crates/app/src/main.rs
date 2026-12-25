@@ -22,6 +22,7 @@ use std::sync::mpsc;
 
 use refined_windows_shell::{Material, Shell};
 
+use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::time::SystemClock;
 
 use crate::data_thread::DataThread;
@@ -60,6 +61,8 @@ fn start() -> Result<(), Box<dyn Error>> {
         material(),
         Box::new(AppPresenter::new(inbox, SystemClock)),
     )?;
+    let hotkey = Hotkey::parse(&settings.hotkey).unwrap_or(Hotkey::DEFAULT);
+    let _hotkey_registered = shell.register_hotkey(hotkey).is_ok();
     let data = DataThread::spawn(folder, shell.notifier(), updates)?;
     let result = shell.run();
     data.stop();

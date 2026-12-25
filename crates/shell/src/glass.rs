@@ -143,6 +143,10 @@ impl PillVisual {
         })
     }
 
+    pub(crate) const fn scene(&self) -> Option<&Scene> {
+        self.scene.as_ref()
+    }
+
     pub(crate) fn set_scene(&mut self, scene: Option<Scene>) {
         self.scene = scene;
     }

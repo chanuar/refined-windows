@@ -1,4 +1,4 @@
-use refined_windows_core::scene::{Scene, TextMetrics};
+use refined_windows_core::scene::{Action, Scene, TextMetrics};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PillView {
@@ -10,6 +10,12 @@ pub trait Presenter {
     fn refresh(&mut self, pills: &mut Pills<'_>);
 
     fn panel(&mut self, _pill: usize, _metrics: &dyn TextMetrics) -> Option<Scene> {
+        None
+    }
+
+    fn act(&mut self, _action: &Action) {}
+
+    fn space_action(&self, _pill: usize) -> Option<Action> {
         None
     }
 }
