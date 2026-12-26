@@ -5,6 +5,7 @@ pub mod autohide;
 pub mod cards;
 pub mod dock;
 pub mod freeze;
+pub mod dock_drag;
 pub mod dock_order;
 pub mod freshness;
 pub mod fullscreen;

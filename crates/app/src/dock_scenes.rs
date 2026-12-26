@@ -4,7 +4,7 @@ use refined_windows_core::media::Artwork;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
-use refined_windows_core::tile::{Mark, Tile};
+use refined_windows_core::tile::{Lane, Mark, Tile};
 
 use crate::close_button;
 use crate::pill_scenes::PILL_HEIGHT;
@@ -154,6 +154,7 @@ fn start_tile(slot: Area, palette: &Palette) -> Tile {
         shapes: squares.into(),
         active: false,
         mark: None,
+        lane: Lane::Fixed,
     }
 }
 
@@ -374,6 +375,11 @@ fn app_tile(slot: &DockSlot<'_>, area: Area, palette: &Palette, metrics: &dyn Te
         shapes,
         active: slot.item.active,
         mark,
+        lane: if slot.item.pinned {
+            Lane::Pinned
+        } else {
+            Lane::Open
+        },
     }
 }
 
@@ -716,6 +722,26 @@ mod tests {
                 &Action::Dock(DockCommand::Activate(WindowId(7))),
             ]
         );
+    }
+
+    #[test]
+    fn start_is_fixed_and_apps_move_among_their_own_kind() {
+        let pinned = item("editor", &[], false, false);
+        let open = item("browser", &[7], false, false);
+        let slots = [&pinned, &open].map(|item| DockSlot {
+            item,
+            icon: None,
+            initial: 'x',
+        });
+        let scene = dock_scene(
+            SlotRow::fitting(slots.len(), WIDE),
+            &slots,
+            None,
+            &Palette::dark(),
+            &FixedWidthText,
+        );
+        let lanes: Vec<Lane> = scene.tiles.iter().map(|tile| tile.lane).collect();
+        assert_eq!(lanes, [Lane::Fixed, Lane::Pinned, Lane::Open]);
     }
 
     #[test]
