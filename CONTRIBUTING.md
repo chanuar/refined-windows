@@ -46,4 +46,6 @@ cargo deny check
 
 `cargo deny` is installed with `cargo install --locked cargo-deny`.
 
+To report memory, GPU memory, CPU and context switches of the running app, run `powershell -ExecutionPolicy Bypass -File scripts\measure.ps1` (averages over 300 s; pass `-Seconds 60` for a shorter run).
+
 By contributing, you agree that your contribution is licensed under the [GNU General Public License v3.0 or later](LICENSE).
