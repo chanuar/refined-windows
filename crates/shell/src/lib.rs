@@ -5,6 +5,7 @@ mod band_window;
 mod card_windows;
 mod chrome;
 mod control;
+mod deferred;
 mod event_hook;
 mod fade;
 mod fullscreen;
