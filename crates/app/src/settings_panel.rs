@@ -82,7 +82,7 @@ pub(crate) fn settings_panel(
     );
     switch_row(
         &mut column,
-        "Barra de tareas propia (en pruebas)",
+        "Barra de tareas propia",
         panel.own_taskbar,
         Preference::OwnTaskbar,
     );
