@@ -1,29 +1,29 @@
-use std::ffi::{CStr, c_void};
-use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
-
-use windows::Win32::Foundation::{FILETIME, FreeLibrary, HMODULE};
-use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_FLAGS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
-    LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+use windows::Wdk::Graphics::Direct3D::{
+    D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_CLOSEADAPTER,
+    D3DKMT_ENUMADAPTERS2, D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERYSTATISTICS,
+    D3DKMT_QUERYSTATISTICS_ADAPTER, D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT,
+    D3DKMT_QUERYSTATISTICS_SEGMENT, D3DKMT_QUERYSTATISTICS_TYPE, D3DKMT_SEGMENTSIZEINFO,
+    D3DKMTCloseAdapter, D3DKMTEnumAdapters2, D3DKMTQueryAdapterInfo, D3DKMTQueryStatistics,
+    KMTQAITYPE_ADAPTERPERFDATA, KMTQAITYPE_ADAPTERREGISTRYINFO, KMTQAITYPE_ADAPTERTYPE,
+    KMTQAITYPE_GETSEGMENTSIZE, KMTQUERYADAPTERINFOTYPE,
 };
+use windows::Win32::Foundation::{FILETIME, LUID};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
-use windows::core::{PCSTR, PCWSTR, w};
 
 use refined_windows_core::system::{CpuTimes, Gpu, Memory, SystemUsage};
 use refined_windows_core::usage::Percent;
 
 pub(crate) struct SystemMonitor {
     previous_cpu: Option<CpuTimes>,
-    nvml: Option<Nvml>,
+    gpu: Option<GpuAdapter>,
 }
 
 impl SystemMonitor {
     pub(crate) fn new() -> Self {
         Self {
             previous_cpu: read_cpu_times(),
-            nvml: Nvml::open(),
+            gpu: GpuAdapter::open(),
         }
     }
 
@@ -31,7 +31,7 @@ impl SystemMonitor {
         SystemUsage {
             cpu: self.sample_cpu(),
             memory: read_memory(),
-            gpu: self.nvml.as_ref().map(Nvml::sample),
+            gpu: self.gpu.as_ref().map(GpuAdapter::sample),
         }
     }
 
@@ -78,205 +78,189 @@ fn read_memory() -> Option<Memory> {
     ))
 }
 
-const NVML_SUCCESS: i32 = 0;
-const NVML_TEMPERATURE_GPU: u32 = 0;
-const NVML_DEVICE_NAME_V2_BUFFER_SIZE: usize = 96;
+const ADAPTER_TYPE_RENDER_SUPPORTED: u32 = 1 << 0;
+const ADAPTER_TYPE_SOFTWARE_DEVICE: u32 = 1 << 2;
 
-#[repr(transparent)]
-#[derive(Clone, Copy)]
-struct NvmlDevice(*mut c_void);
+struct Adapter(u32);
 
-#[repr(C)]
-#[derive(Default)]
-struct NvmlUtilization {
-    gpu: u32,
-    _memory: u32,
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct NvmlMemory {
-    total: u64,
-    _free: u64,
-    used: u64,
-}
-
-type RawSymbol = unsafe extern "system" fn() -> isize;
-type InitFn = unsafe extern "C" fn() -> i32;
-type ShutdownFn = unsafe extern "C" fn() -> i32;
-type GetHandleByIndexFn = unsafe extern "C" fn(u32, *mut NvmlDevice) -> i32;
-type GetTemperatureFn = unsafe extern "C" fn(NvmlDevice, u32, *mut u32) -> i32;
-type GetUtilizationRatesFn = unsafe extern "C" fn(NvmlDevice, *mut NvmlUtilization) -> i32;
-type GetMemoryInfoFn = unsafe extern "C" fn(NvmlDevice, *mut NvmlMemory) -> i32;
-type GetNameFn = unsafe extern "C" fn(NvmlDevice, *mut u8, u32) -> i32;
-
-struct Library(HMODULE);
-
-impl Library {
-    fn load_nvml() -> Option<Self> {
-        Self::load_from_system32().or_else(Self::load_from_nvsmi)
-    }
-
-    fn load_from_system32() -> Option<Self> {
-        // SAFETY: a constant nul-terminated file name, searched only in System32.
-        let module = unsafe { LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) };
-        module.ok().map(Self)
-    }
-
-    fn load_from_nvsmi() -> Option<Self> {
-        let path = nvsmi_dll_path()?;
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        let search =
-            LOAD_LIBRARY_FLAGS(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR.0 | LOAD_LIBRARY_SEARCH_SYSTEM32.0);
-        // SAFETY: `wide` is a nul-terminated absolute path that outlives the call.
-        let module = unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, search) };
-        module.ok().map(Self)
-    }
-
-    fn symbol(&self, name: &CStr) -> Option<RawSymbol> {
-        // SAFETY: the module is loaded for the lifetime of `self` and `name` is nul-terminated.
-        unsafe { GetProcAddress(self.0, PCSTR(name.as_ptr().cast())) }
-    }
-}
-
-impl Drop for Library {
+impl Drop for Adapter {
     fn drop(&mut self) {
-        // SAFETY: the module was loaded by this wrapper and is freed only here.
-        let _freed = unsafe { FreeLibrary(self.0) };
+        let close = D3DKMT_CLOSEADAPTER { hAdapter: self.0 };
+        // SAFETY: the handle was opened by D3DKMTEnumAdapters2 and is closed only here.
+        let _status = unsafe { D3DKMTCloseAdapter(&raw const close) };
     }
 }
 
-fn nvsmi_dll_path() -> Option<PathBuf> {
-    let program_files = std::env::var_os("ProgramFiles")?;
-    Some(PathBuf::from(program_files).join(r"NVIDIA Corporation\NVSMI\nvml.dll"))
-}
+impl Adapter {
+    fn enumerate() -> Vec<(Self, LUID)> {
+        let mut request = D3DKMT_ENUMADAPTERS2::default();
+        // SAFETY: with a null adapter array the call only writes the adapter count.
+        if !unsafe { D3DKMTEnumAdapters2(&raw mut request) }.is_ok() {
+            return Vec::new();
+        }
+        let Ok(count) = usize::try_from(request.NumAdapters) else {
+            return Vec::new();
+        };
+        let mut adapters = vec![D3DKMT_ADAPTERINFO::default(); count];
+        request.pAdapters = adapters.as_mut_ptr();
+        // SAFETY: `adapters` holds `NumAdapters` writable entries and outlives the call.
+        if !unsafe { D3DKMTEnumAdapters2(&raw mut request) }.is_ok() {
+            return Vec::new();
+        }
+        let filled = usize::try_from(request.NumAdapters).map_or(0, |n| n.min(count));
+        adapters
+            .into_iter()
+            .take(filled)
+            .map(|info| (Self(info.hAdapter), info.AdapterLuid))
+            .collect()
+    }
 
-macro_rules! resolve {
-    ($library:expr, $name:literal as $signature:ty) => {{
-        let raw = $library.symbol($name)?;
-        // SAFETY: `$signature` matches the declaration of this export in nvml.h.
-        unsafe { std::mem::transmute::<RawSymbol, $signature>(raw) }
-    }};
-}
+    fn query<T: Copy + Default>(&self, kind: KMTQUERYADAPTERINFOTYPE) -> Option<T> {
+        let mut value = T::default();
+        self.query_into(kind, &mut value)?;
+        Some(value)
+    }
 
-struct NvmlSession {
-    shutdown: ShutdownFn,
-    library: Library,
-}
+    fn query_into<T: Copy>(&self, kind: KMTQUERYADAPTERINFOTYPE, value: &mut T) -> Option<()> {
+        let mut request = D3DKMT_QUERYADAPTERINFO {
+            hAdapter: self.0,
+            Type: kind,
+            pPrivateDriverData: (&raw mut *value).cast(),
+            PrivateDriverDataSize: u32::try_from(size_of::<T>()).ok()?,
+        };
+        // SAFETY: the handle is open and the buffer is a live, writable `T` of the stated size;
+        // callers pair each `kind` with its plain-integer D3DKMT structure.
+        unsafe { D3DKMTQueryAdapterInfo(&raw mut request) }
+            .is_ok()
+            .then_some(())
+    }
 
-impl NvmlSession {
-    fn start(library: Library) -> Option<Self> {
-        let init = resolve!(library, c"nvmlInit_v2" as InitFn);
-        let shutdown = resolve!(library, c"nvmlShutdown" as ShutdownFn);
-        // SAFETY: `init` comes from the loaded NVML module and takes no arguments.
-        let status = unsafe { init() };
-        (status == NVML_SUCCESS).then_some(Self { shutdown, library })
+    fn is_hardware_renderer(&self) -> bool {
+        self.query::<u32>(KMTQAITYPE_ADAPTERTYPE)
+            .is_some_and(|flags| {
+                flags & ADAPTER_TYPE_RENDER_SUPPORTED != 0
+                    && flags & ADAPTER_TYPE_SOFTWARE_DEVICE == 0
+            })
+    }
+
+    fn dedicated_video_memory(&self) -> Option<u64> {
+        self.query::<D3DKMT_SEGMENTSIZEINFO>(KMTQAITYPE_GETSEGMENTSIZE)
+            .map(|sizes| sizes.DedicatedVideoMemorySize)
+    }
+
+    fn name(&self) -> Option<String> {
+        let info: D3DKMT_ADAPTERREGISTRYINFO = self.query(KMTQAITYPE_ADAPTERREGISTRYINFO)?;
+        let name = wide_until_nul(&info.AdapterString);
+        let name = name.trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    fn temperature_celsius(&self) -> Option<u32> {
+        let mut perf = D3DKMT_ADAPTER_PERFDATA {
+            PhysicalAdapterIndex: 0,
+            ..D3DKMT_ADAPTER_PERFDATA::default()
+        };
+        self.query_into(KMTQAITYPE_ADAPTERPERFDATA, &mut perf)?;
+        celsius_from_tenths(perf.Temperature)
     }
 }
 
-impl Drop for NvmlSession {
-    fn drop(&mut self) {
-        // SAFETY: NVML was initialized by `start` and is shut down once, before the module is freed.
-        let _status = unsafe { (self.shutdown)() };
-    }
+fn wide_until_nul(text: &[u16]) -> String {
+    let end = text
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(text.len());
+    String::from_utf16_lossy(&text[..end])
 }
 
-struct Nvml {
-    device: NvmlDevice,
+fn celsius_from_tenths(tenths: u32) -> Option<u32> {
+    (tenths > 0).then(|| tenths.saturating_add(5) / 10)
+}
+
+struct GpuAdapter {
+    luid: LUID,
     name: Option<String>,
-    get_temperature: GetTemperatureFn,
-    get_utilization_rates: GetUtilizationRatesFn,
-    get_memory_info: GetMemoryInfoFn,
-    _session: NvmlSession,
+    dedicated_bytes: u64,
+    segment_count: Option<u32>,
+    adapter: Adapter,
 }
 
-// SAFETY: NVML is thread-safe, and neither its device handles nor the module handle are tied to
-// the thread that created them.
-unsafe impl Send for Nvml {}
-
-impl Nvml {
+impl GpuAdapter {
     fn open() -> Option<Self> {
-        let session = NvmlSession::start(Library::load_nvml()?)?;
-        let library = &session.library;
-        let get_handle_by_index = resolve!(
-            library,
-            c"nvmlDeviceGetHandleByIndex_v2" as GetHandleByIndexFn
-        );
-        let get_name = resolve!(library, c"nvmlDeviceGetName" as GetNameFn);
-        let get_temperature = resolve!(library, c"nvmlDeviceGetTemperature" as GetTemperatureFn);
-        let get_utilization_rates = resolve!(
-            library,
-            c"nvmlDeviceGetUtilizationRates" as GetUtilizationRatesFn
-        );
-        let get_memory_info = resolve!(library, c"nvmlDeviceGetMemoryInfo" as GetMemoryInfoFn);
-        let device = first_device(get_handle_by_index)?;
+        let (dedicated_bytes, adapter, luid) = Adapter::enumerate()
+            .into_iter()
+            .filter(|(adapter, _)| adapter.is_hardware_renderer())
+            .filter_map(|(adapter, luid)| Some((adapter.dedicated_video_memory()?, adapter, luid)))
+            .max_by_key(|(dedicated_bytes, _, _)| *dedicated_bytes)?;
         Some(Self {
-            device,
-            name: device_name(get_name, device),
-            get_temperature,
-            get_utilization_rates,
-            get_memory_info,
-            _session: session,
+            luid,
+            name: adapter.name(),
+            dedicated_bytes,
+            segment_count: segment_count(luid),
+            adapter,
         })
     }
 
     fn sample(&self) -> Gpu {
-        let memory = self.memory();
         Gpu {
             name: self.name.clone(),
-            temperature_celsius: self.temperature(),
-            usage: self.usage(),
-            memory_used_bytes: memory.as_ref().map(|memory| memory.used),
-            memory_total_bytes: memory.as_ref().map(|memory| memory.total),
+            temperature_celsius: self.adapter.temperature_celsius(),
+            usage: None,
+            memory_used_bytes: self.dedicated_bytes_resident(),
+            memory_total_bytes: (self.dedicated_bytes > 0).then_some(self.dedicated_bytes),
         }
     }
 
-    fn temperature(&self) -> Option<u32> {
-        let mut celsius = 0;
-        // SAFETY: the device belongs to the live NVML session and `celsius` is writable.
-        let status =
-            unsafe { (self.get_temperature)(self.device, NVML_TEMPERATURE_GPU, &raw mut celsius) };
-        (status == NVML_SUCCESS).then_some(celsius)
-    }
-
-    fn usage(&self) -> Option<Percent> {
-        let mut utilization = NvmlUtilization::default();
-        // SAFETY: the device belongs to the live NVML session and `utilization` is writable.
-        let status = unsafe { (self.get_utilization_rates)(self.device, &raw mut utilization) };
-        (status == NVML_SUCCESS)
-            .then(|| Percent::new(f64::from(utilization.gpu)))
-            .flatten()
-    }
-
-    fn memory(&self) -> Option<NvmlMemory> {
-        let mut memory = NvmlMemory::default();
-        // SAFETY: the device belongs to the live NVML session and `memory` is writable.
-        let status = unsafe { (self.get_memory_info)(self.device, &raw mut memory) };
-        (status == NVML_SUCCESS).then_some(memory)
+    fn dedicated_bytes_resident(&self) -> Option<u64> {
+        let mut resident = 0_u64;
+        for segment_id in 0..self.segment_count? {
+            let segment = segment_statistics(self.luid, segment_id)?;
+            if segment.aperture == 0 {
+                resident = resident.saturating_add(segment.bytes_resident);
+            }
+        }
+        Some(resident)
     }
 }
 
-fn first_device(get_handle_by_index: GetHandleByIndexFn) -> Option<NvmlDevice> {
-    let mut device = NvmlDevice(std::ptr::null_mut());
-    // SAFETY: NVML is initialized and `device` is writable.
-    let status = unsafe { get_handle_by_index(0, &raw mut device) };
-    (status == NVML_SUCCESS).then_some(device)
+struct SegmentStatistics {
+    bytes_resident: u64,
+    aperture: u32,
 }
 
-fn device_name(get_name: GetNameFn, device: NvmlDevice) -> Option<String> {
-    let mut buffer = [0_u8; NVML_DEVICE_NAME_V2_BUFFER_SIZE];
-    let length = u32::try_from(buffer.len()).ok()?;
-    // SAFETY: the device belongs to the live NVML session and `buffer` holds `length` bytes.
-    let status = unsafe { get_name(device, buffer.as_mut_ptr(), length) };
-    if status != NVML_SUCCESS {
-        return None;
-    }
-    let name = CStr::from_bytes_until_nul(&buffer)
-        .ok()?
-        .to_str()
-        .ok()?
-        .trim();
-    (!name.is_empty()).then(|| name.to_owned())
+fn query_statistics(
+    luid: LUID,
+    kind: D3DKMT_QUERYSTATISTICS_TYPE,
+    segment_id: u32,
+) -> Option<D3DKMT_QUERYSTATISTICS> {
+    let mut request = D3DKMT_QUERYSTATISTICS {
+        Type: kind,
+        AdapterLuid: luid,
+        ..D3DKMT_QUERYSTATISTICS::default()
+    };
+    request.Anonymous.QuerySegment = D3DKMT_QUERYSTATISTICS_QUERY_SEGMENT {
+        SegmentId: segment_id,
+    };
+    // SAFETY: `request` is live for the call; the kernel writes the result into its
+    // `QueryResult` field, so the pointer comes from a mutable borrow.
+    let status = unsafe { D3DKMTQueryStatistics((&raw mut request).cast_const()) };
+    status.is_ok().then_some(request)
+}
+
+fn segment_count(luid: LUID) -> Option<u32> {
+    let result = query_statistics(luid, D3DKMT_QUERYSTATISTICS_ADAPTER, 0)?;
+    // SAFETY: an adapter query fills the `AdapterInformation` variant.
+    Some(unsafe { result.QueryResult.AdapterInformation }.NbSegments)
+}
+
+fn segment_statistics(luid: LUID, segment_id: u32) -> Option<SegmentStatistics> {
+    let result = query_statistics(luid, D3DKMT_QUERYSTATISTICS_SEGMENT, segment_id)?;
+    // SAFETY: a segment query fills the `SegmentInformation` variant.
+    let segment = unsafe { result.QueryResult.SegmentInformation };
+    Some(SegmentStatistics {
+        bytes_resident: segment.BytesResident,
+        aperture: segment.Aperture,
+    })
 }
 
 #[cfg(test)]
@@ -313,6 +297,35 @@ mod tests {
     }
 
     #[test]
+    fn temperature_tenths_round_to_whole_degrees() {
+        assert_eq!(celsius_from_tenths(294), Some(29));
+        assert_eq!(celsius_from_tenths(295), Some(30));
+        assert_eq!(celsius_from_tenths(1), Some(0));
+    }
+
+    #[test]
+    fn temperature_of_zero_means_not_reported() {
+        assert_eq!(celsius_from_tenths(0), None);
+    }
+
+    #[test]
+    fn wide_names_stop_at_the_first_nul() {
+        let mut text = [0_u16; 8];
+        for (unit, letter) in text.iter_mut().zip("GPU".encode_utf16()) {
+            *unit = letter;
+        }
+        assert_eq!(wide_until_nul(&text), "GPU");
+        assert_eq!(wide_until_nul(&[0x41, 0x42]), "AB");
+    }
+
+    #[test]
+    fn enumerated_adapters_close_on_drop() {
+        let adapters = Adapter::enumerate();
+        assert!(!adapters.is_empty());
+        drop(adapters);
+    }
+
+    #[test]
     #[ignore = "prints live readings from this machine"]
     fn live_samples() {
         let mut monitor = SystemMonitor::new();
@@ -331,20 +344,20 @@ mod tests {
 
     #[test]
     #[ignore = "measures this process; run alone"]
-    fn nvml_private_memory_cost() {
+    fn gpu_adapter_private_memory_cost() {
         let before = private_bytes();
         let started = Instant::now();
-        let nvml = Nvml::open();
+        let gpu = GpuAdapter::open();
         let opened_in = started.elapsed();
-        let first = nvml.as_ref().map(Nvml::sample);
+        let first = gpu.as_ref().map(GpuAdapter::sample);
         let after = private_bytes();
-        println!("nvml loaded: {}, opened in {opened_in:?}", nvml.is_some());
+        println!("adapter opened: {}, in {opened_in:?}", gpu.is_some());
         println!("first gpu sample: {first:?}");
         println!(
             "private bytes: {before} -> {after} (+{} KiB)",
             after.saturating_sub(before) / 1024
         );
-        drop(nvml);
+        drop(gpu);
         println!("after drop: {}", private_bytes());
     }
 
