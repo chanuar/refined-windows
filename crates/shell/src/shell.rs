@@ -15,13 +15,13 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_STATECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DeregisterShellHookWindow,
-    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-    EVENT_SYSTEM_MOVESIZEEND, FindWindowW, KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage,
-    RegisterShellHookWindow, RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    AllowSetForegroundWindow, CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW,
+    DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, FindWindowW, GetWindowThreadProcessId,
+    KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterShellHookWindow,
+    RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -42,8 +42,9 @@ use crate::autohide::EdgeTrigger;
 use crate::band_window::BandWindow;
 use crate::control::{
     self, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED,
-    WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER,
-    WM_PILL_MENU, WM_PILL_MIDDLE, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
+    WM_OPEN_SETTINGS, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK,
+    WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN,
+    WM_WINDOW_MOVED,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
@@ -55,7 +56,7 @@ use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::{FadeStep, PreviewWindow};
 use crate::secondary_band::{self, BandStyle, DockSpot, SecondaryBand};
-use crate::taskbar::{self, HiddenTaskbar};
+use crate::taskbar::{self, Band, HiddenTaskbar};
 use crate::win32::{
     is_foreground, module_instance, open_in_browser, register_class, run_message_loop, window_title,
 };
@@ -987,6 +988,15 @@ impl State {
         Some(BandClick::on_band(band, dpi, client_x))
     }
 
+    fn open_settings_at_band_start(&mut self) {
+        let Some(band) = self.band().map(Band::docked) else {
+            return;
+        };
+        self.reveal_band();
+        self.band_click = Some(BandClick::on_band(band.rect, band.dpi, 0));
+        self.open_settings_at_band_click();
+    }
+
     fn open_settings_at_band_click(&mut self) {
         self.close_panel();
         self.open_panel(PanelContent::Settings {
@@ -1576,12 +1586,32 @@ impl Drop for Shell {
 }
 
 pub fn ask_running_instance_to_quit() -> bool {
+    running_instance().is_some_and(|control| ask(control, WM_CLOSE))
+}
+
+pub fn ask_running_instance_for_settings() -> bool {
+    running_instance().is_some_and(|control| {
+        let_take_foreground(control);
+        ask(control, WM_OPEN_SETTINGS)
+    })
+}
+
+fn running_instance() -> Option<HWND> {
     // SAFETY: the class name is a static string and no window name is given.
-    let Ok(control) = (unsafe { FindWindowW(CONTROL_CLASS, PCWSTR::null()) }) else {
-        return false;
-    };
-    // SAFETY: WM_CLOSE carries no pointers, so posting it to another process is sound.
-    unsafe { PostMessageW(Some(control), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+    unsafe { FindWindowW(CONTROL_CLASS, PCWSTR::null()) }.ok()
+}
+
+fn let_take_foreground(control: HWND) {
+    let mut process = 0;
+    // SAFETY: `process` is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(control, Some(&raw mut process)) };
+    // SAFETY: AllowSetForegroundWindow only reads the process id.
+    let _allowed = unsafe { AllowSetForegroundWindow(process) };
+}
+
+fn ask(control: HWND, message: u32) -> bool {
+    // SAFETY: these messages carry no pointers, so posting them to another process is sound.
+    unsafe { PostMessageW(Some(control), message, WPARAM(0), LPARAM(0)) }.is_ok()
 }
 
 #[expect(
@@ -1822,6 +1852,10 @@ extern "system" fn control_proc(
         }
         WM_HOTKEY if wparam.0 == HOTKEY_ID => {
             with_state(State::hotkey_pressed);
+            LRESULT(0)
+        }
+        WM_OPEN_SETTINGS => {
+            with_state(State::open_settings_at_band_start);
             LRESULT(0)
         }
         WM_PANEL_KEY => {

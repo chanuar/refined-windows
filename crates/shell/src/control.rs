@@ -19,6 +19,7 @@ pub(crate) const WM_BAND_CLICK: u32 = WM_APP + 15;
 pub(crate) const WM_EDGE_TOUCHED: u32 = WM_APP + 16;
 pub(crate) const WM_TASKBAR_MOVED: u32 = WM_APP + 17;
 pub(crate) const WM_BAND_MENU: u32 = WM_APP + 18;
+pub(crate) const WM_OPEN_SETTINGS: u32 = WM_APP + 19;
 
 thread_local! {
     static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };

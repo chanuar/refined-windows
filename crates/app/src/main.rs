@@ -40,6 +40,8 @@ mod view;
 use std::error::Error;
 use std::process::ExitCode;
 use std::sync::{Arc, OnceLock, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use refined_windows_shell::{Material, Notifier, Shell};
 
@@ -57,6 +59,8 @@ use crate::view::{AppPresenter, PILL_PRIORITIES};
 const SOLID_PILLS_VARIABLE: &str = "REFINED_WINDOWS_SOLID_PILLS";
 const TIMINGS_VARIABLE: &str = "REFINED_WINDOWS_TIMINGS";
 const TIMINGS_FILE: &str = "timings.log";
+const OTHER_INSTANCE_WAIT: Duration = Duration::from_secs(4);
+const OTHER_INSTANCE_RETRY: Duration = Duration::from_millis(100);
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
@@ -73,20 +77,39 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let Ok(acquired) = SingleInstance::acquire() else {
-        return ExitCode::FAILURE;
-    };
-    let Some(_instance) = acquired else {
-        return ExitCode::SUCCESS;
-    };
-    exit_code(start().is_ok())
+    let deadline = Instant::now() + OTHER_INSTANCE_WAIT;
+    loop {
+        match SingleInstance::acquire() {
+            Ok(Some(instance)) => return run_alone(&instance),
+            Ok(None) if refined_windows_shell::ask_running_instance_for_settings() => {
+                return ExitCode::SUCCESS;
+            }
+            Ok(None) if Instant::now() < deadline => thread::sleep(OTHER_INSTANCE_RETRY),
+            Ok(None) | Err(_) => return ExitCode::FAILURE,
+        }
+    }
+}
+
+fn run_alone(_instance: &SingleInstance) -> ExitCode {
+    let started = start();
+    if let Err(error) = &started {
+        warn_about_start(&error.to_string());
+    }
+    exit_code(started.is_ok())
+}
+
+fn warn_about_start(reason: &str) {
+    let body = format!("La barra de Windows sigue disponible. Motivo: {reason}");
+    let _shown =
+        thread::spawn(move || toast::show_message("Refined Windows no ha podido abrirse", &body))
+            .join();
 }
 
 fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
     let settings_path = folder.join(Settings::FILE_NAME);
     let settings = Settings::load_or_create(&settings_path)?;
-    autostart::apply(settings.start_with_windows)?;
+    let _applied = autostart::apply(settings.start_with_windows);
     let mut guard = TaskbarGuard::for_this_process();
     if settings.own_taskbar {
         guard.start();
@@ -138,9 +161,9 @@ fn start() -> Result<(), Box<dyn Error>> {
     let _hotkey_registered = shell.use_hotkey(hotkey);
     let data = DataThread::spawn(folder, shell.notifier(), updates, demand)?;
     let result = shell.run();
-    data.stop();
     drop(shell);
     drop(store);
+    data.stop();
     result?;
     Ok(())
 }

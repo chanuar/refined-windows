@@ -1,5 +1,7 @@
 mod client;
 mod date;
+#[cfg(windows)]
+mod gh_cli;
 mod model;
 mod parse;
 mod request;
@@ -10,6 +12,8 @@ pub use client::{
     TransportError,
 };
 pub use date::CalendarDate;
+#[cfg(windows)]
+pub use gh_cli::GhCli;
 pub use model::{
     ActionsSummary, BranchChecks, CheckState, ContributionCalendar, ContributionDay,
     ContributionWeek, GitHubSnapshot, MonthCommits, PullRequest, PullRequestList,
@@ -17,4 +21,4 @@ pub use model::{
 };
 pub use parse::{GraphQlError, ParseError, parse_response};
 pub use request::{QueryWindow, request_body};
-pub use token::{GhCli, Token, TokenError, TokenSource};
+pub use token::{Token, TokenError, TokenSource};
