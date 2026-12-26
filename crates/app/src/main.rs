@@ -144,15 +144,18 @@ fn start() -> Result<(), Box<dyn Error>> {
     let hotkey = settings.hotkey();
     let alerts_path = folder.join(usage_alerts::FILE_NAME);
     let timings_path = std::env::var_os(TIMINGS_VARIABLE).map(|_| folder.join(TIMINGS_FILE));
-    let media = MediaWatcher::start({
+    let start_media = {
         let wake = Arc::clone(&wake_when_ready);
         move || {
-            if let Some(notifier) = wake.get() {
-                notifier.notify();
-            }
+            let wake = Arc::clone(&wake);
+            MediaWatcher::start(move || {
+                if let Some(notifier) = wake.get() {
+                    notifier.notify();
+                }
+            })
+            .ok()
         }
-    })
-    .ok();
+    };
     let dock_loader = DockLoader::start({
         let wake = Arc::clone(&wake_when_ready);
         move || {
@@ -168,7 +171,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         material(),
         Box::new(
             AppPresenter::new(inbox, SystemClock, settings, saver)
-                .with_media(media)
+                .with_media(start_media)
                 .with_dock_loader(dock_loader)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),

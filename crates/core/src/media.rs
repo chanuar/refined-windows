@@ -14,6 +14,7 @@ pub struct NowPlaying {
     pub artist: String,
     pub app_name: String,
     pub playing: bool,
+    pub speed: f64,
     pub position: Option<Duration>,
     pub duration: Option<Duration>,
     pub can_toggle: bool,
@@ -28,12 +29,16 @@ impl NowPlaying {
         let mut advanced = self.clone();
         if self.playing {
             advanced.position = self.position.map(|position| {
-                let moved = position.saturating_add(elapsed);
+                let moved = position.saturating_add(played_in(elapsed, self.speed));
                 self.duration.map_or(moved, |duration| moved.min(duration))
             });
         }
         advanced
     }
+}
+
+pub fn played_in(elapsed: Duration, speed: f64) -> Duration {
+    Duration::try_from_secs_f64(elapsed.as_secs_f64() * speed).unwrap_or(elapsed)
 }
 
 #[derive(Clone)]
@@ -113,6 +118,7 @@ mod tests {
             artist: "Band".to_owned(),
             app_name: "Player".to_owned(),
             playing,
+            speed: 1.0,
             position: Some(Duration::from_secs(100)),
             duration: Some(Duration::from_secs(120)),
             can_toggle: true,
@@ -162,6 +168,16 @@ mod tests {
         assert_eq!(advanced.position, Some(Duration::from_secs(105)));
         let finished = song(true).advanced_by(Duration::from_secs(60));
         assert_eq!(finished.position, Some(Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn a_song_at_another_speed_advances_at_that_speed() {
+        let faster = NowPlaying {
+            speed: 1.5,
+            ..song(true)
+        };
+        let advanced = faster.advanced_by(Duration::from_secs(4));
+        assert_eq!(advanced.position, Some(Duration::from_secs(106)));
     }
 
     #[test]

@@ -76,6 +76,8 @@ const PILL_SWITCHES: [(usize, &str, &str); 4] = [
     (MEDIA_PILL, "media", "Música"),
 ];
 
+type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
+
 pub(crate) struct AppPresenter<C> {
     inbox: Receiver<Update>,
     view: View,
@@ -87,6 +89,7 @@ pub(crate) struct AppPresenter<C> {
     usage: Option<SystemUsage>,
     sampled_at: Option<Instant>,
     media: Option<MediaWatcher>,
+    start_media: Option<StartMedia>,
     alerts: AlertMemory,
     alert_sender: Option<AlertSender>,
     timings_path: Option<PathBuf>,
@@ -119,6 +122,7 @@ impl<C: Clock> AppPresenter<C> {
             usage: None,
             sampled_at: None,
             media: None,
+            start_media: None,
             alerts: AlertMemory::default(),
             alert_sender: None,
             timings_path: None,
@@ -192,9 +196,18 @@ impl<C: Clock> AppPresenter<C> {
         self
     }
 
-    pub(crate) fn with_media(mut self, media: Option<MediaWatcher>) -> Self {
-        self.media = media;
+    pub(crate) fn with_media(mut self, start: impl Fn() -> Option<MediaWatcher> + 'static) -> Self {
+        self.start_media = Some(Box::new(start));
+        self.watch_media_if_shown();
         self
+    }
+
+    fn watch_media_if_shown(&mut self) {
+        if !self.shows(MEDIA_PILL) {
+            self.media = None;
+        } else if self.media.is_none() {
+            self.media = self.start_media.as_ref().and_then(|start| start());
+        }
     }
 
     pub(crate) fn with_alerts(mut self, alerts: AlertMemory, sender: Option<AlertSender>) -> Self {
@@ -204,10 +217,7 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn now_playing(&self) -> Option<NowPlaying> {
-        self.media
-            .as_ref()
-            .filter(|_| self.shows(MEDIA_PILL))
-            .and_then(MediaWatcher::now_playing)
+        self.media.as_ref().and_then(MediaWatcher::now_playing)
     }
 
     fn sample_system(&mut self) {
@@ -531,6 +541,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                     let shown = self.settings.shows_pill(id);
                     self.settings.set_pill_shown(id, !shown);
                 }
+                self.watch_media_if_shown();
             }
         }
         self.save_settings();
