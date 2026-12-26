@@ -16,6 +16,7 @@ pub(crate) struct Settings {
     pub(crate) usage_alerts: bool,
     pub(crate) own_taskbar: bool,
     pub(crate) taskbar_islands: bool,
+    pub(crate) count_notifications: bool,
     pub(crate) hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
     pub(crate) pinned_apps: Option<Vec<String>>,
@@ -28,6 +29,7 @@ impl Default for Settings {
             usage_alerts: true,
             own_taskbar: true,
             taskbar_islands: false,
+            count_notifications: false,
             hotkey: Hotkey::DEFAULT.to_string(),
             hidden_pills: Vec::new(),
             pinned_apps: None,
@@ -90,11 +92,12 @@ impl Settings {
                 format!("pinned_apps = [{}]\n", pinned.join(", "))
             });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
             self.taskbar_islands,
+            self.count_notifications,
             quoted(&self.hotkey),
             hidden.join(", ")
         )
@@ -133,6 +136,11 @@ impl Settings {
         read_flag(table, "usage_alerts", &mut settings.usage_alerts);
         read_flag(table, "own_taskbar", &mut settings.own_taskbar);
         read_flag(table, "taskbar_islands", &mut settings.taskbar_islands);
+        read_flag(
+            table,
+            "count_notifications",
+            &mut settings.count_notifications,
+        );
         if let Some(hotkey) = table.get("hotkey").and_then(Value::as_str) {
             hotkey.clone_into(&mut settings.hotkey);
         }
@@ -183,6 +191,7 @@ fn has_unusable_values(table: &Table) -> bool {
         "usage_alerts",
         "own_taskbar",
         "taskbar_islands",
+        "count_notifications",
     ];
     let lists = ["hidden_pills", "pinned_apps"];
     let unusable =
@@ -279,6 +288,7 @@ mod tests {
             usage_alerts: false,
             own_taskbar: false,
             taskbar_islands: true,
+            count_notifications: true,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
             hidden_pills: Vec::new(),
             pinned_apps: Some(vec![

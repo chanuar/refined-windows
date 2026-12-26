@@ -32,6 +32,7 @@ use refined_windows_core::layout::{
     BandSpacing, Dpi, PillRequest, Rect, above_band, at_band_end, centered_in_band,
     dividers_between, place_pills, popup_dpi, room_in_center,
 };
+use refined_windows_core::notifications::NotificationCommand;
 use refined_windows_core::scene::{Action, Area, ColorMode, Point, Scene};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VIRTUAL_KEY, VK_ESCAPE,
@@ -144,6 +145,7 @@ const TICKS_PER_DOCK_CHECK: u32 = 5;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
 const SETTINGS_NAME: &str = "Ajustes de Refined Windows";
+const NOTIFICATIONS_NAME: &str = "Notificaciones";
 const DOCK_MENU_NAME: &str = "Opciones de la app";
 const BAND_MENU_NAME: &str = "Opciones de la barra de tareas";
 const HOTKEY_ID: usize = 1;
@@ -198,6 +200,7 @@ struct State {
     recording_hotkey: bool,
     autohide: Option<autohiding::AutoHiding>,
     cards: CardWindows,
+    clicked_status: Option<HWND>,
 }
 
 impl State {
@@ -253,10 +256,10 @@ impl State {
         }
         if self.fullscreen {
             self.follow_own_taskbar();
+            self.refresh_status();
         } else {
             self.wake();
         }
-        self.refresh_status();
         self.schedule_tick();
     }
 
@@ -930,6 +933,7 @@ impl State {
         if self.refresh_views() {
             self.relayout();
         }
+        self.refresh_status();
         self.refresh_panel();
         self.show_new_cards();
     }
@@ -992,7 +996,9 @@ impl State {
             return;
         }
         if let Some(status) = self.status_sent(sender) {
-            if let Some(action) = status.action_at(client_point(lparam)) {
+            let action = status.action_at(client_point(lparam));
+            self.clicked_status = Some(status.hwnd());
+            if let Some(action) = action {
                 self.perform(&action);
             }
             return;
@@ -1117,6 +1123,15 @@ impl State {
             Action::OpenSettings => self.open_settings_at_band_click(),
             Action::ShowPill(pill) => self.show_pill_panel(*pill),
             Action::DismissCard => {}
+            Action::ShowNotifications => self.toggle(PanelContent::Notifications),
+            Action::Notifications(command) => {
+                if matches!(command, NotificationCommand::OpenApp(_)) {
+                    self.close_panel();
+                }
+                self.presenter.act(action);
+                self.refresh_panel();
+                self.refresh_status();
+            }
             Action::Dock(_) => {
                 self.close_panel();
                 self.presenter.act(action);
@@ -1284,6 +1299,10 @@ impl State {
                     .or_else(|| self.panel.as_ref().map(|panel| panel.anchor))?,
                 self.presenter.settings(self.glass.text())?,
             )),
+            PanelContent::Notifications => Some((
+                self.status_anchor()?,
+                self.presenter.notifications(self.glass.text())?,
+            )),
             PanelContent::BandMenu => Some((
                 self.band_click?.anchor(),
                 self.presenter.band_menu(self.glass.text())?,
@@ -1351,12 +1370,14 @@ impl State {
                 PanelContent::Settings { .. } => panel.set_accessible_name(SETTINGS_NAME),
                 PanelContent::DockMenu => panel.set_accessible_name(DOCK_MENU_NAME),
                 PanelContent::BandMenu => panel.set_accessible_name(BAND_MENU_NAME),
+                PanelContent::Notifications => panel.set_accessible_name(NOTIFICATIONS_NAME),
             }
             let opened = match content {
                 PanelContent::Pill(pill) => Some(pill),
-                PanelContent::Settings { .. } | PanelContent::DockMenu | PanelContent::BandMenu => {
-                    None
-                }
+                PanelContent::Settings { .. }
+                | PanelContent::DockMenu
+                | PanelContent::BandMenu
+                | PanelContent::Notifications => None,
             };
             self.presenter.panel_opened(opened, started.elapsed());
             self.panel = Some(panel);
@@ -1420,6 +1441,23 @@ impl State {
             Click::Outside => self.close_panel(),
             Click::Nothing => {}
         }
+    }
+
+    fn status_anchor(&self) -> Option<Anchor> {
+        let clicked = self.clicked_status?;
+        if let Some(secondary) = self
+            .secondaries
+            .iter()
+            .find(|secondary| secondary.status().hwnd() == clicked)
+        {
+            return secondary.status_anchor();
+        }
+        let band = self.band()?;
+        Some(Anchor {
+            pill: self.status.as_ref()?.shown_rect()?,
+            band: band.rect,
+            dpi: band.dpi.value(),
+        })
     }
 
     fn anchor(&self, pill: usize) -> Option<Anchor> {
@@ -1654,6 +1692,7 @@ impl Shell {
             recording_hotkey: false,
             autohide: None,
             cards: CardWindows::default(),
+            clicked_status: None,
         };
         state.relayout();
         STATE.with(|cell| cell.replace(Some(state)));

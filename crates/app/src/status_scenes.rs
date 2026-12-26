@@ -1,6 +1,7 @@
 use refined_windows_core::dock::DockCommand;
+use refined_windows_core::notifications::count_label;
 use refined_windows_core::scene::{
-    Action, Area, HitArea, Point, Scene, Shape, Size, TextMetrics, Weight,
+    Action, Area, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
 
 use crate::format;
@@ -19,6 +20,10 @@ const LINE_GAP: f32 = 0.0;
 const CAPSULE_ALPHA: u8 = 22;
 const DIVIDER_ALPHA: u8 = 46;
 const DIVIDER_HEIGHT: f32 = 16.0;
+const BADGE_HEIGHT: f32 = 18.0;
+const BADGE_PADDING: f32 = 5.5;
+const BADGE_GAP: f32 = 9.0;
+const BADGE_TEXT_SIZE: f32 = 11.0;
 const WIRELESS: char = '\u{E701}';
 const WIRED: char = '\u{E839}';
 const OFFLINE: char = '\u{F384}';
@@ -29,6 +34,7 @@ pub(crate) struct StatusReading {
     pub(crate) now: LocalDateTime,
     pub(crate) network: Network,
     pub(crate) volume: Option<Volume>,
+    pub(crate) notifications: usize,
 }
 
 pub(crate) fn status_scene(
@@ -62,7 +68,12 @@ pub(crate) fn status_scene(
     let icons_width = icon_sizes.iter().map(|size| size.width).sum::<f32>()
         + ICON_GAP * (count_of(icons.len()) - 1.0).max(0.0);
     let quick_end = PADDING_X + icons_width + GROUP_GAP / 2.0;
-    let width = PADDING_X * 2.0 + icons_width + GROUP_GAP + column;
+    let badge = count_label(reading.notifications)
+        .map(|label| Badge::new(label, quick_end + GROUP_GAP / 2.0, palette, metrics));
+    let badge_room = badge
+        .as_ref()
+        .map_or(0.0, |badge| badge.area.width + BADGE_GAP);
+    let width = PADDING_X * 2.0 + icons_width + GROUP_GAP + badge_room + column;
     let mut scene = Scene::new(Size {
         width,
         height: PILL_HEIGHT,
@@ -116,11 +127,62 @@ pub(crate) fn status_scene(
         area: Area::new(0.0, 0.0, quick_end, PILL_HEIGHT),
         action: Action::Dock(DockCommand::OpenQuickSettings),
     });
+    if let Some(badge) = badge {
+        let right = badge.area.left + badge.area.width + BADGE_GAP / 2.0;
+        scene.hits.push(HitArea {
+            area: Area::new(quick_end, 0.0, right - quick_end, PILL_HEIGHT),
+            action: Action::ShowNotifications,
+        });
+        badge.draw(&mut scene, palette);
+    }
     scene.hits.push(HitArea {
         area: Area::new(quick_end, 0.0, width - quick_end, PILL_HEIGHT),
         action: Action::Dock(DockCommand::OpenNotifications),
     });
     scene
+}
+
+struct Badge {
+    label: String,
+    style: TextStyle,
+    text: Size,
+    area: Area,
+}
+
+impl Badge {
+    fn new(label: String, left: f32, palette: &Palette, metrics: &dyn TextMetrics) -> Self {
+        let style = style(BADGE_TEXT_SIZE, Weight::Semibold, palette.on_accent);
+        let text = metrics.measure(&label, style);
+        let width = (text.width + BADGE_PADDING * 2.0).max(BADGE_HEIGHT);
+        Self {
+            label,
+            style,
+            text,
+            area: Area::new(
+                left,
+                (PILL_HEIGHT - BADGE_HEIGHT) / 2.0,
+                width,
+                BADGE_HEIGHT,
+            ),
+        }
+    }
+
+    fn draw(self, scene: &mut Scene, palette: &Palette) {
+        scene.shapes.push(Shape::Box {
+            area: self.area,
+            radius: BADGE_HEIGHT / 2.0,
+            fill: palette.mint,
+        });
+        scene.shapes.push(Shape::Text {
+            origin: Point {
+                x: self.area.left + (self.area.width - self.text.width) / 2.0,
+                y: (PILL_HEIGHT - self.text.height) / 2.0,
+            },
+            text: self.label,
+            style: self.style,
+            max_width: None,
+        });
+    }
 }
 
 fn count_of(items: usize) -> f32 {
@@ -157,6 +219,7 @@ mod tests {
             now: LocalDateTime::at(2026, 3, 7, 9, 5),
             network,
             volume,
+            notifications: 0,
         }
     }
 
@@ -212,6 +275,50 @@ mod tests {
         assert_eq!(
             at(scene.size.width - 12.0),
             Some(Action::Dock(DockCommand::OpenNotifications))
+        );
+    }
+
+    #[test]
+    fn the_count_opens_our_panel_and_the_clock_still_opens_the_one_from_windows() {
+        let scene_with = |notifications| {
+            status_scene(
+                &StatusReading {
+                    notifications,
+                    ..reading(Network::Wired, None)
+                },
+                &Palette::dark(),
+                &FixedWidthText,
+            )
+        };
+        let without = scene_with(0);
+        let with = scene_with(120);
+        assert!(with.size.width > without.size.width);
+        assert!(texts(&with).contains(&"99+".to_owned()));
+        let count = with
+            .hits
+            .iter()
+            .find(|hit| hit.action == Action::ShowNotifications)
+            .expect("the count can be clicked");
+        let at = |x: f32| {
+            with.hit(Point {
+                x,
+                y: PILL_HEIGHT / 2.0,
+            })
+            .map(|hit| hit.action.clone())
+        };
+        assert_eq!(
+            at(count.area.left + count.area.width / 2.0),
+            Some(Action::ShowNotifications)
+        );
+        assert_eq!(
+            at(with.size.width - 12.0),
+            Some(Action::Dock(DockCommand::OpenNotifications))
+        );
+        assert!(
+            !without
+                .hits
+                .iter()
+                .any(|hit| hit.action == Action::ShowNotifications)
         );
     }
 

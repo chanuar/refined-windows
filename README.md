@@ -21,6 +21,8 @@ It needs Windows 11 and no administrator rights.
 ## Use
 
 - Click a pill to open its panel. `Ctrl+Alt+B` opens the panels from the keyboard; the arrow keys move between them and `Esc` closes them.
+- Usage alerts appear as a glass card above the clock. A copy stays in the Windows notification center.
+- Turn on **Contar las notificaciones junto al reloj** in the settings to see how many notifications you have. Click the number to read, open or delete them. They are read from Windows, kept in memory only and never saved.
 - Right click a pill for settings: start with Windows, usage alerts at 80 %, the own taskbar, which pills to show, the keyboard shortcut and **Salir de Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
 - With the own taskbar, right click an app in the dock to open, pin, unpin or close it. Middle click opens a new window. Right click Start for the Windows tools menu.
 

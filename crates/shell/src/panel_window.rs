@@ -53,12 +53,13 @@ pub(crate) enum PanelContent {
     Settings { above: PanelSpot },
     DockMenu,
     BandMenu,
+    Notifications,
 }
 
 impl PanelContent {
     const fn corner_dips(self) -> f32 {
         match self {
-            Self::Pill(_) | Self::Settings { .. } => PANEL_CORNER_DIPS,
+            Self::Pill(_) | Self::Settings { .. } | Self::Notifications => PANEL_CORNER_DIPS,
             Self::DockMenu | Self::BandMenu => MENU_CORNER_DIPS,
         }
     }
