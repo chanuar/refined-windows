@@ -1,4 +1,7 @@
 use windows::Win32::Foundation::{HWND, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
@@ -17,6 +20,7 @@ pub(crate) struct Band {
     pub(crate) window: HWND,
     pub(crate) rect: Rect,
     pub(crate) dpi: Dpi,
+    pub(crate) monitor: Rect,
 }
 
 pub(crate) fn primary_band() -> Option<Band> {
@@ -36,7 +40,22 @@ fn band_of(taskbar: HWND) -> Option<Band> {
         window: taskbar,
         rect: rect_from_win32(rect),
         dpi: Dpi::new(dpi),
+        monitor: monitor_of(taskbar)?,
     })
+}
+
+fn monitor_of(window: HWND) -> Option<Rect> {
+    // SAFETY: MonitorFromWindow only reads from the handle and always returns a monitor here.
+    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
+        ..MONITORINFO::default()
+    };
+    // SAFETY: `monitor` was just returned by MonitorFromWindow and `info` has its size set.
+    unsafe { GetMonitorInfoW(monitor, &raw mut info) }
+        .ok()
+        .ok()?;
+    Some(rect_from_win32(info.rcMonitor))
 }
 
 fn primary_taskbar() -> Option<HWND> {

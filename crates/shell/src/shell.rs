@@ -215,7 +215,14 @@ impl State {
 
     fn refresh_dock(&mut self) {
         let view = if self.band_window.is_some() {
-            self.presenter.dock(self.glass.text(), &self.flashing)
+            let monitors: Vec<Rect> = taskbar::primary_band()
+                .map(|band| band.monitor)
+                .into_iter()
+                .collect();
+            self.presenter
+                .docks(self.glass.text(), &self.flashing, &monitors)
+                .into_iter()
+                .next()
         } else {
             None
         };
@@ -375,7 +382,7 @@ impl State {
         self.cancel(PREVIEW_SHOW_TIMER);
         let preview = self
             .hover_point
-            .and_then(|point| self.presenter.dock_preview(point));
+            .and_then(|point| self.presenter.dock_preview(0, point));
         let placement = self.dock.as_ref().and_then(|dock| {
             Some((
                 dock.shown_rect()?,
@@ -618,7 +625,7 @@ impl State {
         };
         let point = dock.scene_point(client_point(lparam));
         self.hide_preview();
-        if let Some(action) = point.and_then(|point| self.presenter.dock_new_window(point)) {
+        if let Some(action) = point.and_then(|point| self.presenter.dock_new_window(0, point)) {
             self.perform(&action);
         }
     }
@@ -801,7 +808,7 @@ impl State {
                 self.presenter.settings(self.glass.text())?,
             )),
             PanelContent::DockMenu => {
-                let menu = self.presenter.dock_menu(self.dock_menu_point?)?;
+                let menu = self.presenter.dock_menu(0, self.dock_menu_point?)?;
                 Some((self.dock_anchor(menu.anchor)?, menu.scene))
             }
         }
