@@ -81,6 +81,12 @@ pub(crate) fn manual_reset_event() -> Result<OwnedHandle> {
     Ok(OwnedHandle(handle))
 }
 
+pub(crate) fn auto_reset_event() -> Result<OwnedHandle> {
+    // SAFETY: an unnamed event with default security, created non-signaled.
+    let handle = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }?;
+    Ok(OwnedHandle(handle))
+}
+
 pub(crate) fn waitable_timer() -> Result<OwnedHandle> {
     // SAFETY: an unnamed waitable timer with default security.
     let handle = unsafe { CreateWaitableTimerExW(None, PCWSTR::null(), 0, TIMER_ALL_ACCESS.0) }?;

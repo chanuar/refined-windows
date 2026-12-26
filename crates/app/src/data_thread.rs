@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -24,7 +25,8 @@ const CLAUDE_EVERY: Duration = Duration::from_mins(1);
 const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(2);
 
 const WOKEN_BY_TIMER: usize = 1;
-const WOKEN_BY_SESSIONS: usize = 2;
+const WOKEN_BY_LIMITS_PANEL: usize = 2;
+const WOKEN_BY_SESSIONS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Update {
@@ -42,6 +44,30 @@ enum Job {
     Claude,
 }
 
+pub(crate) struct LimitsPanel {
+    open: AtomicBool,
+    changed: OwnedHandle,
+}
+
+impl LimitsPanel {
+    pub(crate) fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            open: AtomicBool::new(false),
+            changed: kernel::auto_reset_event()?,
+        })
+    }
+
+    pub(crate) fn set_open(&self, open: bool) {
+        if self.open.swap(open, Ordering::Relaxed) != open {
+            let _signaled = kernel::signal(&self.changed);
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::Relaxed)
+    }
+}
+
 pub(crate) struct DataThread {
     stop: Arc<OwnedHandle>,
     handle: JoinHandle<()>,
@@ -52,6 +78,7 @@ impl DataThread {
         folder: PathBuf,
         notifier: Notifier,
         updates: Sender<Update>,
+        limits_panel: Arc<LimitsPanel>,
     ) -> std::io::Result<Self> {
         let stop = Arc::new(kernel::manual_reset_event()?);
         let timer = kernel::waitable_timer()?;
@@ -60,7 +87,7 @@ impl DataThread {
             .name("data".to_owned())
             .spawn(move || {
                 let outbox = Outbox { updates, notifier };
-                Worker::new(folder, outbox).run(&thread_stop, &timer);
+                Worker::new(folder, outbox, limits_panel).run(&thread_stop, &timer);
             })?;
         Ok(Self { stop, handle })
     }
@@ -92,6 +119,7 @@ struct Worker {
     github: Option<GitHubClient<WinHttpTransport, GhCli>>,
     claude_read_at: Option<Timestamp>,
     session_read_at: Option<Instant>,
+    limits_panel: Arc<LimitsPanel>,
 }
 
 struct SessionWatch {
@@ -125,7 +153,7 @@ fn next_wake(
 }
 
 impl Worker {
-    fn new(folder: PathBuf, outbox: Outbox) -> Self {
+    fn new(folder: PathBuf, outbox: Outbox, limits_panel: Arc<LimitsPanel>) -> Self {
         let cache = Cache::load(&folder.join(cache::FILE_NAME));
         Self {
             folder,
@@ -135,6 +163,7 @@ impl Worker {
             github: None,
             claude_read_at: None,
             session_read_at: None,
+            limits_panel,
         }
     }
 
@@ -153,12 +182,14 @@ impl Worker {
             if !self.arm_next_wake(timer) {
                 return;
             }
+            let panel = &self.limits_panel.changed;
             let woken = match &sessions {
-                Some(watch) => kernel::wait_for_any(&[stop, timer, &watch.changes]),
-                None => kernel::wait_for_any(&[stop, timer]),
+                Some(watch) => kernel::wait_for_any(&[stop, timer, panel, &watch.changes]),
+                None => kernel::wait_for_any(&[stop, timer, panel]),
             };
             match woken {
                 Some(WOKEN_BY_TIMER) => {}
+                Some(WOKEN_BY_LIMITS_PANEL) => self.limits_panel_changed(),
                 Some(WOKEN_BY_SESSIONS) => {
                     if sessions
                         .as_ref()
@@ -266,14 +297,37 @@ impl Worker {
             .is_none_or(|cached| read_at > cached.read_at)
     }
 
-    fn accept_codex(&mut self, read: CodexLimits, read_at: Timestamp) {
-        let CodexLimits { limits, plan } = read;
+    fn limits_panel_changed(&mut self) {
         let now = SystemClock.now();
-        let every = if is_high(&limits, now) {
+        let high = self
+            .cache
+            .codex
+            .as_ref()
+            .is_some_and(|cached| is_high(&cached.value, now));
+        self.scheduler
+            .set_interval(Job::Codex, self.codex_every(high), now);
+        let older_than_a_refresh = self
+            .cache
+            .codex
+            .as_ref()
+            .is_none_or(|cached| cached.age(now) >= CODEX_EVERY_WHEN_HIGH);
+        if self.limits_panel.is_open() && older_than_a_refresh {
+            self.scheduler.run_soon(Job::Codex, now);
+        }
+    }
+
+    fn codex_every(&self, high: bool) -> Duration {
+        if high || self.limits_panel.is_open() {
             CODEX_EVERY_WHEN_HIGH
         } else {
             CODEX_EVERY
-        };
+        }
+    }
+
+    fn accept_codex(&mut self, read: CodexLimits, read_at: Timestamp) {
+        let CodexLimits { limits, plan } = read;
+        let now = SystemClock.now();
+        let every = self.codex_every(is_high(&limits, now));
         self.scheduler.set_interval(Job::Codex, every, now);
         let reading = Reading::new(limits, read_at);
         let plan = plan.map(|plan| plan.name().to_owned());
