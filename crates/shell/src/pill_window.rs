@@ -116,8 +116,7 @@ impl PillWindow {
         self.shown_at = moved.is_ok().then_some(placement);
         self.visible |= moved.is_ok();
         if self.pointer.is_some() {
-            let highlight = self.pointer.and_then(|client| self.highlight_at(client));
-            self.visual.highlight(highlight);
+            self.show_hover(glass);
         }
     }
 
@@ -125,10 +124,36 @@ impl PillWindow {
         self.visual.set_opacity(opacity);
     }
 
-    pub(crate) fn hover(&mut self, client: Option<(i32, i32)>) {
+    pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
         self.pointer = client;
-        let highlight = client.and_then(|client| self.highlight_at(client));
+        self.show_hover(glass);
+    }
+
+    fn show_hover(&mut self, glass: &Glass) {
+        let highlight = self.pointer.and_then(|client| self.highlight_at(client));
         self.visual.highlight(highlight);
+        let layers = self
+            .pointer
+            .map_or_default(|client| self.hover_layers_at(client));
+        if self.visual.set_hovered_layers(layers)
+            && let Some(drawn) = self.drawn_at
+        {
+            let _redrawn = self.visual.redraw(
+                glass,
+                drawn.rect.width(),
+                drawn.rect.height(),
+                drawn.dpi.value(),
+            );
+        }
+    }
+
+    fn hover_layers_at(&self, client: (i32, i32)) -> Vec<usize> {
+        let Some(point) = self.scene_point(client) else {
+            return Vec::new();
+        };
+        self.visual
+            .scene()
+            .map_or_default(|scene| scene.hover_layers_at(point))
     }
 
     fn highlight_at(&self, client: (i32, i32)) -> Option<Highlight> {
@@ -144,7 +169,7 @@ impl PillWindow {
             let corner = self.visual.shape().corner_dips(scene.size.height);
             (inside.then_some(whole)?, corner.max(HIGHLIGHT_RADIUS_DIPS))
         } else {
-            let area = scene.hit(point)?.area;
+            let area = scene.outermost_hit(point)?.area;
             (area, highlight_radius(area))
         };
         let (origin_x, origin_y) = self.scene_origin()?;
@@ -263,6 +288,9 @@ impl PillWindow {
         self.visible = false;
         self.pointer = None;
         self.visual.highlight(None);
+        if self.visual.set_hovered_layers(Vec::new()) {
+            self.drawn_at = None;
+        }
     }
 }
 

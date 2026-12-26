@@ -36,6 +36,17 @@ pub struct DockPreview {
     pub thumbnails: Vec<Thumbnail>,
 }
 
+impl DockPreview {
+    pub fn shares_a_window_with(&self, other: &Self) -> bool {
+        self.thumbnails.iter().any(|thumbnail| {
+            other
+                .thumbnails
+                .iter()
+                .any(|candidate| candidate.window == thumbnail.window)
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -91,6 +102,7 @@ pub enum DockCommand {
     OpenNotifications,
     OpenTaskManager,
     OpenTaskbarSettings,
+    CloseWindow(WindowId),
     CloseWindows(AppId),
     Pin(AppId),
     Unpin(AppId),
@@ -183,6 +195,7 @@ pub fn on_click(item: &DockItem, foreground: Option<WindowId>) -> DockCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::Size;
 
     fn window(id: u64, app: &str) -> DockWindow {
         DockWindow {
@@ -197,6 +210,30 @@ mod tests {
             visible: true,
             ..WindowTraits::default()
         }
+    }
+
+    fn preview_of(windows: &[u64]) -> DockPreview {
+        DockPreview {
+            anchor: Area::new(0.0, 0.0, 44.0, 36.0),
+            scene: Scene::new(Size {
+                width: 100.0,
+                height: 100.0,
+            }),
+            thumbnails: windows
+                .iter()
+                .map(|&id| Thumbnail {
+                    window: WindowId(id),
+                    area: Area::new(0.0, 0.0, 10.0, 10.0),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn previews_share_a_window_only_when_a_card_is_in_both() {
+        assert!(preview_of(&[1, 2]).shares_a_window_with(&preview_of(&[2])));
+        assert!(!preview_of(&[1, 2]).shares_a_window_with(&preview_of(&[3])));
+        assert!(!preview_of(&[]).shares_a_window_with(&preview_of(&[1])));
     }
 
     #[test]

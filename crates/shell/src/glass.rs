@@ -128,6 +128,7 @@ pub(crate) struct PillVisual {
     highlighted: Option<Highlight>,
     surface: CompositionDrawingSurface,
     scene: Option<Scene>,
+    hovered_layers: Vec<usize>,
     shape: PillShape,
 }
 
@@ -177,6 +178,7 @@ impl PillVisual {
             highlighted: None,
             surface,
             scene: None,
+            hovered_layers: Vec::new(),
             shape: PillShape::Round,
         })
     }
@@ -234,6 +236,20 @@ impl PillVisual {
 
     pub(crate) fn set_scene(&mut self, scene: Option<Scene>) {
         self.scene = scene;
+        self.hovered_layers.clear();
+    }
+
+    pub(crate) fn set_hovered_layers(&mut self, layers: Vec<usize>) -> bool {
+        if layers == self.hovered_layers {
+            return false;
+        }
+        self.hovered_layers = layers;
+        true
+    }
+
+    pub(crate) fn redraw(&self, glass: &Glass, width: i32, height: i32, dpi: u32) -> Result<()> {
+        let size = Vector2::new(to_f32(width), to_f32(height));
+        self.draw(glass, size, to_f32_dpi(dpi))
     }
 
     pub(crate) fn apply_look(&self, glass: &Glass, look: Look) -> Result<()> {
@@ -326,7 +342,16 @@ impl PillVisual {
             x: ((width - scene.size.width) / 2.0).round(),
             y: ((height - scene.size.height) / 2.0).round(),
         };
-        Painter::new(context, &glass.text)?.paint(scene, origin)
+        let painter = Painter::new(context, &glass.text)?;
+        painter.paint(scene, origin)?;
+        for layer in self
+            .hovered_layers
+            .iter()
+            .filter_map(|&index| scene.hover_layers.get(index))
+        {
+            painter.paint_shapes(&layer.shapes, origin)?;
+        }
+        Ok(())
     }
 }
 
