@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use refined_windows_core::dock::AppId;
 use refined_windows_core::media::Artwork;
@@ -13,13 +14,17 @@ use windows::UI::Notifications::Management::{
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
 use windows::core::Result;
 
 use crate::app_icons;
 use crate::open_windows::{self, AppSource};
 use crate::toast;
+use crate::tray_registry::known_folder;
 
-const POLL_EVERY: Duration = Duration::from_secs(5);
+const CHECK_EVERY: Duration = Duration::from_secs(4);
+const READ_ANYWAY_AFTER: Duration = Duration::from_mins(1);
+const WINDOWS_LOG: &str = r"Microsoft\Windows\Notifications\wpndatabase.db-wal";
 const UNNAMED_APP: &str = "Aplicación";
 const TICKS_PER_SECOND: i64 = 10_000_000;
 const SECONDS_FROM_1601_TO_1970: i64 = 11_644_473_600;
@@ -27,6 +32,49 @@ const SECONDS_FROM_1601_TO_1970: i64 = 11_644_473_600;
 enum Request {
     Read,
     Dismiss(Vec<NotificationId>),
+}
+
+enum Answer {
+    NothingNew,
+    Denied,
+    List(NotificationList),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogState {
+    length: u64,
+    modified: SystemTime,
+}
+
+#[derive(Default)]
+struct ChangeWatch {
+    seen: Option<LogState>,
+    read_at: Option<Instant>,
+}
+
+impl ChangeWatch {
+    fn should_read(&mut self, log: Option<LogState>, now: Instant) -> bool {
+        let unchanged = log.is_some() && log == self.seen;
+        let recent = self
+            .read_at
+            .is_some_and(|at| now.duration_since(at) < READ_ANYWAY_AFTER);
+        if unchanged && recent {
+            return false;
+        }
+        self.seen = log;
+        self.read_at = Some(now);
+        true
+    }
+}
+
+impl LogState {
+    fn of(path: &Path) -> Option<Self> {
+        let log = std::fs::metadata(path).ok()?;
+        Some(Self {
+            length: log.len(),
+            modified: log.modified().ok()?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,7 +85,7 @@ pub(crate) struct NotificationList {
 
 pub(crate) struct NotificationWatcher {
     requests: Sender<Request>,
-    lists: Receiver<Option<NotificationList>>,
+    answers: Receiver<Answer>,
     list: Option<NotificationList>,
     asked_at: Option<Instant>,
     waiting: bool,
@@ -46,7 +94,7 @@ pub(crate) struct NotificationWatcher {
 impl NotificationWatcher {
     pub(crate) fn start(on_change: impl Fn() + Send + 'static) -> Option<Self> {
         let (requests, inbox) = mpsc::channel();
-        let (outbox, lists) = mpsc::channel();
+        let (outbox, answers) = mpsc::channel();
         thread::Builder::new()
             .name("notifications".to_owned())
             .spawn(move || {
@@ -62,7 +110,7 @@ impl NotificationWatcher {
             .ok()?;
         Some(Self {
             requests,
-            lists,
+            answers,
             list: None,
             asked_at: None,
             waiting: false,
@@ -70,15 +118,19 @@ impl NotificationWatcher {
     }
 
     pub(crate) fn list(&mut self) -> Option<&NotificationList> {
-        for list in self.lists.try_iter() {
+        for answer in self.answers.try_iter() {
             self.waiting = false;
-            self.list = list;
+            match answer {
+                Answer::NothingNew => {}
+                Answer::Denied => self.list = None,
+                Answer::List(list) => self.list = Some(list),
+            }
         }
         self.list.as_ref()
     }
 
     pub(crate) fn read_if_due(&mut self) {
-        let due = self.asked_at.is_none_or(|at| at.elapsed() >= POLL_EVERY);
+        let due = self.asked_at.is_none_or(|at| at.elapsed() >= CHECK_EVERY);
         if due && !self.waiting && self.requests.send(Request::Read).is_ok() {
             self.waiting = true;
             self.asked_at = Some(Instant::now());
@@ -108,16 +160,25 @@ impl NotificationWatcher {
     }
 }
 
-fn serve(
-    inbox: &Receiver<Request>,
-    outbox: &Sender<Option<NotificationList>>,
-    on_change: impl Fn(),
-) {
+fn serve(inbox: &Receiver<Request>, outbox: &Sender<Answer>, on_change: impl Fn()) {
     let mut previous = None;
     let mut icons = HashMap::new();
+    let mut watch = ChangeWatch::default();
+    let log_path = known_folder(&FOLDERID_LocalAppData).map(|folder| folder.join(WINDOWS_LOG));
     for request in inbox {
-        if let Request::Dismiss(ids) = &request {
-            dismiss(ids);
+        let log = log_path.as_deref().and_then(LogState::of);
+        let should_read = match &request {
+            Request::Read => watch.should_read(log, Instant::now()),
+            Request::Dismiss(ids) => {
+                dismiss(ids);
+                true
+            }
+        };
+        if !should_read {
+            if outbox.send(Answer::NothingNew).is_err() {
+                break;
+            }
+            continue;
         }
         let list = read(previous.as_ref()).ok().map(|notifications| {
             load_missing_icons(&mut icons, &notifications);
@@ -128,7 +189,10 @@ fn serve(
         });
         let changed = list != previous;
         previous.clone_from(&list);
-        if outbox.send(list).is_err() {
+        if outbox
+            .send(list.map_or(Answer::Denied, Answer::List))
+            .is_err()
+        {
             break;
         }
         if changed {
@@ -288,6 +352,31 @@ mod tests {
             Some(("Solo cuerpo".to_owned(), String::new()))
         );
         assert_eq!(title_and_body(&texts(&[" ", ""])), None);
+    }
+
+    #[test]
+    fn notifications_are_read_when_the_log_changes_or_after_a_while() {
+        let start = Instant::now();
+        let log = |length| {
+            Some(LogState {
+                length,
+                modified: SystemTime::UNIX_EPOCH,
+            })
+        };
+        let mut watch = ChangeWatch::default();
+        assert!(watch.should_read(log(1), start));
+        assert!(!watch.should_read(log(1), start + CHECK_EVERY));
+        assert!(watch.should_read(log(2), start + CHECK_EVERY * 2));
+        assert!(!watch.should_read(log(2), start + CHECK_EVERY * 3));
+        assert!(watch.should_read(log(2), start + CHECK_EVERY * 2 + READ_ANYWAY_AFTER));
+    }
+
+    #[test]
+    fn without_the_log_every_check_reads() {
+        let start = Instant::now();
+        let mut watch = ChangeWatch::default();
+        assert!(watch.should_read(None, start));
+        assert!(watch.should_read(None, start + CHECK_EVERY));
     }
 
     #[test]

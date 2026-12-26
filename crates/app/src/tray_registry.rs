@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
@@ -242,9 +242,13 @@ fn executable_path(registered: &str) -> PathBuf {
 
 pub(crate) fn expand_known_folder(path: &str) -> Option<PathBuf> {
     let (folder, rest) = split_known_folder(path)?;
+    Some(known_folder(&folder)?.join(rest))
+}
+
+pub(crate) fn known_folder(folder: &GUID) -> Option<PathBuf> {
     // SAFETY: `folder` outlives the call; take_co_task_string frees the returned string.
-    let root = unsafe { SHGetKnownFolderPath(&raw const folder, KF_FLAG_DEFAULT, None) }.ok()?;
-    Some(Path::new(&take_co_task_string(root)?).join(rest))
+    let path = unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) }.ok()?;
+    take_co_task_string(path).map(PathBuf::from)
 }
 
 fn split_known_folder(path: &str) -> Option<(GUID, &str)> {
@@ -289,6 +293,8 @@ const fn is_direction_mark(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     const PROGRAM_FILES: &str = "{6D809377-6AF0-444B-8957-A3773F02200E}";
