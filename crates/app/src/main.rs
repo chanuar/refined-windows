@@ -4,6 +4,7 @@ mod app_icons;
 mod autostart;
 mod cache;
 mod claude_setup;
+mod claude_usage;
 mod data_thread;
 mod dock_scenes;
 mod format;

@@ -2,7 +2,7 @@ use refined_windows_core::time::Timestamp;
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::Time::{
     DYNAMIC_TIME_ZONE_INFORMATION, FileTimeToSystemTime, GetDynamicTimeZoneInformation,
-    SystemTimeToTzSpecificLocalTimeEx, TIME_ZONE_ID_INVALID,
+    SystemTimeToTzSpecificLocalTimeEx, TIME_ZONE_ID_INVALID, TzSpecificLocalTimeToSystemTimeEx,
 };
 
 const SECONDS_PER_MINUTE: i64 = 60;
@@ -134,16 +134,56 @@ fn system_time_from_timestamp(at: Timestamp) -> Option<SYSTEMTIME> {
     Some(system_time)
 }
 
-fn universal_to_user_time_zone(universal: &SYSTEMTIME) -> Option<SYSTEMTIME> {
+pub(crate) fn local_to_utc(
+    year: i32,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+) -> Option<Timestamp> {
+    if !is_real_date(year, month, day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    let local = SYSTEMTIME {
+        wYear: u16::try_from(year).ok()?,
+        wMonth: month.into(),
+        wDay: day.into(),
+        wHour: hour.into(),
+        wMinute: minute.into(),
+        ..SYSTEMTIME::default()
+    };
+    let universal = user_time_zone_to_universal(&local)?;
+    Some(Timestamp::from_unix_seconds(seconds_since_epoch(
+        &universal,
+    )))
+}
+
+fn is_real_date(year: i32, month: u8, day: u8) -> bool {
+    civil_from_day_number(day_number_from_civil(i64::from(year), month, day)) == (year, month, day)
+}
+
+fn user_time_zone() -> Option<DYNAMIC_TIME_ZONE_INFORMATION> {
     let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
     // SAFETY: the pointer comes from a reference to a local that outlives the call.
     let zone_id = unsafe { GetDynamicTimeZoneInformation(&raw mut zone) };
-    if zone_id == TIME_ZONE_ID_INVALID {
-        return None;
-    }
+    (zone_id != TIME_ZONE_ID_INVALID).then_some(zone)
+}
+
+fn user_time_zone_to_universal(local: &SYSTEMTIME) -> Option<SYSTEMTIME> {
+    let zone = user_time_zone()?;
+    let mut universal = SYSTEMTIME::default();
+    // SAFETY: all three pointers come from references that outlive the call, and the zone was
+    // filled in by GetDynamicTimeZoneInformation.
+    unsafe { TzSpecificLocalTimeToSystemTimeEx(Some(&raw const zone), local, &raw mut universal) }
+        .ok()?;
+    Some(universal)
+}
+
+fn universal_to_user_time_zone(universal: &SYSTEMTIME) -> Option<SYSTEMTIME> {
+    let zone = user_time_zone()?;
     let mut local = SYSTEMTIME::default();
     // SAFETY: all three pointers come from references that outlive the call, and the zone was
-    // filled in by GetDynamicTimeZoneInformation just above.
+    // filled in by GetDynamicTimeZoneInformation.
     unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(&raw const zone), universal, &raw mut local) }
         .ok()?;
     Some(local)
@@ -319,6 +359,33 @@ mod tests {
         assert_eq!(far_past.year(), i32::MIN);
         assert_eq!(to_local(Timestamp::from_unix_seconds(i64::MAX)), None);
         assert_eq!(to_local(Timestamp::from_unix_seconds(i64::MIN)), None);
+    }
+
+    #[test]
+    fn local_to_utc_reverses_to_local() {
+        let now = SystemClock.now();
+        let whole_minute = Timestamp::from_unix_seconds(now.unix_seconds() / 60 * 60);
+        let local = to_local(whole_minute).unwrap();
+        assert_eq!(
+            local_to_utc(
+                local.year(),
+                local.month(),
+                local.day(),
+                local.hour(),
+                local.minute()
+            ),
+            Some(whole_minute)
+        );
+    }
+
+    #[test]
+    fn local_to_utc_rejects_impossible_dates_and_times() {
+        assert_eq!(local_to_utc(2027, 2, 29, 12, 0), None);
+        assert_eq!(local_to_utc(2026, 13, 1, 12, 0), None);
+        assert_eq!(local_to_utc(2026, 4, 31, 12, 0), None);
+        assert_eq!(local_to_utc(2026, 4, 30, 24, 0), None);
+        assert_eq!(local_to_utc(2026, 4, 30, 23, 60), None);
+        assert!(local_to_utc(2028, 2, 29, 12, 0).is_some());
     }
 
     #[test]
