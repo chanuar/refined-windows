@@ -75,10 +75,11 @@ fn resolve(launch: &str) -> Option<PinnedApp> {
     })
 }
 
-pub(crate) fn launch_for(
-    source: &AppSource,
-    is_in_apps_folder: impl Fn(&str) -> bool,
-) -> Option<String> {
+pub(crate) fn launch_of(source: &AppSource) -> Option<String> {
+    launch_for(source, is_in_apps_folder)
+}
+
+fn launch_for(source: &AppSource, is_in_apps_folder: impl Fn(&str) -> bool) -> Option<String> {
     let executable = source
         .executable
         .as_deref()
@@ -91,7 +92,7 @@ pub(crate) fn launch_for(
     }
 }
 
-pub(crate) fn is_in_apps_folder(user_model_id: &str) -> bool {
+fn is_in_apps_folder(user_model_id: &str) -> bool {
     let id = HSTRING::from(user_model_id);
     // SAFETY: the folder id is a static GUID and `id` outlives the call.
     let item: windows::core::Result<IShellItem> =

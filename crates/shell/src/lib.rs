@@ -9,6 +9,7 @@ mod event_hook;
 mod fade;
 mod fullscreen;
 mod glass;
+mod launch;
 mod motion;
 mod notifier;
 mod paint;
@@ -32,6 +33,7 @@ mod win32;
 mod window_contact;
 
 pub use appearance::Material;
+pub use launch::launch;
 pub use notifier::Notifier;
 pub use presenter::{PillView, Pills, Presenter};
 pub use shell::{Shell, ask_running_instance_for_settings, ask_running_instance_to_quit};
