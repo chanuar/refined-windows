@@ -4,15 +4,14 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{CodexError, CodexLimits, locate_executable, request_limits};
+use crate::child::{CREATE_NO_WINDOW, shut_down};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const EXIT_GRACE: Duration = Duration::from_millis(500);
-const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 pub fn read_limits() -> Result<CodexLimits, CodexError> {
     let executable = locate_executable().ok_or(CodexError::NotInstalled)?;
@@ -69,20 +68,10 @@ fn exchange_before_deadline(
         })
 }
 
-fn shut_down(child: &mut Child, grace: Duration) {
-    let deadline = Instant::now() + grace;
-    while Instant::now() < deadline {
-        if let Ok(Some(_)) = child.try_wait() {
-            return;
-        }
-        thread::sleep(EXIT_POLL_INTERVAL);
-    }
-    child.kill().ok();
-    child.wait().ok();
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use refined_windows_core::time::{Clock, SystemClock};
 
     use super::*;
