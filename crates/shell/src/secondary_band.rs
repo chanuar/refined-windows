@@ -1,14 +1,17 @@
 use windows::Win32::Foundation::{HINSTANCE, HWND, WPARAM};
 
+use refined_windows_core::autohide::{Check, Surroundings};
 use refined_windows_core::layout::{BandSpacing, Dpi, Rect, at_band_end, centered_in_band};
 
 use crate::appearance::Look;
+use crate::autohide::{BandAutoHide, pointer_inside};
 use crate::band_window::BandWindow;
 use crate::fullscreen;
-use crate::glass::{Glass, PillShape};
+use crate::glass::{Glass, PillShape, to_f32};
 use crate::pill_window::PillWindow;
 use crate::presenter::PillView;
 use crate::shell::dips_to_whole;
+use crate::slide::Slide;
 use crate::taskbar::{Band, HiddenTaskbar};
 
 pub(crate) struct DockSpot<'a> {
@@ -29,6 +32,7 @@ pub(crate) struct SecondaryBand {
     status_view: Option<PillView>,
     merged: bool,
     covered: bool,
+    autohide: Option<BandAutoHide>,
     hidden_taskbar: HiddenTaskbar,
 }
 
@@ -60,6 +64,7 @@ impl SecondaryBand {
             status_view: None,
             merged: !style.merged,
             covered: true,
+            autohide: None,
             hidden_taskbar: HiddenTaskbar::hide(band.window),
         };
         if let Some(look) = style.look {
@@ -102,7 +107,7 @@ impl SecondaryBand {
     }
 
     pub(crate) fn dock_spot(&self) -> Option<DockSpot<'_>> {
-        (!self.covered).then_some(DockSpot {
+        (!self.out_of_sight()).then_some(DockSpot {
             window: &self.dock,
             band: self.rect,
             dpi: self.dpi,
@@ -126,8 +131,20 @@ impl SecondaryBand {
     }
 
     pub(crate) fn lay_out(&mut self, glass: &Glass) {
-        self.covered = fullscreen::foreground_hides_pills(self.taskbar);
+        self.covered = fullscreen::hides_pills(self.monitor);
         if self.covered {
+            self.hide();
+            if self
+                .autohide
+                .as_mut()
+                .is_some_and(BandAutoHide::hide_for_fullscreen)
+            {
+                self.slide(glass, Slide::Out, false);
+            }
+            return;
+        }
+        if let Some(autohide) = self.autohide.as_mut().filter(|band| band.tucked_away()) {
+            autohide.wait_at_edge(self.rect);
             self.hide();
             return;
         }
@@ -137,7 +154,90 @@ impl SecondaryBand {
     }
 
     pub(crate) fn fullscreen_changed(&self) -> bool {
-        fullscreen::foreground_hides_pills(self.taskbar) != self.covered
+        fullscreen::hides_pills(self.monitor) != self.covered
+    }
+
+    fn out_of_sight(&self) -> bool {
+        self.covered
+            || self
+                .autohide
+                .as_ref()
+                .is_some_and(BandAutoHide::tucked_away)
+    }
+
+    pub(crate) fn owns(&self, sender: WPARAM) -> bool {
+        self.window.sent(sender) || self.dock.sent(sender) || self.status.sent(sender)
+    }
+
+    pub(crate) fn edge_sent(&self, sender: WPARAM) -> bool {
+        self.autohide.as_ref().is_some_and(|band| band.sent(sender))
+    }
+
+    pub(crate) fn sliding_out(&self) -> bool {
+        self.autohide
+            .as_ref()
+            .is_some_and(BandAutoHide::sliding_out)
+    }
+
+    pub(crate) fn set_autohide(
+        &mut self,
+        instance: HINSTANCE,
+        glass: &Glass,
+        wanted: bool,
+    ) -> bool {
+        if wanted == self.autohide.is_some() {
+            return false;
+        }
+        self.autohide = wanted.then(|| BandAutoHide::shown(instance));
+        if !wanted {
+            self.slide(glass, Slide::In, false);
+        }
+        wanted
+    }
+
+    pub(crate) fn check_autohide(
+        &mut self,
+        glass: &Glass,
+        popup_open: bool,
+        animate: bool,
+    ) -> Check {
+        let pointer_on_band = pointer_inside(self.rect);
+        let check = self.autohide.as_mut().map_or(Check::Nothing, |band| {
+            band.check(Surroundings {
+                pointer_on_band,
+                popup_open,
+            })
+        });
+        if check == Check::SlideOut && animate {
+            self.slide(glass, Slide::Out, true);
+        }
+        check
+    }
+
+    pub(crate) fn slide_finished(&mut self) -> bool {
+        self.autohide
+            .as_mut()
+            .is_some_and(BandAutoHide::slide_finished)
+    }
+
+    pub(crate) fn reveal(&mut self, glass: &Glass, animate: bool) -> bool {
+        let covered = self.covered;
+        let Some(band) = self.autohide.as_mut() else {
+            return false;
+        };
+        let was_tucked = band.tucked_away();
+        let revealed = band.reveal(covered);
+        if revealed && was_tucked && animate {
+            self.slide(glass, Slide::Out, false);
+        }
+        revealed
+    }
+
+    pub(crate) fn slide(&self, glass: &Glass, direction: Slide, animate: bool) {
+        let distance = to_f32(self.rect.height());
+        self.window.slide(glass, distance, direction, animate);
+        self.dock.slide(glass, distance, direction, animate);
+        self.status.slide(glass, distance, direction, animate);
     }
 
     pub(crate) fn hide(&mut self) {
@@ -207,7 +307,7 @@ impl SecondaryBand {
     }
 
     fn place_dock(&mut self, glass: &Glass) {
-        if self.covered {
+        if self.out_of_sight() {
             return;
         }
         match &self.dock_view {
@@ -221,7 +321,7 @@ impl SecondaryBand {
     }
 
     fn place_status(&mut self, glass: &Glass) {
-        if self.covered {
+        if self.out_of_sight() {
             return;
         }
         match &self.status_view {

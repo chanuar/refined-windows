@@ -1,28 +1,23 @@
 use std::time::Duration;
 
+use windows::Win32::Foundation::WPARAM;
+
 use refined_windows_core::autohide::{
-    AutoHide, Check, HIDE_DELAY, Reveal, SLIDE_DURATION, Surroundings, edge_trigger,
-    taskbar_in_view,
+    Check, HIDE_DELAY, SLIDE_DURATION, Surroundings, taskbar_in_view,
 };
 
 use super::{AUTOHIDE_TIMER, SLIDE_TIMER, State};
-use crate::autohide::{EdgeTrigger, TaskbarFollower, pointer_inside, windows_autohides_taskbar};
+use crate::autohide::{BandAutoHide, TaskbarFollower, pointer_inside, windows_autohides_taskbar};
 use crate::glass::to_f32;
 use crate::panel_visual::animations_enabled;
 use crate::slide::Slide;
 use crate::taskbar::{self, Band};
 
-const EDGE_THICKNESS_PX: i32 = 2;
 const SLIDE_SETTLE: Duration = Duration::from_millis(20);
 
 pub(super) enum AutoHiding {
-    OwnBand {
-        rule: AutoHide,
-        trigger: Option<EdgeTrigger>,
-    },
-    WindowsTaskbar {
-        _follower: Option<TaskbarFollower>,
-    },
+    OwnBand(BandAutoHide),
+    WindowsTaskbar { _follower: Option<TaskbarFollower> },
 }
 
 impl State {
@@ -33,6 +28,20 @@ impl State {
             Some(AutoHiding::WindowsTaskbar { .. }) if self.panel.is_none() => band,
             Some(_) => band.docked(),
         })
+    }
+
+    pub(super) fn secondary_bands(&self) -> Vec<Band> {
+        let mut bands = taskbar::secondary_bands();
+        if self.hides_own_bands() {
+            for band in &mut bands {
+                *band = band.docked();
+            }
+        }
+        bands
+    }
+
+    pub(super) const fn hides_own_bands(&self) -> bool {
+        matches!(&self.autohide, Some(AutoHiding::OwnBand(_)))
     }
 
     pub(super) fn sync_autohide(&mut self) {
@@ -56,10 +65,7 @@ impl State {
 
     fn start_autohide(&mut self) {
         self.autohide = Some(if self.band_window.is_some() {
-            AutoHiding::OwnBand {
-                rule: AutoHide::shown(),
-                trigger: EdgeTrigger::create(self.instance).ok(),
-            }
+            AutoHiding::OwnBand(BandAutoHide::shown(self.instance))
         } else {
             AutoHiding::WindowsTaskbar {
                 _follower: self.owner.and_then(TaskbarFollower::follow),
@@ -68,16 +74,27 @@ impl State {
         self.arm_hide_check();
     }
 
+    const fn own_band(&self) -> Option<&BandAutoHide> {
+        match &self.autohide {
+            Some(AutoHiding::OwnBand(band)) => Some(band),
+            _ => None,
+        }
+    }
+
+    const fn own_band_mut(&mut self) -> Option<&mut BandAutoHide> {
+        match &mut self.autohide {
+            Some(AutoHiding::OwnBand(band)) => Some(band),
+            _ => None,
+        }
+    }
+
     pub(super) fn tucked_away(&self) -> bool {
-        matches!(
-            &self.autohide,
-            Some(AutoHiding::OwnBand { rule, .. }) if rule.reveal() == Reveal::Hidden
-        )
+        self.own_band().is_some_and(BandAutoHide::tucked_away)
     }
 
     pub(super) fn out_of_sight(&self, band: Band) -> bool {
         match &self.autohide {
-            Some(AutoHiding::OwnBand { rule, .. }) => rule.reveal() == Reveal::Hidden,
+            Some(AutoHiding::OwnBand(own)) => own.tucked_away(),
             Some(AutoHiding::WindowsTaskbar { .. }) => {
                 self.panel.is_none() && !taskbar_in_view(band.rect, band.monitor)
             }
@@ -86,38 +103,43 @@ impl State {
     }
 
     pub(super) fn place_edge_trigger(&mut self, band: Band) {
-        if let Some(AutoHiding::OwnBand {
-            trigger: Some(trigger),
-            ..
-        }) = &mut self.autohide
-        {
-            trigger.show_at(edge_trigger(band.rect, EDGE_THICKNESS_PX));
+        if let Some(own) = self.own_band_mut() {
+            own.wait_at_edge(band.rect);
         }
     }
 
     pub(super) fn hide_for_fullscreen(&mut self) {
-        let Some(AutoHiding::OwnBand { rule, trigger }) = &mut self.autohide else {
-            return;
-        };
-        let was_hidden = rule.reveal() == Reveal::Hidden;
-        rule.hide_now();
-        if let Some(trigger) = trigger {
-            trigger.hide();
-        }
-        self.cancel(SLIDE_TIMER);
-        if !was_hidden {
+        if self
+            .own_band_mut()
+            .is_some_and(BandAutoHide::hide_for_fullscreen)
+        {
             self.slide_band(Slide::Out, false);
         }
     }
 
-    pub(super) fn pointer_moved_on_band(&mut self, left: bool) {
-        let Some(AutoHiding::OwnBand { rule, .. }) = &self.autohide else {
+    pub(super) fn pointer_moved_on_band(&mut self, sender: WPARAM, left: bool) {
+        if !self.hides_own_bands() {
             return;
-        };
+        }
         if left {
             self.arm_hide_check();
-        } else if rule.reveal() == Reveal::Hiding {
-            self.reveal_band();
+            return;
+        }
+        match self
+            .secondaries
+            .iter()
+            .position(|secondary| secondary.owns(sender))
+        {
+            Some(index) => {
+                if self.secondaries[index].sliding_out() {
+                    self.reveal_secondary(index);
+                }
+            }
+            None => {
+                if self.own_band().is_some_and(BandAutoHide::sliding_out) {
+                    self.reveal_band();
+                }
+            }
         }
     }
 
@@ -128,59 +150,101 @@ impl State {
     }
 
     pub(super) fn hide_check_due(&mut self) {
-        let surroundings = Surroundings {
-            pointer_on_band: self.band().is_some_and(|band| pointer_inside(band.rect)),
-            popup_open: self.panel.is_some() || self.preview_anchor().is_some(),
-        };
-        let Some(AutoHiding::OwnBand { rule, .. }) = &mut self.autohide else {
+        let popup_open = self.panel.is_some() || self.preview_anchor().is_some();
+        let pointer_on_band = self.band().is_some_and(|band| pointer_inside(band.rect));
+        let Some(own) = self.own_band_mut() else {
             self.relayout();
             return;
         };
-        match rule.check(surroundings) {
-            Check::CheckAgain => self.arm_hide_check(),
-            Check::SlideOut => self.slide_out(),
-            Check::Nothing | Check::WaitForPopup => {}
+        let primary = own.check(Surroundings {
+            pointer_on_band,
+            popup_open,
+        });
+        let animate = animations_enabled();
+        if primary == Check::SlideOut && animate {
+            self.slide_band(Slide::Out, true);
         }
-    }
-
-    fn slide_out(&mut self) {
-        if !animations_enabled() {
-            self.slide_finished();
-            return;
+        let mut checks = vec![primary];
+        for secondary in &mut self.secondaries {
+            checks.push(secondary.check_autohide(&self.glass, popup_open, animate));
         }
-        self.slide_band(Slide::Out, true);
-        self.schedule(SLIDE_TIMER, milliseconds(SLIDE_DURATION + SLIDE_SETTLE));
+        if checks.contains(&Check::CheckAgain) {
+            self.arm_hide_check();
+        }
+        if checks.contains(&Check::SlideOut) {
+            if animate {
+                self.schedule(SLIDE_TIMER, milliseconds(SLIDE_DURATION + SLIDE_SETTLE));
+            } else {
+                self.slide_finished();
+            }
+        }
     }
 
     pub(super) fn slide_finished(&mut self) {
-        if let Some(AutoHiding::OwnBand { rule, .. }) = &mut self.autohide
-            && rule.slide_finished()
-        {
+        let mut finished = self
+            .own_band_mut()
+            .is_some_and(BandAutoHide::slide_finished);
+        for secondary in &mut self.secondaries {
+            finished |= secondary.slide_finished();
+        }
+        if finished {
             self.lay_out_pills();
+        }
+    }
+
+    pub(super) fn edge_touched(&mut self, sender: WPARAM) {
+        if self.own_band().is_some_and(|own| own.sent(sender)) {
+            self.reveal_band();
+        } else if let Some(index) = self
+            .secondaries
+            .iter()
+            .position(|secondary| secondary.edge_sent(sender))
+        {
+            self.reveal_secondary(index);
         }
     }
 
     pub(super) fn reveal_band(&mut self) {
         let fullscreen = self.fullscreen;
-        let Some(AutoHiding::OwnBand { rule, trigger }) = &mut self.autohide else {
-            return;
-        };
-        let was_hidden = rule.reveal() == Reveal::Hidden;
-        if !rule.pointer_arrived(fullscreen) {
+        let was_tucked = self.tucked_away();
+        if !self
+            .own_band_mut()
+            .is_some_and(|own| own.reveal(fullscreen))
+        {
             return;
         }
-        if let Some(trigger) = trigger {
-            trigger.hide();
-        }
-        self.cancel(SLIDE_TIMER);
         let animate = animations_enabled();
-        if was_hidden && animate {
+        if was_tucked && animate {
             self.slide_band(Slide::Out, false);
         }
         self.refresh_status();
         self.relayout();
         self.slide_band(Slide::In, animate);
         self.arm_hide_check();
+    }
+
+    fn reveal_secondary(&mut self, index: usize) {
+        let animate = animations_enabled();
+        if !self.secondaries[index].reveal(&self.glass, animate) {
+            return;
+        }
+        self.refresh_status();
+        self.relayout();
+        if let Some(secondary) = self.secondaries.get(index) {
+            secondary.slide(&self.glass, Slide::In, animate);
+        }
+        self.arm_hide_check();
+    }
+
+    pub(super) fn sync_secondary_autohide(&mut self) {
+        let wanted = self.hides_own_bands();
+        let mut started = false;
+        for secondary in &mut self.secondaries {
+            started |= secondary.set_autohide(self.instance, &self.glass, wanted);
+        }
+        if started {
+            self.arm_hide_check();
+        }
     }
 
     fn slide_band(&self, direction: Slide, animate: bool) {

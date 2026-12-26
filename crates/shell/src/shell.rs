@@ -38,7 +38,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::appearance::{self, Look, Material};
-use crate::autohide::EdgeTrigger;
+use crate::autohide::register_edge_trigger;
 use crate::band_window::BandWindow;
 use crate::control::{
     self, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED,
@@ -274,7 +274,7 @@ impl State {
         } else {
             band
         };
-        self.fullscreen = fullscreen::foreground_hides_pills(band.window);
+        self.fullscreen = fullscreen::hides_pills(band.monitor);
         self.refresh_look();
         self.lay_out_secondaries();
         if self.fullscreen {
@@ -317,16 +317,17 @@ impl State {
             return;
         }
         let islands = self.presenter.taskbar_islands();
+        let bands = self.secondary_bands();
         let (instance, glass, look) = (self.instance, &self.glass, self.look);
         let status_view = self.status_view.as_ref();
-        let changed =
-            secondary_band::sync(&mut self.secondaries, &taskbar::secondary_bands(), |band| {
-                let style = BandStyle {
-                    merged: !islands || any_window_touches(band.rect),
-                    look,
-                };
-                SecondaryBand::create(instance, glass, band, &style, status_view)
-            });
+        let changed = secondary_band::sync(&mut self.secondaries, &bands, |band| {
+            let style = BandStyle {
+                merged: !islands || any_window_touches(band.rect),
+                look,
+            };
+            SecondaryBand::create(instance, glass, band, &style, status_view)
+        });
+        self.sync_secondary_autohide();
         for secondary in &mut self.secondaries {
             secondary.lay_out(&self.glass);
         }
@@ -568,7 +569,7 @@ impl State {
     fn pill_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
         let left = lparam.0 == -1;
         self.highlight_hovered(sender, lparam);
-        self.pointer_moved_on_band(left);
+        self.pointer_moved_on_band(sender, left);
         if self
             .preview
             .as_ref()
@@ -876,10 +877,10 @@ impl State {
     }
 
     fn refresh_fullscreen(&mut self) {
-        let Some(owner) = self.owner else {
+        let Some(band) = self.owner.and_then(|_| self.band()) else {
             return;
         };
-        let primary_changed = fullscreen::foreground_hides_pills(owner) != self.fullscreen;
+        let primary_changed = fullscreen::hides_pills(band.monitor) != self.fullscreen;
         if primary_changed
             || self
                 .secondaries
@@ -1539,7 +1540,7 @@ impl Shell {
         PillWindow::register(instance)?;
         PanelWindow::register(instance)?;
         BandWindow::register(instance)?;
-        EdgeTrigger::register(instance)?;
+        register_edge_trigger(instance)?;
         let control = create_control_window(instance)?;
         listen_for_energy_saver(control);
         control::remember(control);
@@ -1789,7 +1790,10 @@ fn timer_fired(control: HWND, timer: usize) {
     }
     match timer {
         TICK_TIMER => with_state(State::tick),
-        DOCK_TIMER => with_state(State::refresh_dock),
+        DOCK_TIMER => with_state(|state| {
+            state.refresh_dock();
+            state.refresh_fullscreen();
+        }),
         RELAYOUT_TIMER | DISPLAY_SETTLE_TIMER => with_state(|state| {
             state.sync_autohide();
             state.relayout();
@@ -1841,7 +1845,7 @@ fn schedule_relayout(control: HWND) {
 fn taskbar_notified(control: HWND, message: u32, wparam: WPARAM) {
     let appbar_notification = u32::try_from(wparam.0).unwrap_or(u32::MAX);
     match message {
-        WM_EDGE_TOUCHED => with_state(State::reveal_band),
+        WM_EDGE_TOUCHED => with_state(|state| state.edge_touched(wparam)),
         WM_TASKBAR_MOVED => with_state(State::relayout),
         _ if appbar_notification == ABN_FULLSCREENAPP => {
             with_state(State::refresh_fullscreen);

@@ -1,18 +1,16 @@
-use windows::Win32::Foundation::{HWND, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-};
+use windows::Win32::Foundation::{HWND, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE,
+    SW_SHOWNA, ShowWindow,
 };
 use windows::core::{PCWSTR, w};
 
 use refined_windows_core::autohide::docked_at_bottom;
 use refined_windows_core::layout::{Dpi, Rect};
 
-use crate::win32::rect_from_win32;
+use crate::win32::{class_of, monitor_rect, rect_from_win32};
 
 const PRIMARY_CLASS: &str = "Shell_TrayWnd";
 const SECONDARY_CLASS: &str = "Shell_SecondaryTrayWnd";
@@ -58,26 +56,22 @@ fn band_of(taskbar: HWND) -> Option<Band> {
     if dpi == 0 {
         return None;
     }
+    let rect = rect_from_win32(rect);
     Some(Band {
         window: taskbar,
-        rect: rect_from_win32(rect),
+        rect,
         dpi: Dpi::new(dpi),
-        monitor: monitor_of(taskbar)?,
+        monitor: monitor_with_top_of(rect)?,
     })
 }
 
-fn monitor_of(window: HWND) -> Option<Rect> {
-    // SAFETY: MonitorFromWindow only reads from the handle and always returns a monitor here.
-    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
-    let mut info = MONITORINFO {
-        cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
-        ..MONITORINFO::default()
+fn monitor_with_top_of(taskbar: Rect) -> Option<Rect> {
+    let top = POINT {
+        x: taskbar.center_x(),
+        y: taskbar.top,
     };
-    // SAFETY: `monitor` was just returned by MonitorFromWindow and `info` has its size set.
-    unsafe { GetMonitorInfoW(monitor, &raw mut info) }
-        .ok()
-        .ok()?;
-    Some(rect_from_win32(info.rcMonitor))
+    // SAFETY: MonitorFromPoint only reads the point and always returns a monitor here.
+    monitor_rect(unsafe { MonitorFromPoint(top, MONITOR_DEFAULTTONEAREST) })
 }
 
 fn primary_taskbar() -> Option<HWND> {
@@ -97,13 +91,6 @@ fn next_secondary_taskbar(after: Option<HWND>) -> Option<HWND> {
     // SAFETY: the class name is a static string, no window name is given, and `after` is either
     // nothing or a window found by the previous call.
     unsafe { FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) }.ok()
-}
-
-fn class_of(window: HWND) -> String {
-    let mut class = [0u16; 64];
-    // SAFETY: `class` is a writable buffer whose length is passed through the slice.
-    let length = unsafe { GetClassNameW(window, &mut class) };
-    String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or_default()])
 }
 
 fn is_taskbar(window: HWND) -> bool {
