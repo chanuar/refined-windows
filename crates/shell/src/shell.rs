@@ -15,10 +15,11 @@ use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DeregisterShellHookWindow,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, FindWindowW,
-    KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterShellHookWindow,
-    RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, FindWindowW, KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage,
+    RegisterShellHookWindow, RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -580,6 +581,12 @@ impl State {
             _ => {}
         }
         schedule_dock_refresh(self.control);
+    }
+
+    fn window_moved(&mut self) {
+        if !self.secondaries.is_empty() {
+            schedule_dock_refresh(self.control);
+        }
     }
 
     fn mark_flashing(&mut self, window: u64) {
@@ -1168,6 +1175,11 @@ impl State {
         ]
         .into_iter()
         .filter_map(|(first, last)| EventHook::install_range(first, last, 0, Some(on_dock_event)))
+        .chain(EventHook::install(
+            EVENT_SYSTEM_MOVESIZEEND,
+            0,
+            Some(on_dock_event),
+        ))
         .collect();
     }
 
@@ -1490,6 +1502,7 @@ extern "system" fn control_proc(
         WM_WINDOW_MOVED => {
             // SAFETY: `hwnd` is the control window; setting the timer again only restarts it.
             unsafe { SetTimer(Some(hwnd), ISLANDS_TIMER, ISLANDS_DELAY_MS, None) };
+            with_state(State::window_moved);
             LRESULT(0)
         }
         WM_PILL_HOVER => {
