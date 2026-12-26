@@ -32,9 +32,12 @@ use refined_windows_core::scene::{ColorMode, Point, Scene};
 use crate::appearance::Look;
 use crate::chrome::Chrome;
 use crate::paint::Painter;
+use crate::pointer_light::PointerLight;
+use crate::radial::RadialBrush;
 use crate::saturation::saturated;
 use crate::slide::{Slide, slide};
 use crate::text::Text;
+use crate::tiles::TileLayer;
 
 pub(crate) const STANDARD_DPI: f32 = 96.0;
 const BACKDROP_SATURATION: f32 = 1.4;
@@ -48,6 +51,8 @@ pub(crate) struct Glass {
     pub(crate) edge: CompositionColorBrush,
     pub(crate) divider: CompositionColorBrush,
     pub(crate) highlight: CompositionColorBrush,
+    pub(crate) glow: RadialBrush,
+    pub(crate) rim: RadialBrush,
     chrome: Chrome,
     text: Text,
     _queue: DispatcherQueueController,
@@ -72,6 +77,8 @@ impl Glass {
             edge: compositor.CreateColorBrushWithColor(chrome.edge)?,
             divider: compositor.CreateColorBrushWithColor(chrome.divider)?,
             highlight: compositor.CreateColorBrushWithColor(chrome.highlight)?,
+            glow: RadialBrush::new(&compositor, chrome.glow)?,
+            rim: RadialBrush::new(&compositor, chrome.rim)?,
             chrome,
             text: Text::new()?,
             graphics,
@@ -94,6 +101,8 @@ impl Glass {
         self.solid_fill.SetColor(self.chrome.solid_fill)?;
         self.edge.SetColor(self.chrome.edge)?;
         self.highlight.SetColor(self.chrome.highlight)?;
+        self.glow.set_color(self.chrome.glow)?;
+        self.rim.set_color(self.chrome.rim)?;
         self.divider.SetColor(self.chrome.divider)
     }
 }
@@ -126,6 +135,9 @@ pub(crate) struct PillVisual {
     highlight: SpriteVisual,
     highlight_clip: RectangleClip,
     highlighted: Option<Highlight>,
+    content: SpriteVisual,
+    light: Option<PointerLight>,
+    tiles: Option<TileLayer>,
     surface: CompositionDrawingSurface,
     scene: Option<Scene>,
     hovered_layers: Vec<usize>,
@@ -151,14 +163,7 @@ impl PillVisual {
         highlight.SetOpacity(0.0)?;
         let highlight_clip = compositor.CreateRectangleClip()?;
         highlight.SetClip(&highlight_clip)?;
-        let surface = glass.graphics.CreateDrawingSurface2(
-            SizeInt32 {
-                Width: 1,
-                Height: 1,
-            },
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            DirectXAlphaMode::Premultiplied,
-        )?;
+        let surface = new_surface(&glass.graphics)?;
         let content = filling_sprite(compositor)?;
         content.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
 
@@ -176,6 +181,9 @@ impl PillVisual {
             highlight,
             highlight_clip,
             highlighted: None,
+            content,
+            light: None,
+            tiles: None,
             surface,
             scene: None,
             hovered_layers: Vec::new(),
@@ -209,16 +217,12 @@ impl PillVisual {
             return self.highlight.SetOpacity(0.0);
         };
         let size = Vector2::new(highlight.width, highlight.height);
-        let radius = Vector2::new(highlight.radius, highlight.radius);
         self.highlight
             .SetOffset(Vector3::new(highlight.left, highlight.top, 0.0))?;
         self.highlight.SetSize(size)?;
         self.highlight_clip.SetRight(size.x)?;
         self.highlight_clip.SetBottom(size.y)?;
-        self.highlight_clip.SetTopLeftRadius(radius)?;
-        self.highlight_clip.SetTopRightRadius(radius)?;
-        self.highlight_clip.SetBottomRightRadius(radius)?;
-        self.highlight_clip.SetBottomLeftRadius(radius)?;
+        round_corners(&self.highlight_clip, highlight.radius)?;
         self.highlight.SetOpacity(1.0)
     }
 
@@ -261,42 +265,94 @@ impl PillVisual {
             .SetIsVisible(look == Look::Glass && self.shape != PillShape::Flat)
     }
 
-    pub(crate) fn resize(&self, glass: &Glass, width: i32, height: i32, dpi: u32) -> Result<()> {
+    pub(crate) fn resize(
+        &mut self,
+        glass: &Glass,
+        width: i32,
+        height: i32,
+        dpi: u32,
+    ) -> Result<()> {
         let size = Vector2::new(to_f32(width), to_f32(height));
         let scale = to_f32_dpi(dpi) / STANDARD_DPI;
         let corner = self.shape.corner_dips(size.y / scale) * scale;
-        let radius = Vector2::new(corner, corner);
         self.root.SetSize(size)?;
         self.clip.SetRight(size.x)?;
         self.clip.SetBottom(size.y)?;
-        self.clip.SetTopLeftRadius(radius)?;
-        self.clip.SetTopRightRadius(radius)?;
-        self.clip.SetBottomRightRadius(radius)?;
-        self.clip.SetBottomLeftRadius(radius)?;
+        round_corners(&self.clip, corner)?;
         self.surface.Resize(SizeInt32 {
             Width: width,
             Height: height,
         })?;
+        self.update_tiles(glass, size, scale)?;
         self.draw(glass, size, to_f32_dpi(dpi))
     }
 
+    fn update_tiles(&mut self, glass: &Glass, size: Vector2, scale: f32) -> Result<()> {
+        let Some(scene) = self.scene.as_ref().filter(|scene| !scene.tiles.is_empty()) else {
+            return Ok(());
+        };
+        let children = self.root.Children()?;
+        if self.light.is_none() {
+            let light = PointerLight::along_outline(glass)?;
+            children.InsertBelow(light.visual(), &self.content)?;
+            self.light = Some(light);
+        }
+        if self.tiles.is_none() {
+            let tiles = TileLayer::new(glass)?;
+            children.InsertAbove(tiles.visual(), &self.content)?;
+            self.tiles = Some(tiles);
+        }
+        if let Some(light) = self.light.as_mut() {
+            light.resize(glass, size, scale)?;
+        }
+        let origin = centered(scene, size.x / scale, size.y / scale);
+        match self.tiles.as_mut() {
+            Some(tiles) => tiles.update(glass, &scene.tiles, origin, scale),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn has_tiles(&self) -> bool {
+        self.scene
+            .as_ref()
+            .is_some_and(|scene| !scene.tiles.is_empty())
+    }
+
+    pub(crate) fn hover_tile(&mut self, glass: &Glass, point: Option<Point>) {
+        let id = point
+            .and_then(|point| self.scene.as_ref()?.tile_at(point))
+            .map(|tile| tile.id.as_str());
+        if let Some(tiles) = self.tiles.as_mut() {
+            let _hovered = tiles.hover(glass, id);
+        }
+    }
+
+    pub(crate) fn rest_tiles(&mut self) {
+        if let Some(tiles) = self.tiles.as_mut() {
+            let _rested = tiles.rest();
+        }
+        if let Some(light) = self.light.as_mut() {
+            let _darkened = light.darken();
+        }
+    }
+
+    pub(crate) fn aim_light(&mut self, glass: &Glass, target: Option<Vector2>) {
+        let target = target.filter(|_| self.shape != PillShape::Flat);
+        if let Some(light) = self.light.as_mut() {
+            let _aimed = light.aim(glass, target);
+        }
+    }
+
     fn draw(&self, glass: &Glass, size: Vector2, dpi: f32) -> Result<()> {
-        let interop: ICompositionDrawingSurfaceInterop = self.surface.cast()?;
-        let mut offset = POINT::default();
-        // SAFETY: the surface belongs to this thread's graphics device and `offset` is a valid out
-        // pointer; every successful BeginDraw is paired with the EndDraw below.
-        let context: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &raw mut offset) }?;
-        let drawn = self.draw_content(glass, &context, offset, size, dpi);
-        // SAFETY: BeginDraw succeeded above, so a draw is in progress on this surface.
-        let ended = unsafe { interop.EndDraw() };
-        drawn.and(ended)
+        draw_on(&self.surface, dpi, |context| {
+            self.draw_content(glass, context, size, dpi)
+        })
     }
 
     fn draw_content(
         &self,
         glass: &Glass,
         context: &ID2D1DeviceContext,
-        offset: POINT,
         size: Vector2,
         dpi: f32,
     ) -> Result<()> {
@@ -315,22 +371,11 @@ impl PillVisual {
             radiusX: (self.shape.corner_dips(height) - inset).max(0.0),
             radiusY: (self.shape.corner_dips(height) - inset).max(0.0),
         };
-        // SAFETY: `context` is the device context returned by BeginDraw and stays valid until
-        // EndDraw; every pointer passed below refers to a local that outlives its call.
-        unsafe { context.SetDpi(dpi, dpi) };
-        let shift = Matrix3x2::translation(to_f32(offset.x) / scale, to_f32(offset.y) / scale);
-        // SAFETY: as above, `context` is valid until EndDraw.
-        unsafe { context.SetTransform(&raw const shift) };
-        // SAFETY: as above, `context` is valid until EndDraw.
-        unsafe { context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
-        // SAFETY: as above, `context` is valid until EndDraw; clearing with no color clears to
-        // transparent black.
-        unsafe { context.Clear(None) };
         if self.shape != PillShape::Flat {
             let border_color = glass.chrome.border;
-            // SAFETY: as above, and the color is a local that outlives the call.
+            // SAFETY: `context` is drawing and the color is a local that outlives the call.
             let border = unsafe { context.CreateSolidColorBrush(&raw const border_color, None) }?;
-            // SAFETY: as above, `outline` outlives the call and no stroke style is used.
+            // SAFETY: `context` is drawing, `outline` outlives the call and no stroke style is used.
             unsafe {
                 context.DrawRoundedRectangle(&raw const outline, &border, border_width, None);
             };
@@ -338,10 +383,7 @@ impl PillVisual {
         let Some(scene) = &self.scene else {
             return Ok(());
         };
-        let origin = Point {
-            x: ((width - scene.size.width) / 2.0).round(),
-            y: ((height - scene.size.height) / 2.0).round(),
-        };
+        let origin = centered(scene, width, height);
         let painter = Painter::new(context, &glass.text)?;
         painter.paint(scene, origin)?;
         for layer in self
@@ -362,6 +404,60 @@ pub(crate) struct Highlight {
     pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) radius: f32,
+}
+
+fn centered(scene: &Scene, width: f32, height: f32) -> Point {
+    Point {
+        x: ((width - scene.size.width) / 2.0).round(),
+        y: ((height - scene.size.height) / 2.0).round(),
+    }
+}
+
+pub(crate) fn new_surface(
+    graphics: &CompositionGraphicsDevice,
+) -> Result<CompositionDrawingSurface> {
+    graphics.CreateDrawingSurface2(
+        SizeInt32 {
+            Width: 1,
+            Height: 1,
+        },
+        DirectXPixelFormat::B8G8R8A8UIntNormalized,
+        DirectXAlphaMode::Premultiplied,
+    )
+}
+
+pub(crate) fn round_corners(clip: &RectangleClip, radius: f32) -> Result<()> {
+    let radius = Vector2::new(radius, radius);
+    clip.SetTopLeftRadius(radius)?;
+    clip.SetTopRightRadius(radius)?;
+    clip.SetBottomRightRadius(radius)?;
+    clip.SetBottomLeftRadius(radius)
+}
+
+pub(crate) fn draw_on(
+    surface: &CompositionDrawingSurface,
+    dpi: f32,
+    paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
+) -> Result<()> {
+    let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
+    let mut offset = POINT::default();
+    // SAFETY: the surface belongs to this thread's graphics device and `offset` is a valid out
+    // pointer; every successful BeginDraw is paired with the EndDraw below.
+    let context: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &raw mut offset) }?;
+    let scale = dpi / STANDARD_DPI;
+    let shift = Matrix3x2::translation(to_f32(offset.x) / scale, to_f32(offset.y) / scale);
+    // SAFETY: `context` was returned by BeginDraw and stays valid until EndDraw.
+    unsafe { context.SetDpi(dpi, dpi) };
+    // SAFETY: as above, and `shift` is a local that outlives the call.
+    unsafe { context.SetTransform(&raw const shift) };
+    // SAFETY: as above, `context` is valid until EndDraw.
+    unsafe { context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
+    // SAFETY: as above; clearing with no color clears to transparent black.
+    unsafe { context.Clear(None) };
+    let drawn = paint(&context);
+    // SAFETY: BeginDraw succeeded above, so a draw is in progress on this surface.
+    let ended = unsafe { interop.EndDraw() };
+    drawn.and(ended)
 }
 
 pub(crate) fn filling_sprite(compositor: &Compositor) -> Result<SpriteVisual> {

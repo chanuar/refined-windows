@@ -10,6 +10,8 @@ pub(crate) struct Chrome {
     pub(crate) border: D2D1_COLOR_F,
     pub(crate) hover: D2D1_COLOR_F,
     pub(crate) highlight: Color,
+    pub(crate) glow: Color,
+    pub(crate) rim: Color,
     pub(crate) edge: Color,
     pub(crate) divider: Color,
     pub(crate) shadow_opacity: f32,
@@ -42,6 +44,18 @@ const DARK: Chrome = Chrome {
     },
     highlight: Color {
         A: 26,
+        R: 255,
+        G: 255,
+        B: 255,
+    },
+    glow: Color {
+        A: 56,
+        R: 255,
+        G: 255,
+        B: 255,
+    },
+    rim: Color {
+        A: 180,
         R: 255,
         G: 255,
         B: 255,
@@ -92,6 +106,18 @@ const LIGHT: Chrome = Chrome {
         G: 0,
         B: 0,
     },
+    glow: Color {
+        A: 28,
+        R: 0,
+        G: 0,
+        B: 0,
+    },
+    rim: Color {
+        A: 101,
+        R: 0,
+        G: 0,
+        B: 0,
+    },
     edge: Color {
         A: 20,
         R: 0,
@@ -127,7 +153,7 @@ mod tests {
         assert!(light.tint.R > 200 && dark.tint.R < 50);
         assert!(light.solid_fill.R > 200 && dark.solid_fill.R < 50);
         assert!(light.border.r < 0.5 && dark.border.r > 0.5);
-        assert_eq!(light.edge.R, 0);
-        assert_eq!(dark.edge.R, 255);
+        assert_eq!((light.edge.R, light.glow.R, light.rim.R), (0, 0, 0));
+        assert_eq!((dark.edge.R, dark.glow.R, dark.rim.R), (255, 255, 255));
     }
 }

@@ -452,7 +452,8 @@ impl State {
             return;
         }
         self.band_mode = BandMode::from_merged(merged);
-        if let Some(band_window) = &self.band_window {
+        if let Some(band_window) = &mut self.band_window {
+            band_window.aim_light(&self.glass, None);
             let _faded = band_window.fade(&self.glass, merged, animations_enabled());
         }
         let shape = self.band_shape();
@@ -535,6 +536,27 @@ impl State {
             .find(|window| window.sent(sender));
         if let Some(window) = window {
             window.hover(&self.glass, client);
+        }
+        self.light_band(sender, client);
+    }
+
+    fn light_band(&mut self, sender: WPARAM, client: Option<(i32, i32)>) {
+        if let Some(secondary) = self
+            .secondaries
+            .iter_mut()
+            .find(|secondary| secondary.dock().sent(sender))
+        {
+            secondary.light_band(&self.glass, client);
+            return;
+        }
+        let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) else {
+            return;
+        };
+        if let Some(band_window) = self.band_window.as_mut() {
+            let target = client
+                .filter(|_| self.band_mode.merged())
+                .and_then(|client| band_window.point_under(dock, client));
+            band_window.aim_light(&self.glass, target);
         }
     }
 

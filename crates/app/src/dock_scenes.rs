@@ -4,6 +4,7 @@ use refined_windows_core::scene::{
     Action, Area, Color, HitArea, HoverLayer, Point, Scene, Shape, Size, TextMetrics, TextStyle,
     Weight,
 };
+use refined_windows_core::tile::{Mark, Tile};
 
 use crate::pill_scenes::PILL_HEIGHT;
 use crate::theme::{Palette, style};
@@ -16,7 +17,8 @@ const PADDING_X: f32 = 6.0;
 const INDICATOR_HEIGHT: f32 = 3.0;
 const INDICATOR_BOTTOM: f32 = 2.0;
 const RUNNING_WIDTH: f32 = 6.0;
-const ACTIVE_WIDTH: f32 = 16.0;
+const ACTIVE_WIDTH: f32 = 18.0;
+const START_TILE_ID: &str = "start";
 const RUNNING_ALPHA: u8 = 150;
 const CARD_WIDTH: f32 = 208.0;
 const THUMBNAIL_HEIGHT: f32 = 117.0;
@@ -55,14 +57,14 @@ pub(crate) fn dock_scene(
         height: PILL_HEIGHT,
     });
     let start = slot_area(0);
-    draw_start(&mut scene, start, palette);
+    scene.tiles.push(start_tile(start, palette));
     scene.hits.push(HitArea {
         area: start,
         action: Action::Dock(DockCommand::OpenStart),
     });
     for (index, slot) in slots.iter().enumerate() {
         let area = slot_area(index + START_SLOTS);
-        draw_slot(&mut scene, slot, area.left, palette, metrics);
+        scene.tiles.push(app_tile(slot, area, palette, metrics));
         scene.hits.push(HitArea {
             area,
             action: Action::Dock(on_click(slot.item, foreground)),
@@ -71,12 +73,12 @@ pub(crate) fn dock_scene(
     scene
 }
 
-fn draw_start(scene: &mut Scene, slot: Area, palette: &Palette) {
+fn start_tile(slot: Area, palette: &Palette) -> Tile {
     let span = START_TILE * 2.0 + START_TILE_GAP;
     let left = slot.left + (slot.width - span) / 2.0;
     let top = ICON_TOP + (ICON_SIZE - span) / 2.0;
-    for (column, row) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-        scene.shapes.push(Shape::Box {
+    let squares =
+        [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(column, row)| Shape::Box {
             area: Area::new(
                 left + column * (START_TILE + START_TILE_GAP),
                 top + row * (START_TILE + START_TILE_GAP),
@@ -86,7 +88,23 @@ fn draw_start(scene: &mut Scene, slot: Area, palette: &Palette) {
             radius: START_TILE_RADIUS,
             fill: palette.text(),
         });
+    Tile {
+        id: START_TILE_ID.to_owned(),
+        area: slot,
+        icon: icon_area(slot),
+        shapes: squares.into(),
+        active: false,
+        mark: None,
     }
+}
+
+fn icon_area(slot: Area) -> Area {
+    Area::new(
+        slot.left + (slot.width - ICON_SIZE) / 2.0,
+        ICON_TOP,
+        ICON_SIZE,
+        ICON_SIZE,
+    )
 }
 
 const MENU_WIDTH: f32 = 236.0;
@@ -311,41 +329,33 @@ fn close_glyph(button: Area, fill: Color, cross: Color) -> Vec<Shape> {
     ]
 }
 
-fn draw_slot(
-    scene: &mut Scene,
-    slot: &DockSlot<'_>,
-    left: f32,
-    palette: &Palette,
-    metrics: &dyn TextMetrics,
-) {
-    let icon = Area::new(
-        left + (SLOT_WIDTH - ICON_SIZE) / 2.0,
-        ICON_TOP,
-        ICON_SIZE,
-        ICON_SIZE,
-    );
-    if let Some(artwork) = &slot.icon {
-        scene.shapes.push(Shape::Image {
+fn app_tile(slot: &DockSlot<'_>, area: Area, palette: &Palette, metrics: &dyn TextMetrics) -> Tile {
+    let icon = icon_area(area);
+    let shapes = match &slot.icon {
+        Some(artwork) => vec![Shape::Image {
             area: icon,
             radius: 0.0,
             artwork: artwork.clone(),
-        });
-    } else {
-        placeholder(scene, icon, slot.initial, palette, metrics);
-    }
-    let Some((width, color)) = indicator(slot.item, palette) else {
-        return;
+        }],
+        None => placeholder(icon, slot.initial, palette, metrics),
     };
-    scene.shapes.push(Shape::Box {
+    let mark = indicator(slot.item, palette).map(|(width, fill)| Mark {
         area: Area::new(
-            left + (SLOT_WIDTH - width) / 2.0,
+            area.left + (area.width - width) / 2.0,
             PILL_HEIGHT - INDICATOR_BOTTOM - INDICATOR_HEIGHT,
             width,
             INDICATOR_HEIGHT,
         ),
-        radius: INDICATOR_HEIGHT / 2.0,
-        fill: color,
+        fill,
     });
+    Tile {
+        id: slot.item.app.as_str().to_owned(),
+        area,
+        icon,
+        shapes,
+        active: slot.item.active,
+        mark,
+    }
 }
 
 fn indicator(item: &DockItem, palette: &Palette) -> Option<(f32, Color)> {
@@ -361,29 +371,30 @@ fn indicator(item: &DockItem, palette: &Palette) -> Option<(f32, Color)> {
 }
 
 fn placeholder(
-    scene: &mut Scene,
     icon: Area,
     initial: char,
     palette: &Palette,
     metrics: &dyn TextMetrics,
-) {
-    scene.shapes.push(Shape::Box {
-        area: icon,
-        radius: ICON_RADIUS,
-        fill: palette.track(),
-    });
+) -> Vec<Shape> {
     let text = initial.to_uppercase().collect::<String>();
     let text_style = style(13.0, Weight::Semibold, palette.text());
     let size = metrics.measure(&text, text_style);
-    scene.shapes.push(Shape::Text {
-        origin: Point {
-            x: icon.left + (icon.width - size.width) / 2.0,
-            y: icon.top + (icon.height - size.height) / 2.0,
+    vec![
+        Shape::Box {
+            area: icon,
+            radius: ICON_RADIUS,
+            fill: palette.track(),
         },
-        text,
-        style: text_style,
-        max_width: None,
-    });
+        Shape::Text {
+            origin: Point {
+                x: icon.left + (icon.width - size.width) / 2.0,
+                y: icon.top + (icon.height - size.height) / 2.0,
+            },
+            text,
+            style: text_style,
+            max_width: None,
+        },
+    ]
 }
 
 #[cfg(test)]
@@ -404,16 +415,11 @@ mod tests {
         }
     }
 
-    fn boxes(scene: &Scene) -> Vec<(f32, Color)> {
+    fn marks(scene: &Scene) -> Vec<Option<(f32, Color)>> {
         scene
-            .shapes
+            .tiles
             .iter()
-            .filter_map(|shape| match shape {
-                Shape::Box { area, fill, .. } if (area.height - INDICATOR_HEIGHT).abs() < 0.01 => {
-                    Some((area.width, *fill))
-                }
-                _ => None,
-            })
+            .map(|tile| tile.mark.map(|mark| (mark.area.width, mark.fill)))
             .collect()
     }
 
@@ -649,13 +655,22 @@ mod tests {
             .collect();
         let scene = dock_scene(&slots, Some(WindowId(2)), &Palette::dark(), &FixedWidthText);
         assert_eq!(
-            boxes(&scene),
+            marks(&scene),
             vec![
-                (RUNNING_WIDTH, Palette::dark().ink(RUNNING_ALPHA)),
-                (ACTIVE_WIDTH, MINT),
-                (ACTIVE_WIDTH, AMBER)
+                None,
+                None,
+                Some((RUNNING_WIDTH, Palette::dark().ink(RUNNING_ALPHA))),
+                Some((ACTIVE_WIDTH, MINT)),
+                Some((ACTIVE_WIDTH, AMBER))
             ]
         );
+        let active: Vec<&str> = scene
+            .tiles
+            .iter()
+            .filter(|tile| tile.active)
+            .map(|tile| tile.id.as_str())
+            .collect();
+        assert_eq!(active, vec!["terminal"]);
     }
 
     fn texts(scene: &Scene) -> Vec<String> {

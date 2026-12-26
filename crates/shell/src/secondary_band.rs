@@ -94,6 +94,13 @@ impl SecondaryBand {
         [&mut self.dock, &mut self.status]
     }
 
+    pub(crate) fn light_band(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
+        let target = client
+            .filter(|_| self.merged)
+            .and_then(|client| self.window.point_under(&self.dock, client));
+        self.window.aim_light(glass, target);
+    }
+
     pub(crate) fn dock_spot(&self) -> Option<DockSpot<'_>> {
         (!self.covered).then_some(DockSpot {
             window: &self.dock,
@@ -172,6 +179,7 @@ impl SecondaryBand {
             return;
         }
         self.merged = merged;
+        self.window.aim_light(glass, None);
         let _faded = self.window.fade(glass, merged, animate);
         let shape = if merged {
             PillShape::Flat

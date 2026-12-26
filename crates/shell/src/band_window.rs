@@ -21,7 +21,8 @@ use refined_windows_core::layout::{Dpi, Rect};
 use crate::appearance::Look;
 use crate::control::{self, WM_BAND_CLICK, WM_BAND_MENU, WM_PILL_HOVER};
 use crate::glass::{Glass, STANDARD_DPI, filling_sprite, to_f32};
-use crate::pill_window::set_window_attribute;
+use crate::pill_window::{PillWindow, set_window_attribute};
+use crate::pointer_light::PointerLight;
 use crate::slide::{Slide, slide};
 use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
 
@@ -45,6 +46,7 @@ pub(crate) struct BandWindow {
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     edge: SpriteVisual,
+    light: PointerLight,
     dividers: ContainerVisual,
     shown: Option<Layout>,
 }
@@ -98,6 +100,7 @@ impl BandWindow {
         let edge = compositor.CreateSpriteVisual()?;
         edge.SetRelativeSizeAdjustment(Vector2::new(1.0, 0.0))?;
         edge.SetBrush(&glass.edge)?;
+        let light = PointerLight::along_edges(glass)?;
         let dividers = compositor.CreateContainerVisual()?;
         dividers.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
 
@@ -105,6 +108,7 @@ impl BandWindow {
         children.InsertAtTop(&backdrop)?;
         children.InsertAtTop(&tint)?;
         children.InsertAtTop(&edge)?;
+        children.InsertAtTop(light.visual())?;
         children.InsertAtTop(&dividers)?;
         Ok(Self {
             hwnd,
@@ -113,6 +117,7 @@ impl BandWindow {
             backdrop,
             tint,
             edge,
+            light,
             dividers,
             shown: None,
         })
@@ -136,6 +141,19 @@ impl BandWindow {
             Look::Solid => self.backdrop.SetBrush(&glass.solid_fill)?,
         }
         self.tint.SetIsVisible(look == Look::Glass)
+    }
+
+    pub(crate) fn point_under(&self, pill: &PillWindow, client: (i32, i32)) -> Option<Vector2> {
+        let band = self.shown.as_ref()?.rect;
+        let pill = pill.shown_rect()?;
+        Some(Vector2::new(
+            to_f32(pill.left - band.left + client.0),
+            to_f32(pill.top - band.top + client.1),
+        ))
+    }
+
+    pub(crate) fn aim_light(&mut self, glass: &Glass, target: Option<Vector2>) {
+        let _aimed = self.light.aim(glass, target);
     }
 
     pub(crate) fn fade(&self, glass: &Glass, shown: bool, animate: bool) -> Result<()> {
@@ -183,11 +201,13 @@ impl BandWindow {
         self.shown = moved.is_ok().then_some(layout);
     }
 
-    fn draw(&self, glass: &Glass, layout: &Layout) -> Result<()> {
+    fn draw(&mut self, glass: &Glass, layout: &Layout) -> Result<()> {
         let scale = f32::from(u16::try_from(layout.dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI;
         let line = scale.round().max(1.0);
         self.edge.SetSize(Vector2::new(0.0, line))?;
         let height = to_f32(layout.rect.height());
+        let size = Vector2::new(to_f32(layout.rect.width()), height);
+        self.light.resize(glass, size, scale)?;
         let divider_height = (DIVIDER_HEIGHT * scale).round();
         let top = ((height - divider_height) / 2.0).round();
         let children = self.dividers.Children()?;
@@ -206,6 +226,7 @@ impl BandWindow {
         if self.shown.is_none() {
             return;
         }
+        let _darkened = self.light.darken();
         // SAFETY: `hwnd` is a window owned by this thread.
         let _hidden = unsafe {
             SetWindowPos(

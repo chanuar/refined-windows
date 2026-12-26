@@ -1,6 +1,7 @@
 use crate::dock::DockCommand;
 use crate::media::{Artwork, MediaCommand};
 use crate::preferences::Preference;
+use crate::tile::Tile;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -193,6 +194,7 @@ pub struct Scene {
     pub shapes: Vec<Shape>,
     pub hits: Vec<HitArea>,
     pub hover_layers: Vec<HoverLayer>,
+    pub tiles: Vec<Tile>,
 }
 
 impl Scene {
@@ -202,6 +204,7 @@ impl Scene {
             shapes: Vec::new(),
             hits: Vec::new(),
             hover_layers: Vec::new(),
+            tiles: Vec::new(),
         }
     }
 
@@ -214,6 +217,10 @@ impl Scene {
             .iter()
             .filter(|hit| hit.area.contains(point))
             .max_by(|first, second| first.area.surface().total_cmp(&second.area.surface()))
+    }
+
+    pub fn tile_at(&self, point: Point) -> Option<&Tile> {
+        self.tiles.iter().find(|tile| tile.area.contains(point))
     }
 
     pub fn hover_layers_at(&self, point: Point) -> Vec<usize> {
