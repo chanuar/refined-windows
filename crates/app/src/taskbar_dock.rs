@@ -8,10 +8,12 @@ use refined_windows_core::scene::{Point, Scene, TextMetrics};
 
 use crate::app_icons::AppIcons;
 use crate::dock_scenes::{
-    DockSlot, MAX_PREVIEWS, PreviewWindow, dock_scene, preview_scene, slot_area, slot_at,
+    DockSlot, MAX_PREVIEWS, PreviewWindow, START_SLOTS, dock_scene, preview_scene, slot_area,
+    slot_at,
 };
 use crate::open_windows::{self, AppSource};
 use crate::pinned_apps::{self, PinnedApp};
+use crate::system_flyouts;
 
 #[derive(Default)]
 pub(crate) struct TaskbarDock {
@@ -30,7 +32,7 @@ impl TaskbarDock {
             .collect();
     }
 
-    pub(crate) fn scene(&mut self, metrics: &dyn TextMetrics, flashing: &[u64]) -> Option<Scene> {
+    pub(crate) fn scene(&mut self, metrics: &dyn TextMetrics, flashing: &[u64]) -> Scene {
         let foreground = open_windows::foreground();
         let windows: Vec<DockWindow> = open_windows::open_windows()
             .into_iter()
@@ -72,7 +74,7 @@ impl TaskbarDock {
     }
 
     pub(crate) fn preview(&self, point: Point) -> Option<DockPreview> {
-        let index = slot_at(point.x, self.shown.len())?;
+        let index = slot_at(point.x, self.shown.len() + START_SLOTS)?.checked_sub(START_SLOTS)?;
         let windows: Vec<PreviewWindow> = self.shown[index]
             .windows
             .iter()
@@ -84,7 +86,7 @@ impl TaskbarDock {
             .collect();
         let (scene, thumbnails) = preview_scene(&windows)?;
         Some(DockPreview {
-            anchor: slot_area(index),
+            anchor: slot_area(index + START_SLOTS),
             scene,
             thumbnails,
         })
@@ -94,6 +96,7 @@ impl TaskbarDock {
         match command {
             DockCommand::Activate(window) => open_windows::activate(*window),
             DockCommand::Minimize(window) => open_windows::minimize(*window),
+            DockCommand::OpenStart => system_flyouts::open_start(),
             DockCommand::Launch(app) => {
                 let pinned = self
                     .pinned

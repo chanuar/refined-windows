@@ -22,6 +22,7 @@ mod settings_panel;
 mod settings_store;
 mod single_instance;
 mod statusline;
+mod system_flyouts;
 mod system_monitor;
 mod system_scenes;
 mod taskbar_dock;

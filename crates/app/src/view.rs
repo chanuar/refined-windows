@@ -284,8 +284,8 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             return None;
         }
         self.load_pins();
-        self.dock.scene(metrics, flashing).map(|scene| PillView {
-            scene,
+        Some(PillView {
+            scene: self.dock.scene(metrics, flashing),
             name: DOCK_NAME.to_owned(),
         })
     }
