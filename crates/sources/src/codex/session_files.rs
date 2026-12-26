@@ -11,6 +11,7 @@ use super::session::{SessionLimits, parse_session_tail};
 pub const SESSION_TAIL_BYTES: u64 = 256 * 1024;
 
 const DAY_FOLDERS_TO_COMPARE: usize = 2;
+const SESSIONS_TO_COMPARE: usize = 8;
 const SESSION_EXTENSION: &str = "jsonl";
 
 pub fn sessions_folder() -> Option<PathBuf> {
@@ -31,7 +32,25 @@ fn sessions_folder_from(
 }
 
 pub fn read_newest_session(sessions: &Path) -> Result<SessionLimits, CodexError> {
-    read_session_file(&newest_session_file(sessions)?)
+    let mut newest: Option<SessionLimits> = None;
+    let mut failure = CodexError::NoSessionFile;
+    for path in session_files_newest_first(sessions)
+        .iter()
+        .take(SESSIONS_TO_COMPARE)
+    {
+        match read_session_file(path) {
+            Ok(read)
+                if newest
+                    .as_ref()
+                    .is_none_or(|kept| read.recorded_at > kept.recorded_at) =>
+            {
+                newest = Some(read);
+            }
+            Ok(_) => {}
+            Err(error) => failure = error,
+        }
+    }
+    newest.ok_or(failure)
 }
 
 pub fn read_session_file(path: &Path) -> Result<SessionLimits, CodexError> {
@@ -39,13 +58,15 @@ pub fn read_session_file(path: &Path) -> Result<SessionLimits, CodexError> {
     parse_session_tail(&tail)
 }
 
-pub fn newest_session_file(sessions: &Path) -> Result<PathBuf, CodexError> {
-    recent_day_folders(sessions)
+fn session_files_newest_first(sessions: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<(PathBuf, SystemTime)> = recent_day_folders(sessions)
         .iter()
         .flat_map(|day| session_files_in(day))
-        .max_by_key(|(path, modified)| (*modified, path.clone()))
-        .map(|(path, _)| path)
-        .ok_or(CodexError::NoSessionFile)
+        .collect();
+    files.sort_by(|(path, modified), (other_path, other_modified)| {
+        (other_modified, other_path).cmp(&(modified, path))
+    });
+    files.into_iter().map(|(path, _)| path).collect()
 }
 
 fn recent_day_folders(sessions: &Path) -> Vec<PathBuf> {
@@ -95,7 +116,7 @@ fn session_files_in(day: &Path) -> Vec<(PathBuf, SystemTime)> {
                 .is_some_and(|extension| extension == SESSION_EXTENSION)
         })
         .filter_map(|entry| {
-            let metadata = entry.metadata().ok()?;
+            let metadata = fs::metadata(entry.path()).ok()?;
             let modified = metadata.modified().ok()?;
             metadata.is_file().then(|| (entry.path(), modified))
         })
@@ -203,7 +224,10 @@ mod tests {
         let long_running = sessions.session(r"2030\03\16", "rollout-b.jsonl", minutes(1));
         sessions.session(r"2030\03\17", "rollout-c.jsonl", minutes(10));
         sessions.session(r"2030\03\17", "notes.txt", Duration::ZERO);
-        assert_eq!(newest_session_file(&sessions.0).ok(), Some(long_running));
+        assert_eq!(
+            session_files_newest_first(&sessions.0).first(),
+            Some(&long_running)
+        );
     }
 
     #[test]
@@ -215,18 +239,21 @@ mod tests {
         let newest_day = sessions.session(r"2030\10\01", "rollout-new.jsonl", minutes(10));
         fs::create_dir_all(sessions.0.join(r"2030\11\01")).expect("empty day");
         fs::create_dir_all(sessions.0.join("archive")).expect("unrelated folder");
-        assert_eq!(newest_session_file(&sessions.0).ok(), Some(newest_day));
+        assert_eq!(
+            session_files_newest_first(&sessions.0).first(),
+            Some(&newest_day)
+        );
     }
 
     #[test]
     fn an_empty_or_missing_folder_has_no_session_file() {
         let sessions = TempFolder::new("empty");
         assert!(matches!(
-            newest_session_file(&sessions.0),
+            read_newest_session(&sessions.0),
             Err(CodexError::NoSessionFile)
         ));
         assert!(matches!(
-            newest_session_file(&sessions.0.join("missing")),
+            read_newest_session(&sessions.0.join("missing")),
             Err(CodexError::NoSessionFile)
         ));
     }
@@ -256,6 +283,32 @@ mod tests {
         assert_eq!(
             parsed.limits.limits.short.map(|w| w.used.value()),
             Some(42.0)
+        );
+    }
+
+    #[test]
+    fn the_latest_limits_win_over_the_latest_written_file() {
+        let sessions = TempFolder::new("latest-limits");
+        let older_write = sessions.session(r"2030\03\17", "rollout-a.jsonl", minutes(5));
+        let later_limits = LIMITS_LINE
+            .replace("09:15:30", "09:40:00")
+            .replace("\"used_percent\":42", "\"used_percent\":57");
+        fs::write(&older_write, later_limits).expect("later limits");
+        File::options()
+            .write(true)
+            .open(&older_write)
+            .and_then(|file| {
+                let modified = SystemTime::now() - minutes(5);
+                file.set_times(FileTimes::new().set_modified(modified))
+            })
+            .expect("set modified time");
+        sessions.session(r"2030\03\17", "rollout-b.jsonl", minutes(1));
+        let without_limits = sessions.session(r"2030\03\17", "rollout-c.jsonl", Duration::ZERO);
+        fs::write(&without_limits, "{}\n").expect("session without limits");
+        let read = read_newest_session(&sessions.0).expect("limits");
+        assert_eq!(
+            read.limits.limits.short.map(|window| window.used.value()),
+            Some(57.0)
         );
     }
 

@@ -33,6 +33,7 @@ pub(crate) struct SettingsPanel {
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) hotkey: String,
     pub(crate) hotkey_state: HotkeyState,
+    pub(crate) problems: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub(crate) struct PillSwitch {
     pub(crate) pill: usize,
     pub(crate) label: &'static str,
     pub(crate) shown: bool,
+    pub(crate) notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,9 @@ pub(crate) fn settings_panel(
         PADDING_TOP,
     );
     column.line("Ajustes", style(15.0, Weight::Semibold, palette.text()));
+    for problem in &panel.problems {
+        column.line(problem, style(11.0, Weight::Regular, palette.amber_text));
+    }
     column.gap(8.0);
     switch_row(
         &mut column,
@@ -105,6 +110,9 @@ pub(crate) fn settings_panel(
             pill.shown,
             Preference::ShowPill(pill.pill),
         );
+        for note in &pill.notes {
+            column.line(note, style(11.0, Weight::Regular, palette.secondary()));
+        }
     }
     column.gap(SECTION_GAP);
     column.divider();
@@ -242,15 +250,18 @@ mod tests {
                     pill: 0,
                     label: "GitHub",
                     shown: true,
+                    notes: vec!["Sin datos: falta GitHub CLI (gh)".to_owned()],
                 },
                 PillSwitch {
                     pill: 1,
                     label: "Límites",
                     shown: false,
+                    notes: Vec::new(),
                 },
             ],
             hotkey: "Ctrl+Alt+B".to_owned(),
             hotkey_state: state,
+            problems: vec!["No se han podido guardar los ajustes"],
         }
     }
 
@@ -281,6 +292,13 @@ mod tests {
                 &Action::Quit,
             ]
         );
+    }
+
+    #[test]
+    fn problems_and_missing_data_are_explained() {
+        let scene = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
+        assert!(texts(&scene).contains(&"No se han podido guardar los ajustes"));
+        assert!(texts(&scene).contains(&"Sin datos: falta GitHub CLI (gh)"));
     }
 
     #[test]

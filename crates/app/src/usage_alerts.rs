@@ -1,4 +1,6 @@
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use refined_windows_core::alerts::{Alert, AlertMemory, Notified, Service, WindowKind};
 use refined_windows_core::time::Timestamp;
@@ -27,25 +29,53 @@ pub(crate) fn load(path: &Path) -> AlertMemory {
     AlertMemory::from_records(records.iter().filter_map(from_record))
 }
 
-pub(crate) fn notify(
-    alert: Alert,
-    window_label: &str,
-    now: Timestamp,
-    memory: &AlertMemory,
-    path: PathBuf,
-) {
-    let toast = message(alert, window_label, now);
-    let records: Vec<Record> = memory.records().iter().map(to_record).collect();
-    let _sender = std::thread::Builder::new()
-        .name("usage alert".to_owned())
-        .spawn(move || {
-            if let Some(folder) = path.parent() {
-                let _shown = toast::show_usage(folder, &toast);
-            }
-            if let Ok(bytes) = serde_json::to_vec(&records) {
-                let _saved = std::fs::write(path, bytes);
-            }
+struct Notice {
+    toast: UsageToast,
+    records: Vec<Record>,
+}
+
+pub(crate) struct AlertSender(Sender<Notice>);
+
+impl AlertSender {
+    pub(crate) fn start(path: PathBuf) -> io::Result<Self> {
+        let (sender, notices) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("usage alerts".to_owned())
+            .spawn(move || {
+                deliver(&notices, &path, |toast| {
+                    if let Some(folder) = path.parent() {
+                        let _shown = toast::show_usage(folder, toast);
+                    }
+                });
+            })?;
+        Ok(Self(sender))
+    }
+
+    pub(crate) fn notify(
+        &self,
+        alert: Alert,
+        window_label: &str,
+        now: Timestamp,
+        memory: &AlertMemory,
+    ) {
+        let _sent = self.0.send(Notice {
+            toast: message(alert, window_label, now),
+            records: memory.records().iter().map(to_record).collect(),
         });
+    }
+}
+
+fn deliver(notices: &Receiver<Notice>, path: &Path, show: impl Fn(&UsageToast)) {
+    while let Ok(notice) = notices.recv() {
+        let _saved = save(path, &notice.records);
+        show(&notice.toast);
+    }
+}
+
+fn save(path: &Path, records: &[Record]) -> io::Result<()> {
+    let draft = path.with_extension("json.new");
+    std::fs::write(&draft, serde_json::to_vec(records)?)?;
+    std::fs::rename(&draft, path)
 }
 
 pub(crate) fn message(alert: Alert, window_label: &str, now: Timestamp) -> UsageToast {
@@ -123,6 +153,42 @@ mod tests {
             level: Level::Critical,
         };
         assert_eq!(from_record(&to_record(&notified)), Some(notified));
+    }
+
+    #[test]
+    fn the_last_alert_is_the_one_kept_on_disk() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-alerts-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        let path = folder.join(FILE_NAME);
+        let (sender, notices) = mpsc::channel();
+        let alert_sender = AlertSender(sender);
+        let now = Timestamp::from_unix_seconds(1_900_000_000);
+        let mut kept = Vec::new();
+        for service in [Service::Codex, Service::Claude] {
+            kept.push(Notified {
+                service,
+                window: WindowKind::Short,
+                resets_at: now,
+                level: Level::Warning,
+            });
+            let alert = Alert {
+                service,
+                window: WindowKind::Short,
+                level: Level::Warning,
+                percent: Percent::new(83.0).expect("valid"),
+                resets_at: now,
+            };
+            let memory = AlertMemory::from_records(kept.iter().copied());
+            alert_sender.notify(alert, "Ventana de 5 horas", now, &memory);
+        }
+        drop(alert_sender);
+        let shown = std::cell::Cell::new(0);
+        deliver(&notices, &path, |_| shown.set(shown.get() + 1));
+        let saved = load(&path);
+        std::fs::remove_dir_all(&folder).ok();
+        assert_eq!(shown.get(), 2);
+        assert_eq!(saved.records(), kept);
     }
 
     #[test]

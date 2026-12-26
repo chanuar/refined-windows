@@ -108,8 +108,8 @@ fn icon_area(slot: Area) -> Area {
 }
 
 const MENU_WIDTH: f32 = 236.0;
-const MENU_PADDING_X: f32 = 14.0;
-const MENU_PADDING_Y: f32 = 8.0;
+const MENU_ROW_INSET: f32 = 6.0;
+const MENU_PADDING_X: f32 = MENU_ROW_INSET + 12.0;
 const MENU_ROW_HEIGHT: f32 = 32.0;
 
 pub(crate) fn menu_scene(item: &DockItem, palette: &Palette) -> Scene {
@@ -174,11 +174,11 @@ fn menu_label(palette: &Palette) -> TextStyle {
 }
 
 fn rows_scene(rows: Vec<(&str, Action)>, width: f32, palette: &Palette) -> Scene {
-    let height = MENU_PADDING_Y * 2.0
+    let height = MENU_ROW_INSET * 2.0
         + MENU_ROW_HEIGHT * f32::from(u8::try_from(rows.len()).unwrap_or(u8::MAX));
     let mut scene = Scene::new(Size { width, height });
     let label = menu_label(palette);
-    let mut top = MENU_PADDING_Y;
+    let mut top = MENU_ROW_INSET;
     for (text, action) in rows {
         scene.shapes.push(Shape::Text {
             origin: Point {
@@ -190,7 +190,12 @@ fn rows_scene(rows: Vec<(&str, Action)>, width: f32, palette: &Palette) -> Scene
             max_width: Some(width - MENU_PADDING_X * 2.0),
         });
         scene.hits.push(HitArea {
-            area: Area::new(4.0, top, width - 8.0, MENU_ROW_HEIGHT),
+            area: Area::new(
+                MENU_ROW_INSET,
+                top,
+                width - MENU_ROW_INSET * 2.0,
+                MENU_ROW_HEIGHT,
+            ),
             action,
         });
         top += MENU_ROW_HEIGHT;
@@ -717,6 +722,24 @@ mod tests {
             .width;
         assert!(scene.size.width >= longest + MENU_PADDING_X * 2.0);
         assert!(scene.size.width >= MENU_WIDTH);
+    }
+
+    #[test]
+    fn band_menu_rows_keep_the_same_margin_on_every_side() {
+        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText);
+        let first = scene.hits.first().expect("rows").area;
+        let last = scene.hits.last().expect("rows").area;
+        let margins = [
+            first.left,
+            first.top,
+            scene.size.width - first.left - first.width,
+            scene.size.height - last.top - last.height,
+        ];
+        assert!(
+            margins
+                .iter()
+                .all(|margin| (margin - MENU_ROW_INSET).abs() < 0.01)
+        );
     }
 
     #[test]

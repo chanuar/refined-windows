@@ -30,11 +30,14 @@ use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
 const GAP_ABOVE_BAND_DIPS: f32 = 12.0;
 const EDGE_DIPS: f32 = 12.0;
+const PANEL_CORNER_DIPS: f32 = 22.0;
+const MENU_CORNER_DIPS: f32 = 16.0;
 
 thread_local! {
     static OVER_ACTION: Cell<bool> = const { Cell::new(false) };
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Anchor {
     pub(crate) pill: Rect,
     pub(crate) band: Rect,
@@ -49,6 +52,15 @@ pub(crate) enum PanelContent {
     BandMenu,
 }
 
+impl PanelContent {
+    const fn corner_dips(self) -> f32 {
+        match self {
+            Self::Pill(_) | Self::Settings { .. } => PANEL_CORNER_DIPS,
+            Self::DockMenu | Self::BandMenu => MENU_CORNER_DIPS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelSpot {
     Pill(usize),
@@ -60,7 +72,7 @@ pub(crate) struct PanelWindow {
     visual: PanelVisual,
     scene: Scene,
     hovered: Option<usize>,
-    dpi: u32,
+    pub(crate) anchor: Anchor,
     pub(crate) content: PanelContent,
 }
 
@@ -114,7 +126,7 @@ impl PanelWindow {
     ) -> Result<Self> {
         set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
         set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
-        let visual = PanelVisual::new(glass, hwnd)?;
+        let visual = PanelVisual::new(glass, hwnd, content.corner_dips())?;
         visual.apply_look(glass, look)?;
         visual.draw(glass, &scene, None, anchor.dpi)?;
         let panel = Self {
@@ -122,7 +134,7 @@ impl PanelWindow {
             visual,
             scene,
             hovered: None,
-            dpi: anchor.dpi,
+            anchor: *anchor,
             content,
         };
         panel.place(anchor)?;
@@ -134,13 +146,14 @@ impl PanelWindow {
     }
 
     pub(crate) fn update(&mut self, glass: &Glass, scene: Scene, anchor: &Anchor) -> Result<()> {
-        if scene == self.scene && anchor.dpi == self.dpi {
+        if scene == self.scene && anchor.dpi == self.anchor.dpi {
             return Ok(());
         }
         self.scene = scene;
-        self.dpi = anchor.dpi;
+        self.anchor = *anchor;
         self.hovered = None;
-        self.visual.draw(glass, &self.scene, None, self.dpi)?;
+        self.visual
+            .draw(glass, &self.scene, None, self.anchor.dpi)?;
         self.place(anchor)
     }
 
@@ -149,7 +162,7 @@ impl PanelWindow {
     }
 
     pub(crate) fn fade_away(&self, glass: &Glass) -> Result<()> {
-        self.visual.animate_close(glass, self.dpi)
+        self.visual.animate_close(glass, self.anchor.dpi)
     }
 
     pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
@@ -168,7 +181,7 @@ impl PanelWindow {
         let area = hovered
             .and_then(|index| self.scene.hits.get(index))
             .map(|hit| hit.area);
-        let _drawn = self.visual.draw(glass, &self.scene, area, self.dpi);
+        let _drawn = self.visual.draw(glass, &self.scene, area, self.anchor.dpi);
     }
 
     pub(crate) fn click(&self, client: (i32, i32)) -> Click {
@@ -196,7 +209,7 @@ impl PanelWindow {
     }
 
     fn to_scene(&self, (x, y): (i32, i32)) -> Point {
-        let scale = scale_of(self.dpi);
+        let scale = scale_of(self.anchor.dpi);
         let margin = (MARGIN_DIPS * scale).round();
         Point {
             x: (to_f32(x) - margin) / scale,

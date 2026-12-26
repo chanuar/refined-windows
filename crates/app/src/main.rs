@@ -52,9 +52,10 @@ use crate::data_thread::{DataThread, Demand};
 use crate::dock_loader::DockLoader;
 use crate::media::MediaWatcher;
 use crate::settings::{Loaded, Settings};
-use crate::settings_store::SettingsStore;
+use crate::settings_store::{SaveReport, SettingsStore};
 use crate::single_instance::SingleInstance;
 use crate::taskbar_guard::TaskbarGuard;
+use crate::usage_alerts::AlertSender;
 use crate::view::{AppPresenter, PILL_PRIORITIES};
 
 const SOLID_PILLS_VARIABLE: &str = "REFINED_WINDOWS_SOLID_PILLS";
@@ -110,7 +111,10 @@ fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
     let settings_path = folder.join(Settings::FILE_NAME);
     let Loaded { settings, broken } = Settings::load_or_create(&settings_path)?;
-    let _applied = autostart::apply(settings.start_with_windows);
+    let first_report = SaveReport {
+        saved: true,
+        startup_applied: autostart::apply(settings.start_with_windows).is_ok(),
+    };
     let mut guard = TaskbarGuard::for_this_process();
     if settings.own_taskbar {
         guard.start();
@@ -118,14 +122,23 @@ fn start() -> Result<(), Box<dyn Error>> {
     if !(settings.own_taskbar && guard.wait_until_ready(taskbar_guard::STARTUP_WAIT)) {
         refined_windows_shell::restore_windows_taskbar();
     }
-    let store = SettingsStore::start(settings_path)?;
+    let wake_when_ready: Arc<OnceLock<Notifier>> = Arc::default();
+    let (report, reports) = mpsc::channel();
+    let store = SettingsStore::start(settings_path, {
+        let wake = Arc::clone(&wake_when_ready);
+        move |outcome| {
+            let _sent = report.send(outcome);
+            if let Some(notifier) = wake.get() {
+                notifier.notify();
+            }
+        }
+    })?;
     let saver = store.sender().ok_or("the settings store has no sender")?;
     let hotkey = settings.hotkey();
     let alerts_path = folder.join(usage_alerts::FILE_NAME);
     let timings_path = std::env::var_os(TIMINGS_VARIABLE).map(|_| folder.join(TIMINGS_FILE));
-    let wake_on_media: Arc<OnceLock<Notifier>> = Arc::default();
     let media = MediaWatcher::start({
-        let wake = Arc::clone(&wake_on_media);
+        let wake = Arc::clone(&wake_when_ready);
         move || {
             if let Some(notifier) = wake.get() {
                 notifier.notify();
@@ -134,7 +147,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     })
     .ok();
     let dock_loader = DockLoader::start({
-        let wake = Arc::clone(&wake_on_media);
+        let wake = Arc::clone(&wake_when_ready);
         move || {
             if let Some(notifier) = wake.get() {
                 notifier.dock_changed();
@@ -150,14 +163,18 @@ fn start() -> Result<(), Box<dyn Error>> {
             AppPresenter::new(inbox, SystemClock, settings, saver)
                 .with_media(media)
                 .with_dock_loader(dock_loader)
-                .with_alerts(usage_alerts::load(&alerts_path), alerts_path)
+                .with_alerts(
+                    usage_alerts::load(&alerts_path),
+                    AlertSender::start(alerts_path).ok(),
+                )
                 .with_timings(timings_path)
                 .with_demand(Arc::clone(&demand))
                 .with_guard(guard)
-                .with_broken_settings_file(broken),
+                .with_broken_settings_file(broken)
+                .with_save_reports(first_report, reports),
         ),
     )?;
-    let _set = wake_on_media.set(shell.notifier());
+    let _set = wake_when_ready.set(shell.notifier());
     shell.notifier().dock_changed();
     shell.notifier().notify();
     let _hotkey_registered = shell.use_hotkey(hotkey);
