@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
@@ -31,6 +31,7 @@ const CLAUDE_USAGE_EVERY_WITH_PANEL: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
 const MISSING_TOOL_EVERY: Duration = Duration::from_hours(1);
 const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(2);
+const STOP_WAIT: Duration = Duration::from_secs(2);
 
 const WOKEN_BY_TIMER: usize = 1;
 const WOKEN_BY_DEMAND: usize = 2;
@@ -100,7 +101,7 @@ impl Demand {
 
 pub(crate) struct DataThread {
     stop: Arc<OwnedHandle>,
-    handle: JoinHandle<()>,
+    finished: Receiver<()>,
 }
 
 impl DataThread {
@@ -113,18 +114,20 @@ impl DataThread {
         let stop = Arc::new(kernel::manual_reset_event()?);
         let timer = kernel::waitable_timer()?;
         let thread_stop = Arc::clone(&stop);
-        let handle = thread::Builder::new()
+        let (running, finished) = mpsc::channel();
+        let _detached = thread::Builder::new()
             .name("data".to_owned())
             .spawn(move || {
+                let _running: Sender<()> = running;
                 let outbox = Outbox { updates, notifier };
                 Worker::new(folder, outbox, demand).run(&thread_stop, &timer);
             })?;
-        Ok(Self { stop, handle })
+        Ok(Self { stop, finished })
     }
 
     pub(crate) fn stop(self) {
         let _signaled = kernel::signal(&self.stop);
-        let _joined = self.handle.join();
+        let _ended = self.finished.recv_timeout(STOP_WAIT);
     }
 }
 
