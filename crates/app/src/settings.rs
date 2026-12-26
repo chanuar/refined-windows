@@ -38,16 +38,16 @@ impl Settings {
     pub(crate) const BROKEN_COPY_NAME: &str = "settings.invalid.toml";
 
     pub(crate) fn load_or_create(path: &Path) -> io::Result<Self> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => {
-                let parsed = Self::parse(&text);
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let parsed = Self::parse_bytes(&bytes);
                 if parsed.broken {
-                    let _kept = std::fs::write(path.with_file_name(Self::BROKEN_COPY_NAME), &text);
+                    let _kept = std::fs::write(path.with_file_name(Self::BROKEN_COPY_NAME), &bytes);
                 }
                 Ok(parsed.settings)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                std::fs::write(path, Self::default().to_toml())?;
+                let _created = std::fs::write(path, Self::default().to_toml());
                 Ok(Self::default())
             }
             Err(error) => Err(error),
@@ -93,6 +93,16 @@ impl Settings {
             quoted(&self.hotkey),
             hidden.join(", ")
         )
+    }
+
+    fn parse_bytes(bytes: &[u8]) -> Parsed {
+        let text = String::from_utf8_lossy(bytes);
+        let readable = std::str::from_utf8(bytes).is_ok();
+        let parsed = Self::parse(&text);
+        Parsed {
+            broken: parsed.broken || !readable,
+            ..parsed
+        }
     }
 
     fn parse(text: &str) -> Parsed {
@@ -285,6 +295,44 @@ mod tests {
             std::fs::read_to_string(folder.join(Settings::BROKEN_COPY_NAME)).expect("copied"),
             broken
         );
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_file_in_another_encoding_keeps_the_readable_lines_and_a_copy() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-ansi-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        let path = folder.join(Settings::FILE_NAME);
+        let ansi = b"own_taskbar = false\npinned_apps = ['C:\\Dise\xF1o\\app.exe']\n";
+        std::fs::write(&path, ansi).expect("seeded");
+
+        let settings = Settings::load_or_create(&path).expect("read");
+
+        assert!(!settings.own_taskbar);
+        assert_eq!(
+            std::fs::read(folder.join(Settings::BROKEN_COPY_NAME)).expect("copy"),
+            ansi
+        );
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_utf16_file_loads_the_defaults_and_keeps_a_copy() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-utf16-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        let path = folder.join(Settings::FILE_NAME);
+        let utf16: Vec<u8> = "\u{FEFF}own_taskbar = false\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(&path, &utf16).expect("seeded");
+
+        let settings = Settings::load_or_create(&path).expect("read");
+
+        assert_eq!(settings, Settings::default());
+        assert!(folder.join(Settings::BROKEN_COPY_NAME).exists());
         std::fs::remove_dir_all(&folder).expect("cleanup");
     }
 
