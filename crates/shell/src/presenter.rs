@@ -31,6 +31,8 @@ pub trait Presenter {
 
     fn panel_opened(&mut self, _pill: Option<usize>, _elapsed: Duration) {}
 
+    fn panel_closed(&mut self) {}
+
     fn hotkey_changed(&mut self, _hotkey: Hotkey, _registered: bool) {}
 
     fn space_action(&self, _pill: usize) -> Option<Action> {

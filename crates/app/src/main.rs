@@ -42,7 +42,7 @@ use refined_windows_shell::{Material, Notifier, Shell};
 
 use refined_windows_core::time::SystemClock;
 
-use crate::data_thread::DataThread;
+use crate::data_thread::{DataThread, LimitsPanel};
 use crate::media::MediaWatcher;
 use crate::settings::Settings;
 use crate::settings_store::SettingsStore;
@@ -105,6 +105,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     })
     .ok();
     let (updates, inbox) = mpsc::channel();
+    let limits_panel = Arc::new(LimitsPanel::new()?);
     let shell = Shell::create(
         PILL_PRIORITIES.to_vec(),
         material(),
@@ -113,13 +114,14 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_media(media)
                 .with_alerts(usage_alerts::load(&alerts_path), alerts_path)
                 .with_timings(timings_path)
+                .with_limits_panel(Arc::clone(&limits_panel))
                 .with_guard(guard),
         ),
     )?;
     let _set = wake_on_media.set(shell.notifier());
     shell.notifier().notify();
     let _hotkey_registered = shell.use_hotkey(hotkey);
-    let data = DataThread::spawn(folder, shell.notifier(), updates)?;
+    let data = DataThread::spawn(folder, shell.notifier(), updates, limits_panel)?;
     let result = shell.run();
     data.stop();
     drop(shell);

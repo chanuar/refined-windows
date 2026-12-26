@@ -881,6 +881,7 @@ impl State {
     fn close_panel(&mut self) {
         self.stop_recording();
         if let Some(panel) = self.panel.take() {
+            self.presenter.panel_closed();
             self.panel_closed = Some((panel.content, Instant::now()));
         }
     }

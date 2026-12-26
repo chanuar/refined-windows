@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
@@ -19,7 +20,7 @@ use refined_windows_sources::github::{
     WorkflowRun,
 };
 
-use crate::data_thread::Update;
+use crate::data_thread::{LimitsPanel, Update};
 use crate::format;
 use crate::github_panel::{
     GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
@@ -83,6 +84,7 @@ pub(crate) struct AppPresenter<C> {
     alerts: AlertMemory,
     alerts_path: Option<PathBuf>,
     timings_path: Option<PathBuf>,
+    limits_panel: Option<Arc<LimitsPanel>>,
     guard: TaskbarGuard,
     dock: TaskbarDock,
     status_area: StatusArea,
@@ -110,6 +112,7 @@ impl<C: Clock> AppPresenter<C> {
             alerts: AlertMemory::default(),
             alerts_path: None,
             timings_path: None,
+            limits_panel: None,
             guard: TaskbarGuard::default(),
             dock: TaskbarDock::default(),
             status_area: StatusArea::default(),
@@ -119,6 +122,11 @@ impl<C: Clock> AppPresenter<C> {
 
     pub(crate) fn with_timings(mut self, path: Option<PathBuf>) -> Self {
         self.timings_path = path;
+        self
+    }
+
+    pub(crate) fn with_limits_panel(mut self, limits_panel: Arc<LimitsPanel>) -> Self {
+        self.limits_panel = Some(limits_panel);
         self
     }
 
@@ -421,7 +429,16 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
     }
 
+    fn panel_closed(&mut self) {
+        if let Some(limits_panel) = &self.limits_panel {
+            limits_panel.set_open(false);
+        }
+    }
+
     fn panel_opened(&mut self, pill: Option<usize>, elapsed: std::time::Duration) {
+        if let Some(limits_panel) = &self.limits_panel {
+            limits_panel.set_open(pill == Some(LIMITS_PILL));
+        }
         let Some(path) = self.timings_path.clone() else {
             return;
         };
