@@ -40,16 +40,16 @@ use crate::appearance::{self, Look, Material};
 use crate::autohide::EdgeTrigger;
 use crate::band_window::BandWindow;
 use crate::control::{
-    self, WM_BAND_CLICK, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK,
-    WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU,
-    WM_PILL_MIDDLE, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
+    self, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED,
+    WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER,
+    WM_PILL_MENU, WM_PILL_MIDDLE, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
 use crate::glass::{Glass, PillShape, STANDARD_DPI};
 use crate::notifier::{Notifier, WM_WAKE};
 use crate::panel_visual::animations_enabled;
-use crate::panel_window::{Anchor, Click, PanelContent, PanelWindow, client_point};
+use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow, client_point};
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::{FadeStep, PreviewWindow};
@@ -96,6 +96,37 @@ impl BandMode {
         matches!(self, Self::Merged)
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BandClick {
+    x: i32,
+    band: Rect,
+    dpi: Dpi,
+}
+
+impl BandClick {
+    const fn on_band(band: Rect, dpi: Dpi, client_x: i32) -> Self {
+        Self {
+            x: band.left + client_x,
+            band,
+            dpi,
+        }
+    }
+
+    const fn anchor(self) -> Anchor {
+        Anchor {
+            pill: Rect {
+                left: self.x,
+                top: self.band.top,
+                right: self.x,
+                bottom: self.band.bottom,
+            },
+            band: self.band,
+            dpi: self.dpi.value(),
+        }
+    }
+}
+
 const SHELL_WINDOW_CREATED: usize = 1;
 const SHELL_WINDOW_DESTROYED: usize = 2;
 const SHELL_WINDOW_ACTIVATED: usize = 4;
@@ -108,6 +139,7 @@ const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
 const SETTINGS_NAME: &str = "Ajustes de Refined Windows";
 const DOCK_MENU_NAME: &str = "Opciones de la app";
+const BAND_MENU_NAME: &str = "Opciones de la barra de tareas";
 const HOTKEY_ID: usize = 1;
 
 thread_local! {
@@ -137,6 +169,7 @@ struct State {
     preview: Option<PreviewWindow>,
     hover_point: Option<Point>,
     dock_menu_point: Option<Point>,
+    band_click: Option<BandClick>,
     status: Option<PillWindow>,
     status_view: Option<PillView>,
     secondaries: Vec<SecondaryBand>,
@@ -505,7 +538,7 @@ impl State {
             }
             return;
         }
-        if self.dock_menu_open() {
+        if self.menu_open() {
             return;
         }
         let Some(dock) = self.dock_sent(sender) else {
@@ -547,10 +580,13 @@ impl State {
         self.preview.as_ref().and_then(PreviewWindow::anchor)
     }
 
-    fn dock_menu_open(&self) -> bool {
-        self.panel
-            .as_ref()
-            .is_some_and(|panel| panel.content == PanelContent::DockMenu)
+    fn menu_open(&self) -> bool {
+        self.panel.as_ref().is_some_and(|panel| {
+            matches!(
+                panel.content,
+                PanelContent::DockMenu | PanelContent::BandMenu
+            )
+        })
     }
 
     fn show_preview(&mut self) {
@@ -889,7 +925,38 @@ impl State {
         let Some(pill) = self.pills.iter().position(|window| window.sent(sender)) else {
             return;
         };
-        self.toggle(PanelContent::Settings { above: pill });
+        self.toggle(PanelContent::Settings {
+            above: PanelSpot::Pill(pill),
+        });
+    }
+
+    fn band_menu(&mut self, sender: WPARAM, lparam: LPARAM) {
+        let Some(click) = self.band_click_at(sender, client_point(lparam).0) else {
+            return;
+        };
+        self.band_click = Some(click);
+        self.hover_point = None;
+        self.cancel(PREVIEW_SHOW_TIMER);
+        self.hide_preview();
+        self.close_panel();
+        self.open_panel(PanelContent::BandMenu);
+    }
+
+    fn band_click_at(&self, sender: WPARAM, client_x: i32) -> Option<BandClick> {
+        let window = self
+            .band_window
+            .iter()
+            .chain(self.secondaries.iter().map(SecondaryBand::band_window))
+            .find(|window| window.sent(sender))?;
+        let (band, dpi) = window.placement()?;
+        Some(BandClick::on_band(band, dpi, client_x))
+    }
+
+    fn open_settings_at_band_click(&mut self) {
+        self.close_panel();
+        self.open_panel(PanelContent::Settings {
+            above: PanelSpot::BandClick,
+        });
     }
 
     fn pill_middle_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
@@ -918,6 +985,7 @@ impl State {
                 self.refresh_panel();
             }
             Action::RecordHotkey => self.start_recording(),
+            Action::OpenSettings => self.open_settings_at_band_click(),
             Action::Dock(_) => {
                 self.close_panel();
                 self.presenter.act(action);
@@ -1080,8 +1148,12 @@ impl State {
                 self.presenter.panel(pill, self.glass.text())?,
             )),
             PanelContent::Settings { above } => Some((
-                self.anchor(above)?,
+                self.spot_anchor(above)?,
                 self.presenter.settings(self.glass.text())?,
+            )),
+            PanelContent::BandMenu => Some((
+                self.band_click?.anchor(),
+                self.presenter.band_menu(self.glass.text())?,
             )),
             PanelContent::DockMenu => {
                 let menu = self
@@ -1089,6 +1161,13 @@ impl State {
                     .dock_menu(self.menu_dock, self.dock_menu_point?)?;
                 Some((self.dock_anchor(menu.anchor)?, menu.scene))
             }
+        }
+    }
+
+    fn spot_anchor(&self, spot: PanelSpot) -> Option<Anchor> {
+        match spot {
+            PanelSpot::Pill(pill) => self.anchor(pill),
+            PanelSpot::BandClick => self.band_click.map(BandClick::anchor),
         }
     }
 
@@ -1138,10 +1217,13 @@ impl State {
                 }
                 PanelContent::Settings { .. } => panel.set_accessible_name(SETTINGS_NAME),
                 PanelContent::DockMenu => panel.set_accessible_name(DOCK_MENU_NAME),
+                PanelContent::BandMenu => panel.set_accessible_name(BAND_MENU_NAME),
             }
             let opened = match content {
                 PanelContent::Pill(pill) => Some(pill),
-                PanelContent::Settings { .. } | PanelContent::DockMenu => None,
+                PanelContent::Settings { .. } | PanelContent::DockMenu | PanelContent::BandMenu => {
+                    None
+                }
             };
             self.presenter.panel_opened(opened, started.elapsed());
             self.panel = Some(panel);
@@ -1409,6 +1491,7 @@ impl Shell {
             preview: None,
             hover_point: None,
             dock_menu_point: None,
+            band_click: None,
             status: None,
             status_view: None,
             secondaries: Vec::new(),
@@ -1662,6 +1745,18 @@ fn taskbar_notified(control: HWND, message: u32, wparam: WPARAM) {
     }
 }
 
+fn pointer_on_band(message: u32, wparam: WPARAM, lparam: LPARAM) {
+    match message {
+        WM_PILL_HOVER => with_state(|state| state.pill_hovered(wparam, lparam)),
+        WM_PILL_CLICK => with_state(|state| state.pill_clicked(wparam, lparam)),
+        WM_PILL_MENU => with_state(|state| state.pill_menu(wparam, lparam)),
+        WM_PILL_MIDDLE => with_state(|state| state.pill_middle_clicked(wparam, lparam)),
+        WM_BAND_CLICK => with_state(State::close_panel),
+        WM_BAND_MENU => with_state(|state| state.band_menu(wparam, lparam)),
+        _ => {}
+    }
+}
+
 extern "system" fn control_proc(
     hwnd: HWND,
     message: u32,
@@ -1684,28 +1779,13 @@ extern "system" fn control_proc(
             with_state(State::window_moved);
             LRESULT(0)
         }
-        WM_PILL_HOVER => {
-            with_state(|state| state.pill_hovered(wparam, lparam));
-            LRESULT(0)
-        }
-        WM_PILL_CLICK => {
-            with_state(|state| state.pill_clicked(wparam, lparam));
+        WM_PILL_HOVER | WM_PILL_CLICK | WM_PILL_MENU | WM_PILL_MIDDLE | WM_BAND_CLICK
+        | WM_BAND_MENU => {
+            pointer_on_band(message, wparam, lparam);
             LRESULT(0)
         }
         WM_HOTKEY if wparam.0 == HOTKEY_ID => {
             with_state(State::hotkey_pressed);
-            LRESULT(0)
-        }
-        WM_PILL_MENU => {
-            with_state(|state| state.pill_menu(wparam, lparam));
-            LRESULT(0)
-        }
-        WM_BAND_CLICK => {
-            with_state(State::close_panel);
-            LRESULT(0)
-        }
-        WM_PILL_MIDDLE => {
-            with_state(|state| state.pill_middle_clicked(wparam, lparam));
             LRESULT(0)
         }
         WM_PANEL_KEY => {
@@ -1770,5 +1850,46 @@ extern "system" fn control_proc(
         }
         // SAFETY: the arguments are passed through unchanged from the system.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECONDARY_BAND: Rect = Rect {
+        left: -1920,
+        top: 1032,
+        right: 0,
+        bottom: 1080,
+    };
+
+    #[test]
+    fn a_band_click_anchors_the_menu_where_the_pointer_was() {
+        let click = BandClick::on_band(SECONDARY_BAND, Dpi::new(144), 300);
+        let anchor = click.anchor();
+        assert_eq!(
+            anchor.pill,
+            Rect {
+                left: -1620,
+                top: 1032,
+                right: -1620,
+                bottom: 1080,
+            }
+        );
+        assert_eq!(anchor.band, SECONDARY_BAND);
+        assert_eq!(anchor.dpi, 144);
+    }
+
+    #[test]
+    fn settings_opened_from_the_band_menu_differ_from_settings_above_a_pill() {
+        assert_ne!(
+            PanelContent::Settings {
+                above: PanelSpot::BandClick
+            },
+            PanelContent::Settings {
+                above: PanelSpot::Pill(0)
+            }
+        );
     }
 }

@@ -23,6 +23,7 @@ use refined_windows_sources::github::{
 
 use crate::data_thread::{Demand, Update};
 use crate::dock_loader::DockLoader;
+use crate::dock_scenes::band_menu_scene;
 use crate::format;
 use crate::github_panel::{
     GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
@@ -401,6 +402,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             return None;
         }
         self.dock.menu(dock, point, &self.palette)
+    }
+
+    fn band_menu(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
+        self.settings
+            .own_taskbar
+            .then(|| band_menu_scene(&self.palette, metrics))
     }
 
     fn dock_new_window(&mut self, dock: usize, point: Point) -> Option<Action> {

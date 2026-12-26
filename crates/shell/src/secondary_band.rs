@@ -82,6 +82,10 @@ impl SecondaryBand {
         &self.status
     }
 
+    pub(crate) const fn band_window(&self) -> &BandWindow {
+        &self.window
+    }
+
     pub(crate) const fn dock(&self) -> &PillWindow {
         &self.dock
     }

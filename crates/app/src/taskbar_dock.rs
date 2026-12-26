@@ -19,6 +19,9 @@ use crate::pinned_apps::{self, PinnedApp};
 use crate::system_flyouts;
 use crate::theme::Palette;
 
+const TASK_MANAGER: &str = "taskmgr.exe";
+const TASKBAR_SETTINGS: &str = "ms-settings:taskbar";
+
 #[derive(Default)]
 pub(crate) struct TaskbarDock {
     order: WindowOrder,
@@ -177,6 +180,11 @@ impl TaskbarDock {
             DockCommand::OpenStart => system_flyouts::open_start(),
             DockCommand::OpenQuickSettings => system_flyouts::open_quick_settings(),
             DockCommand::OpenNotifications => system_flyouts::open_notifications(),
+            DockCommand::OpenTaskManager | DockCommand::OpenTaskbarSettings => {
+                if let Some(target) = system_target(command) {
+                    open_windows::launch(target);
+                }
+            }
             DockCommand::Launch(app) => {
                 if let Some(target) = self.launch_target(app) {
                     open_windows::launch(&target);
@@ -249,6 +257,14 @@ impl TaskbarDock {
     }
 }
 
+fn system_target(command: &DockCommand) -> Option<&'static str> {
+    match command {
+        DockCommand::OpenTaskManager => Some(TASK_MANAGER),
+        DockCommand::OpenTaskbarSettings => Some(TASKBAR_SETTINGS),
+        _ => None,
+    }
+}
+
 fn same_app(pinned: &AppSource, window: &AppSource) -> bool {
     match (&pinned.user_model_id, &window.user_model_id) {
         (Some(pinned), Some(window)) => pinned.eq_ignore_ascii_case(window),
@@ -307,6 +323,30 @@ mod tests {
             &source(Some("Browser"), Some(r"C:\Apps\browser.exe")),
             &source(Some("browser"), None)
         ));
+    }
+
+    #[test]
+    fn band_menu_commands_open_task_manager_and_taskbar_settings() {
+        assert_eq!(
+            system_target(&DockCommand::OpenTaskManager),
+            Some("taskmgr.exe")
+        );
+        assert_eq!(
+            system_target(&DockCommand::OpenTaskbarSettings),
+            Some("ms-settings:taskbar")
+        );
+    }
+
+    #[test]
+    fn other_dock_commands_have_no_system_target() {
+        for command in [
+            DockCommand::OpenStart,
+            DockCommand::OpenQuickSettings,
+            DockCommand::OpenNotifications,
+            DockCommand::Launch(AppId::new("editor")),
+        ] {
+            assert_eq!(system_target(&command), None, "{command:?}");
+        }
     }
 
     #[test]

@@ -44,8 +44,15 @@ pub(crate) struct Anchor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelContent {
     Pill(usize),
-    Settings { above: usize },
+    Settings { above: PanelSpot },
     DockMenu,
+    BandMenu,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelSpot {
+    Pill(usize),
+    BandClick,
 }
 
 pub(crate) struct PanelWindow {
