@@ -33,6 +33,13 @@ pub(crate) fn uninstall_command() -> ExitCode {
     )
 }
 
+pub(crate) fn previous_command(data_folder: &Path) -> Option<String> {
+    let previous = read_previous(&data_folder.join(PREVIOUS_FILE_NAME))
+        .ok()??
+        .status_line?;
+    command_of(&previous).map(str::to_owned)
+}
+
 struct Locations {
     settings: PathBuf,
     previous: PathBuf,
@@ -474,6 +481,19 @@ mod tests {
             json!({"type": "command", "command": COMMAND})
         );
         assert_eq!(sandbox.remembered(), Some(previous_line()));
+        assert_eq!(
+            previous_command(sandbox.locations.previous.parent().unwrap()).as_deref(),
+            Some("bash ~/fixture-status.sh")
+        );
+    }
+
+    #[test]
+    fn there_is_no_previous_command_without_a_previous_line() {
+        let sandbox = Sandbox::with_settings("no-command", &json!({}));
+        let data_folder = sandbox.locations.previous.parent().unwrap();
+        assert_eq!(previous_command(data_folder), None);
+        install(&sandbox.locations, COMMAND).unwrap();
+        assert_eq!(previous_command(data_folder), None);
     }
 
     #[test]
