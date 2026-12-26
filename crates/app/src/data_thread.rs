@@ -1,8 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::scheduler::Scheduler;
@@ -15,12 +15,16 @@ use refined_windows_sources::github::{GhCli, GitHubClient, GitHubSnapshot};
 use refined_windows_sources::{claude, codex};
 
 use crate::cache::{self, Cache};
-use crate::kernel::{self, OwnedHandle, Woken};
+use crate::kernel::{self, FolderWatch, OwnedHandle};
 
 const CODEX_EVERY: Duration = Duration::from_mins(5);
 const CODEX_EVERY_WHEN_HIGH: Duration = Duration::from_mins(1);
 const GITHUB_EVERY: Duration = Duration::from_mins(15);
 const CLAUDE_EVERY: Duration = Duration::from_mins(1);
+const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(2);
+
+const WOKEN_BY_TIMER: usize = 1;
+const WOKEN_BY_SESSIONS: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Update {
@@ -87,6 +91,37 @@ struct Worker {
     scheduler: Scheduler<Job>,
     github: Option<GitHubClient<WinHttpTransport, GhCli>>,
     claude_read_at: Option<Timestamp>,
+    session_read_at: Option<Instant>,
+}
+
+struct SessionWatch {
+    folder: PathBuf,
+    changes: FolderWatch,
+}
+
+impl SessionWatch {
+    fn start() -> Option<Self> {
+        let folder = codex::sessions_folder().filter(|folder| folder.is_dir())?;
+        let changes = FolderWatch::tree(&folder).ok()?;
+        Some(Self { folder, changes })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextWake {
+    At(Timestamp),
+    After(Duration),
+}
+
+fn next_wake(
+    next_job: Timestamp,
+    now: Timestamp,
+    until_session_read: Option<Duration>,
+) -> NextWake {
+    match until_session_read {
+        Some(delay) if delay < next_job.elapsed_since(now) => NextWake::After(delay),
+        _ => NextWake::At(next_job),
+    }
 }
 
 impl Worker {
@@ -99,10 +134,12 @@ impl Worker {
             scheduler: Scheduler::new(),
             github: None,
             claude_read_at: None,
+            session_read_at: None,
         }
     }
 
     fn run(mut self, stop: &OwnedHandle, timer: &OwnedHandle) {
+        let mut sessions = SessionWatch::start();
         let now = SystemClock.now();
         self.send_cached();
         self.schedule_first_runs(now);
@@ -110,16 +147,57 @@ impl Worker {
             for job in self.scheduler.take_due(SystemClock.now()) {
                 self.run_job(job);
             }
-            let Some(next) = self.scheduler.next_due() else {
+            if let Some(watch) = &sessions {
+                self.read_session_if_due(&watch.folder);
+            }
+            if !self.arm_next_wake(timer) {
                 return;
+            }
+            let woken = match &sessions {
+                Some(watch) => kernel::wait_for_any(&[stop, timer, &watch.changes]),
+                None => kernel::wait_for_any(&[stop, timer]),
             };
-            if kernel::arm_at(timer, next).is_err() {
-                return;
+            match woken {
+                Some(WOKEN_BY_TIMER) => {}
+                Some(WOKEN_BY_SESSIONS) => {
+                    if sessions
+                        .as_ref()
+                        .is_some_and(|watch| watch.changes.rearm().is_ok())
+                    {
+                        self.session_read_at
+                            .get_or_insert_with(|| Instant::now() + SESSION_READ_DEBOUNCE);
+                    } else {
+                        sessions = None;
+                    }
+                }
+                _ => return,
             }
-            match kernel::wait_for_either(stop, timer) {
-                Some(Woken::Second) => {}
-                Some(Woken::First) | None => return,
-            }
+        }
+    }
+
+    fn arm_next_wake(&self, timer: &OwnedHandle) -> bool {
+        let Some(next_job) = self.scheduler.next_due() else {
+            return false;
+        };
+        let until_session_read = self
+            .session_read_at
+            .map(|at| at.saturating_duration_since(Instant::now()));
+        let armed = match next_wake(next_job, SystemClock.now(), until_session_read) {
+            NextWake::At(at) => kernel::arm_at(timer, at),
+            NextWake::After(delay) => kernel::arm_after(timer, delay),
+        };
+        armed.is_ok()
+    }
+
+    fn read_session_if_due(&mut self, folder: &Path) {
+        if self.session_read_at.is_none_or(|at| Instant::now() < at) {
+            return;
+        }
+        self.session_read_at = None;
+        if let Ok(session) = codex::read_newest_session(folder)
+            && self.is_newer_than_cached_codex(session.recorded_at)
+        {
+            self.accept_codex(session.limits, session.recorded_at);
         }
     }
 
@@ -335,6 +413,30 @@ mod tests {
         };
         assert!(is_high(&high, at(NOW)));
         assert!(!is_high(&low, at(NOW)));
+    }
+
+    #[test]
+    fn a_pending_session_read_before_the_next_job_wakes_after_its_delay() {
+        assert_eq!(
+            next_wake(at(NOW + 60), at(NOW), Some(SESSION_READ_DEBOUNCE)),
+            NextWake::After(SESSION_READ_DEBOUNCE)
+        );
+    }
+
+    #[test]
+    fn the_next_job_wins_when_it_is_sooner_or_nothing_is_pending() {
+        assert_eq!(
+            next_wake(at(NOW + 1), at(NOW), Some(SESSION_READ_DEBOUNCE)),
+            NextWake::At(at(NOW + 1))
+        );
+        assert_eq!(
+            next_wake(at(NOW - 5), at(NOW), Some(Duration::ZERO)),
+            NextWake::At(at(NOW - 5))
+        );
+        assert_eq!(
+            next_wake(at(NOW + 60), at(NOW), None),
+            NextWake::At(at(NOW + 60))
+        );
     }
 
     #[test]
