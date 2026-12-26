@@ -25,7 +25,7 @@ impl Default for Settings {
         Self {
             start_with_windows: false,
             usage_alerts: true,
-            own_taskbar: false,
+            own_taskbar: true,
             taskbar_islands: false,
             hotkey: Hotkey::DEFAULT.to_string(),
             hidden_pills: Vec::new(),
@@ -135,7 +135,7 @@ mod tests {
         let mut settings = Settings {
             start_with_windows: true,
             usage_alerts: false,
-            own_taskbar: true,
+            own_taskbar: false,
             taskbar_islands: true,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
             hidden_pills: Vec::new(),
@@ -156,6 +156,13 @@ mod tests {
     fn an_unreadable_hotkey_falls_back_to_the_default() {
         let settings = Settings::parse_or_default("hotkey = \"Shift+B\"");
         assert_eq!(settings.hotkey(), Hotkey::DEFAULT);
+    }
+
+    #[test]
+    fn the_own_taskbar_starts_on_and_islands_off() {
+        let settings = Settings::default();
+        assert!(settings.own_taskbar);
+        assert!(!settings.taskbar_islands);
     }
 
     #[test]
