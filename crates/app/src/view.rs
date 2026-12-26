@@ -34,7 +34,6 @@ use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
-use crate::pinned_apps;
 use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
 use crate::settings_store::SaveReport;
@@ -43,7 +42,7 @@ use crate::status_scenes::{StatusReading, status_scene};
 use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
 use crate::taskbar_dock::TaskbarDock;
-use crate::taskbar_guard::{self, TaskbarGuard};
+use crate::taskbar_guard::TaskbarGuard;
 use crate::theme::{Palette, TRANSPARENT};
 use crate::toast;
 use crate::usage_alerts::AlertSender;
@@ -77,6 +76,8 @@ const PILL_SWITCHES: [(usize, &str, &str); 4] = [
     (MEDIA_PILL, "media", "Música"),
 ];
 
+type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
+
 pub(crate) struct AppPresenter<C> {
     inbox: Receiver<Update>,
     view: View,
@@ -88,6 +89,7 @@ pub(crate) struct AppPresenter<C> {
     usage: Option<SystemUsage>,
     sampled_at: Option<Instant>,
     media: Option<MediaWatcher>,
+    start_media: Option<StartMedia>,
     alerts: AlertMemory,
     alert_sender: Option<AlertSender>,
     timings_path: Option<PathBuf>,
@@ -120,6 +122,7 @@ impl<C: Clock> AppPresenter<C> {
             usage: None,
             sampled_at: None,
             media: None,
+            start_media: None,
             alerts: AlertMemory::default(),
             alert_sender: None,
             timings_path: None,
@@ -193,9 +196,18 @@ impl<C: Clock> AppPresenter<C> {
         self
     }
 
-    pub(crate) fn with_media(mut self, media: Option<MediaWatcher>) -> Self {
-        self.media = media;
+    pub(crate) fn with_media(mut self, start: impl Fn() -> Option<MediaWatcher> + 'static) -> Self {
+        self.start_media = Some(Box::new(start));
+        self.watch_media_if_shown();
         self
+    }
+
+    fn watch_media_if_shown(&mut self) {
+        if !self.shows(MEDIA_PILL) {
+            self.media = None;
+        } else if self.media.is_none() {
+            self.media = self.start_media.as_ref().and_then(|start| start());
+        }
     }
 
     pub(crate) fn with_alerts(mut self, alerts: AlertMemory, sender: Option<AlertSender>) -> Self {
@@ -205,10 +217,7 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn now_playing(&self) -> Option<NowPlaying> {
-        self.media
-            .as_ref()
-            .filter(|_| self.shows(MEDIA_PILL))
-            .and_then(MediaWatcher::now_playing)
+        self.media.as_ref().and_then(MediaWatcher::now_playing)
     }
 
     fn sample_system(&mut self) {
@@ -319,14 +328,28 @@ impl<C: Clock> AppPresenter<C> {
             return;
         }
         self.pins_loaded = true;
-        if self.settings.pinned_apps.is_none() {
-            self.settings.pinned_apps = Some(pinned_apps::windows_pins());
-            if !self.settings_file_broken {
-                self.save_settings();
-            }
+        match self.settings.pinned_apps.as_deref() {
+            Some(pins) => self.dock.set_pins(pins),
+            None => self.dock.import_windows_pins(),
         }
-        self.dock
-            .set_pins(self.settings.pinned_apps.as_deref().unwrap_or_default());
+    }
+
+    fn take_imported_pins(&mut self) {
+        let Some(mut pins) = self.dock.take_imported_pins() else {
+            return;
+        };
+        if let Some(pinned_meanwhile) = self.settings.pinned_apps.take() {
+            let new_pins: Vec<String> = pinned_meanwhile
+                .into_iter()
+                .filter(|pin| !pins.contains(pin))
+                .collect();
+            pins.extend(new_pins);
+            self.dock.set_pins(&pins);
+        }
+        self.settings.pinned_apps = Some(pins);
+        if !self.settings_file_broken {
+            self.save_settings();
+        }
     }
 
     fn save_settings(&self) {
@@ -355,7 +378,10 @@ impl<C: Clock> AppPresenter<C> {
                 .collect(),
             hotkey: self.settings.hotkey().to_string(),
             hotkey_state: self.hotkey_state.clone(),
-            problems: problems(self.save_report),
+            problems: problems(
+                self.save_report,
+                self.settings.own_taskbar && self.guard.has_given_up(),
+            ),
         }
     }
 }
@@ -416,8 +442,9 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             return Vec::new();
         }
         self.load_pins();
-        self.dock
-            .scenes(&self.palette, metrics, flashing, monitors)
+        let scenes = self.dock.scenes(&self.palette, metrics, flashing, monitors);
+        self.take_imported_pins();
+        scenes
             .into_iter()
             .map(|scene| PillView {
                 scene,
@@ -503,7 +530,6 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.settings.own_taskbar = !self.settings.own_taskbar;
                 if self.settings.own_taskbar {
                     self.guard.start_by_hand();
-                    self.guard.wait_until_ready(taskbar_guard::TOGGLE_WAIT);
                 }
             }
             Preference::TaskbarIslands => {
@@ -515,6 +541,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                     let shown = self.settings.shows_pill(id);
                     self.settings.set_pill_shown(id, !shown);
                 }
+                self.watch_media_if_shown();
             }
         }
         self.save_settings();
@@ -600,11 +627,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 }
 
-fn problems(report: SaveReport) -> Vec<&'static str> {
+fn problems(report: SaveReport, no_guard: bool) -> Vec<&'static str> {
     let unsaved = (!report.saved).then_some("No se han podido guardar los ajustes");
     let startup =
         (!report.startup_applied).then_some("No se ha podido cambiar el inicio con Windows");
-    unsaved.into_iter().chain(startup).collect()
+    let taskbar = no_guard.then_some("No se ha podido activar la barra de tareas propia");
+    unsaved.into_iter().chain(startup).chain(taskbar).collect()
 }
 
 fn warn_about_hotkey(hotkey: Hotkey) {
@@ -633,7 +661,7 @@ impl View {
                 self.codex = Some(reading);
                 self.codex_failure = None;
             }
-            Update::CodexPlan(plan) => self.codex_plan = Some(plan),
+            Update::CodexPlan(plan) => self.codex_plan = plan,
             Update::Claude(reading) => {
                 self.claude = Some(reading);
                 self.claude_failure = None;
@@ -1075,7 +1103,7 @@ fn pull_request_list(
         .collect();
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     RowList {
-        title,
+        title: title.to_owned(),
         more: (list.total > shown).then(|| Row {
             title: format!("Ver las {} en GitHub", list.total),
             meta: String::new(),
@@ -1100,6 +1128,11 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
             url: run.url.clone(),
         })
         .collect();
+    let failed = if runs.is_empty() {
+        snapshot.failing_default_branches().count()
+    } else {
+        snapshot.actions.failed_runs.len()
+    };
     let rows = if runs.is_empty() {
         snapshot
             .failing_default_branches()
@@ -1115,7 +1148,11 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
         runs
     };
     RowList {
-        title: "GitHub Actions fallidas",
+        title: if failed > rows.len() {
+            format!("GitHub Actions fallidas: {} de {failed}", rows.len())
+        } else {
+            "GitHub Actions fallidas".to_owned()
+        },
         rows,
         empty: NONE_IN_RECENT_REPOSITORIES,
         more: None,
@@ -1124,7 +1161,7 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
 
 fn last_run_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) -> RowList {
     RowList {
-        title: "Última ejecución",
+        title: "Última ejecución".to_owned(),
         rows: snapshot
             .actions
             .latest_run
@@ -1284,7 +1321,7 @@ mod tests {
     fn the_codex_plan_appears_next_to_its_name() {
         let mut view = View::default();
         view.apply(Update::Codex(limits(40.0, 600, 30)));
-        view.apply(Update::CodexPlan("Plus".to_owned()));
+        view.apply(Update::CodexPlan(Some("Plus".to_owned())));
         assert!(panel(&view).contains(&"plan Plus".to_owned()));
     }
 
@@ -1517,6 +1554,48 @@ mod tests {
         assert_eq!(notes(&presenter, GITHUB_PILL), Vec::<String>::new());
         presenter.act(&Action::Toggle(Preference::ShowPill(LIMITS_PILL)));
         assert_eq!(notes(&presenter, LIMITS_PILL), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_failed_actions_title_says_how_many_are_hidden() {
+        let mut snapshot = github(NOW, &[]).value;
+        let run = WorkflowRun {
+            workflow: "Checks".to_owned(),
+            repository: "ana-sample/lantern".to_owned(),
+            conclusion: RunConclusion::Failure,
+            updated_at: NOW,
+            url: "https://github.com/ana-sample/lantern/actions/runs/1".to_owned(),
+            failed_job: None,
+        };
+        let title = |snapshot: &GitHubSnapshot| {
+            failure_list(
+                snapshot,
+                Timestamp::from_unix_seconds(NOW),
+                &Palette::default(),
+            )
+            .title
+        };
+        snapshot.actions.failed_runs = vec![run.clone(); MAX_ROWS];
+        assert_eq!(title(&snapshot), "GitHub Actions fallidas");
+        snapshot.actions.failed_runs.push(run);
+        assert_eq!(title(&snapshot), "GitHub Actions fallidas: 4 de 5");
+    }
+
+    #[test]
+    fn hiding_the_music_pill_stops_watching_and_showing_it_starts_again() {
+        let (presenter, _saved) = presenter();
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = std::rc::Rc::clone(&starts);
+        let mut presenter = presenter.with_media(move || {
+            counted.set(counted.get() + 1);
+            None
+        });
+        assert_eq!(starts.get(), 1);
+        let toggle = Action::Toggle(Preference::ShowPill(MEDIA_PILL));
+        presenter.act(&toggle);
+        assert_eq!(starts.get(), 1);
+        presenter.act(&toggle);
+        assert_eq!(starts.get(), 2);
     }
 
     #[test]

@@ -1,13 +1,13 @@
 use std::io::{self, BufReader};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
 use super::{CodexError, CodexLimits, locate_executable, request_limits};
-use crate::child::{CREATE_NO_WINDOW, shut_down};
+use crate::child::{self, CREATE_NO_WINDOW, RunningChild};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -19,35 +19,35 @@ pub fn read_limits() -> Result<CodexLimits, CodexError> {
 }
 
 pub fn read_limits_from(executable: &Path, timeout: Duration) -> Result<CodexLimits, CodexError> {
-    let mut child = spawn_app_server(executable)?;
-    let outcome = exchange_before_deadline(&mut child, timeout);
+    let child = spawn_app_server(executable)?;
+    let outcome = exchange_before_deadline(&child, timeout);
     let grace = match outcome {
         Err(CodexError::TimedOut(_)) => Duration::ZERO,
         _ => EXIT_GRACE,
     };
-    shut_down(&mut child, grace);
+    child.shut_down(grace);
     outcome
 }
 
-fn spawn_app_server(executable: &Path) -> Result<Child, CodexError> {
-    Command::new(executable)
+fn spawn_app_server(executable: &Path) -> Result<RunningChild<'static>, CodexError> {
+    let mut command = Command::new(executable);
+    command
         .arg("app-server")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => CodexError::NotInstalled,
-            _ => CodexError::Spawn(error),
-        })
+        .creation_flags(CREATE_NO_WINDOW);
+    child::spawn(&mut command).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => CodexError::NotInstalled,
+        _ => CodexError::Spawn(error),
+    })
 }
 
 fn exchange_before_deadline(
-    child: &mut Child,
+    child: &RunningChild<'_>,
     timeout: Duration,
 ) -> Result<CodexLimits, CodexError> {
-    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
         return Err(CodexError::Spawn(io::Error::other(
             "the app-server pipes were not created",
         )));

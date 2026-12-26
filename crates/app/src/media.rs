@@ -23,11 +23,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HSTRING, Result, RuntimeType};
 
-use refined_windows_core::media::{Artwork, MediaCommand, NowPlaying};
+use refined_windows_core::media::{Artwork, MediaCommand, NowPlaying, played_in};
 
 use crate::open_windows::take_co_task_string;
 
 const ARTWORK_SIDE: u32 = 96;
+const NORMAL_SPEED: f64 = 1.0;
 const TICKS_PER_SECOND: u64 = 10_000_000;
 const NANOS_PER_TICK: u64 = 100;
 const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
@@ -89,6 +90,7 @@ struct Shared {
     refreshing: AtomicBool,
     refresh_wanted: AtomicBool,
     session_changed: AtomicBool,
+    track_changed: AtomicBool,
 }
 
 #[derive(Default)]
@@ -113,6 +115,7 @@ impl Shared {
             refreshing: AtomicBool::new(false),
             refresh_wanted: AtomicBool::new(false),
             session_changed: AtomicBool::new(false),
+            track_changed: AtomicBool::new(false),
         }
     }
 
@@ -151,6 +154,11 @@ impl Shared {
         self.request_refresh();
     }
 
+    fn follow_track_change(self: &Arc<Self>) {
+        self.track_changed.store(true, Ordering::SeqCst);
+        self.request_refresh();
+    }
+
     fn request_refresh(self: &Arc<Self>) {
         self.refresh_wanted.store(true, Ordering::SeqCst);
         loop {
@@ -177,6 +185,9 @@ impl Shared {
         }
         let now_playing = self.current_session().and_then(|session| {
             let mut caches = self.caches.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.track_changed.swap(false, Ordering::SeqCst) {
+                caches.artwork = None;
+            }
             read_now_playing(&session, &mut caches)
         });
         self.state().snapshot = now_playing.map(|now_playing| Snapshot {
@@ -255,7 +266,7 @@ impl SessionSubscription {
         };
         let media = subscription
             .session
-            .MediaPropertiesChanged(&refresh_on(shared))?;
+            .MediaPropertiesChanged(&event_handler(shared.clone(), Shared::follow_track_change))?;
         subscription
             .events
             .push(SessionEvent::MediaProperties(media));
@@ -338,6 +349,7 @@ fn read_now_playing(session: &Session, caches: &mut Caches) -> Option<NowPlaying
         .map_or_else(|_| String::new(), |artist| artist.to_string_lossy());
     let playback = session.GetPlaybackInfo().ok();
     let playing = playback.as_ref().is_some_and(is_playing);
+    let speed = playback.as_ref().map_or(NORMAL_SPEED, playback_speed);
     let controls = playback.and_then(|playback| playback.Controls().ok());
     let enabled = |read: fn(&PlaybackControls) -> Result<bool>| {
         controls
@@ -347,7 +359,7 @@ fn read_now_playing(session: &Session, caches: &mut Caches) -> Option<NowPlaying
     let progress = session
         .GetTimelineProperties()
         .ok()
-        .and_then(|timeline| read_progress(&timeline, playing));
+        .and_then(|timeline| read_progress(&timeline, playing.then_some(speed)));
     let app_name = session
         .SourceAppUserModelId()
         .map_or_else(|_| String::new(), |app_id| caches.app_name(app_id));
@@ -361,6 +373,7 @@ fn read_now_playing(session: &Session, caches: &mut Caches) -> Option<NowPlaying
         artist,
         app_name,
         playing,
+        speed,
         position: progress.map(|progress| progress.position),
         duration: progress.map(|progress| progress.duration),
         can_toggle: enabled(PlaybackControls::IsPlayPauseToggleEnabled),
@@ -373,20 +386,29 @@ fn is_playing(playback: &PlaybackInfo) -> bool {
     playback.PlaybackStatus() == Ok(PlaybackStatus::Playing)
 }
 
+fn playback_speed(playback: &PlaybackInfo) -> f64 {
+    playback
+        .PlaybackRate()
+        .and_then(|rate| rate.Value())
+        .ok()
+        .filter(|rate| rate.is_finite() && *rate > 0.0)
+        .unwrap_or(NORMAL_SPEED)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Progress {
     position: Duration,
     duration: Duration,
 }
 
-fn read_progress(timeline: &TimelineProperties, playing: bool) -> Option<Progress> {
+fn read_progress(timeline: &TimelineProperties, playing_at: Option<f64>) -> Option<Progress> {
     let timeline_ticks = TimelineTicks {
         start: timeline.StartTime().ok()?.duration,
         end: timeline.EndTime().ok()?.duration,
         position: timeline.Position().ok()?.duration,
         updated_at: timeline.LastUpdatedTime().ok()?.universal_time,
     };
-    timeline_ticks.progress(now_in_ticks()?, playing)
+    timeline_ticks.progress(now_in_ticks()?, playing_at)
 }
 
 struct TimelineTicks {
@@ -397,24 +419,25 @@ struct TimelineTicks {
 }
 
 impl TimelineTicks {
-    fn progress(&self, now: i64, playing: bool) -> Option<Progress> {
+    fn progress(&self, now: i64, playing_at: Option<f64>) -> Option<Progress> {
         let length = self
             .end
             .checked_sub(self.start)
             .filter(|&length| length > 0)?;
-        let since_update = if playing && self.updated_at > 0 {
-            now.saturating_sub(self.updated_at).max(0)
-        } else {
-            0
-        };
-        let position = self
-            .position
-            .saturating_sub(self.start)
-            .saturating_add(since_update)
-            .clamp(0, length);
+        let played = playing_at
+            .filter(|_| self.updated_at > 0)
+            .map_or(Duration::ZERO, |speed| {
+                played_in(
+                    duration_from_ticks(now.saturating_sub(self.updated_at)),
+                    speed,
+                )
+            });
+        let duration = duration_from_ticks(length);
         Some(Progress {
-            position: duration_from_ticks(position),
-            duration: duration_from_ticks(length),
+            position: duration_from_ticks(self.position.saturating_sub(self.start))
+                .saturating_add(played)
+                .min(duration),
+            duration,
         })
     }
 }
@@ -537,7 +560,7 @@ mod tests {
     #[test]
     fn progress_is_measured_from_the_start_of_the_track() {
         let progress = ticks(5 * SECOND, 65 * SECOND, 35 * SECOND, 0)
-            .progress(0, false)
+            .progress(0, None)
             .unwrap();
         assert_eq!(progress.position, Duration::from_secs(30));
         assert_eq!(progress.duration, Duration::from_secs(60));
@@ -546,26 +569,31 @@ mod tests {
     #[test]
     fn a_playing_track_advances_since_its_last_update() {
         let timeline = ticks(0, 60 * SECOND, 10 * SECOND, 100 * SECOND);
-        let playing = timeline.progress(104 * SECOND, true).unwrap();
+        let playing = timeline.progress(104 * SECOND, Some(1.0)).unwrap();
         assert_eq!(playing.position, Duration::from_secs(14));
-        let paused = timeline.progress(104 * SECOND, false).unwrap();
+        let paused = timeline.progress(104 * SECOND, None).unwrap();
         assert_eq!(paused.position, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_faster_track_advances_at_its_speed() {
+        let timeline = ticks(0, 60 * SECOND, 10 * SECOND, 100 * SECOND);
+        let faster = timeline.progress(104 * SECOND, Some(1.5)).unwrap();
+        assert_eq!(faster.position, Duration::from_secs(16));
     }
 
     #[test]
     fn progress_stays_within_the_track() {
         let timeline = ticks(0, 60 * SECOND, 50 * SECOND, 100 * SECOND);
-        let late = timeline.progress(200 * SECOND, true).unwrap();
+        let late = timeline.progress(200 * SECOND, Some(1.0)).unwrap();
         assert_eq!(late.position, Duration::from_secs(60));
-        let early = ticks(0, 60 * SECOND, -SECOND, 0)
-            .progress(0, false)
-            .unwrap();
+        let early = ticks(0, 60 * SECOND, -SECOND, 0).progress(0, None).unwrap();
         assert_eq!(early.position, Duration::ZERO);
     }
 
     #[test]
     fn a_track_without_length_has_no_progress() {
-        assert_eq!(ticks(0, 0, 0, 0).progress(0, true), None);
+        assert_eq!(ticks(0, 0, 0, 0).progress(0, Some(1.0)), None);
     }
 
     #[test]

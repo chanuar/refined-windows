@@ -225,6 +225,12 @@ impl State {
         }
     }
 
+    fn follow_own_taskbar(&mut self) {
+        if self.presenter.own_taskbar() != self.own_taskbar {
+            self.relayout();
+        }
+    }
+
     fn dock_check_due(&mut self) -> bool {
         if self.fullscreen || self.band_window.is_none() {
             return false;
@@ -238,17 +244,15 @@ impl State {
     }
 
     fn tick(&mut self) {
-        if self.presenter.own_taskbar() != self.own_taskbar {
-            self.relayout();
-        }
         if self.dock_check_due() && self.presenter.dock_outdated() {
             self.refresh_dock();
         }
-        if !self.fullscreen {
+        if self.fullscreen {
+            self.follow_own_taskbar();
+        } else {
             self.wake();
         }
         self.refresh_status();
-        self.refresh_panel();
         self.schedule_tick();
     }
 
@@ -887,6 +891,7 @@ impl State {
     }
 
     fn wake(&mut self) {
+        self.follow_own_taskbar();
         if self.refresh_views() {
             self.relayout();
         }
@@ -1056,7 +1061,7 @@ impl State {
             }
             Action::Toggle(_) => {
                 self.presenter.act(action);
-                self.wake();
+                self.refresh_views();
                 self.relayout();
                 self.refresh_panel();
             }
@@ -1118,7 +1123,6 @@ impl State {
             return;
         };
         self.recording_hotkey = false;
-        self.presenter.hotkey_recording(false);
         self.use_hotkey(hotkey);
         self.refresh_panel();
     }
@@ -1317,6 +1321,9 @@ impl State {
             self.close_panel();
             return;
         };
+        if content == PanelContent::DockMenu {
+            return;
+        }
         if let Some(panel) = self.panel.as_mut()
             && panel.update(&self.glass, scene, &anchor).is_err()
         {

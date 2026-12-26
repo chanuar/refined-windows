@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -11,9 +11,9 @@ use refined_windows_core::time::{Clock, SystemClock, Timestamp};
 use refined_windows_core::usage::{Level, UsageLimits};
 use refined_windows_net::WinHttpTransport;
 use refined_windows_shell::Notifier;
-use refined_windows_sources::claude::ClaudeError;
+use refined_windows_sources::claude::{ClaudeError, UsageReport};
 use refined_windows_sources::codex::{CodexError, CodexLimits, LimitsSource, SourcedLimits};
-use refined_windows_sources::github::{GhCli, GitHubClient, GitHubSnapshot};
+use refined_windows_sources::github::{FetchError, GhCli, GitHubClient, GitHubSnapshot};
 use refined_windows_sources::{claude, codex};
 
 use crate::cache::{self, Cache};
@@ -35,12 +35,13 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 
 const WOKEN_BY_TIMER: usize = 1;
 const WOKEN_BY_DEMAND: usize = 2;
-const WOKEN_BY_SESSIONS: usize = 3;
+const WOKEN_BY_ANSWER: usize = 3;
+const WOKEN_BY_SESSIONS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Update {
     Codex(Reading<UsageLimits>),
-    CodexPlan(String),
+    CodexPlan(Option<String>),
     Claude(Reading<UsageLimits>),
     GitHub(Reading<GitHubSnapshot>),
     Failed(Source, Cause),
@@ -52,6 +53,67 @@ enum Job {
     GitHub,
     Claude,
     ClaudeUsage,
+}
+
+type Client = GitHubClient<WinHttpTransport, GhCli>;
+
+enum Answer {
+    Codex(Result<SourcedLimits, CodexError>),
+    GitHub(GitHubAnswer),
+    ClaudeUsage(Result<UsageReport, ClaudeError>),
+}
+
+struct GitHubAnswer {
+    client: Option<Client>,
+    asked_at: Timestamp,
+    outcome: Result<GitHubSnapshot, Cause>,
+}
+
+struct Queries {
+    running: Vec<Job>,
+    sender: Sender<(Job, Answer)>,
+    answers: Receiver<(Job, Answer)>,
+    answered: Arc<OwnedHandle>,
+}
+
+impl Queries {
+    fn new() -> std::io::Result<Self> {
+        let (sender, answers) = mpsc::channel();
+        Ok(Self {
+            running: Vec::new(),
+            sender,
+            answers,
+            answered: Arc::new(kernel::auto_reset_event()?),
+        })
+    }
+
+    fn is_running(&self, job: Job) -> bool {
+        self.running.contains(&job)
+    }
+
+    fn start(&mut self, job: Job, query: impl FnOnce() -> Answer + Send + 'static) {
+        if self.is_running(job) {
+            return;
+        }
+        let sender = self.sender.clone();
+        let answered = Arc::clone(&self.answered);
+        let started = thread::Builder::new()
+            .name("query".to_owned())
+            .spawn(move || {
+                let _sent = sender.send((job, query()));
+                let _signaled = kernel::signal(&answered);
+            });
+        if started.is_ok() {
+            self.running.push(job);
+        }
+    }
+
+    fn take_answers(&mut self) -> Vec<Answer> {
+        let answers: Vec<(Job, Answer)> = self.answers.try_iter().collect();
+        self.running
+            .retain(|job| !answers.iter().any(|(answered, _)| answered == job));
+        answers.into_iter().map(|(_, answer)| answer).collect()
+    }
 }
 
 pub(crate) struct Demand {
@@ -113,6 +175,7 @@ impl DataThread {
     ) -> std::io::Result<Self> {
         let stop = Arc::new(kernel::manual_reset_event()?);
         let timer = kernel::waitable_timer()?;
+        let queries = Queries::new()?;
         let thread_stop = Arc::clone(&stop);
         let (running, finished) = mpsc::channel();
         let _detached = thread::Builder::new()
@@ -120,13 +183,14 @@ impl DataThread {
             .spawn(move || {
                 let _running: Sender<()> = running;
                 let outbox = Outbox { updates, notifier };
-                Worker::new(folder, outbox, demand).run(&thread_stop, &timer);
+                Worker::new(folder, outbox, demand, queries).run(&thread_stop, &timer);
             })?;
         Ok(Self { stop, finished })
     }
 
     pub(crate) fn stop(self) {
         let _signaled = kernel::signal(&self.stop);
+        refined_windows_sources::stop_children();
         let _ended = self.finished.recv_timeout(STOP_WAIT);
     }
 }
@@ -149,9 +213,11 @@ struct Worker {
     outbox: Outbox,
     cache: Cache,
     scheduler: Scheduler<Job>,
-    github: Option<GitHubClient<WinHttpTransport, GhCli>>,
+    queries: Queries,
+    github: Option<Client>,
     claude_read_at: Option<Timestamp>,
     claude_usage_read_at: Option<Timestamp>,
+    sessions: Option<SessionWatch>,
     session_read_at: Option<Instant>,
     demand: Arc<Demand>,
     limits_wanted: bool,
@@ -189,16 +255,18 @@ fn next_wake(
 }
 
 impl Worker {
-    fn new(folder: PathBuf, outbox: Outbox, demand: Arc<Demand>) -> Self {
+    fn new(folder: PathBuf, outbox: Outbox, demand: Arc<Demand>, queries: Queries) -> Self {
         let cache = Cache::load(&folder.join(cache::FILE_NAME));
         Self {
             folder,
             outbox,
+            claude_read_at: cache.claude.as_ref().map(|reading| reading.read_at),
             cache,
             scheduler: Scheduler::new(),
+            queries,
             github: None,
-            claude_read_at: None,
             claude_usage_read_at: None,
+            sessions: None,
             session_read_at: None,
             limits_wanted: demand.wants_limits(),
             github_wanted: demand.wants_github(),
@@ -207,41 +275,48 @@ impl Worker {
     }
 
     fn run(mut self, stop: &OwnedHandle, timer: &OwnedHandle) {
-        let mut sessions = SessionWatch::start();
         let now = SystemClock.now();
         self.send_cached();
         self.schedule_first_runs(now);
         loop {
+            for answer in self.queries.take_answers() {
+                self.accept(answer);
+            }
             for job in self.scheduler.take_due(SystemClock.now()) {
                 self.run_job(job);
             }
-            if let Some(watch) = &sessions {
-                self.read_session_if_due(&watch.folder);
-            }
+            self.read_session_if_due();
             if !self.arm_next_wake(timer) {
                 return;
             }
-            let panel = &self.demand.changed;
-            let woken = match &sessions {
-                Some(watch) => kernel::wait_for_any(&[stop, timer, panel, &watch.changes]),
-                None => kernel::wait_for_any(&[stop, timer, panel]),
+            let demand = &self.demand.changed;
+            let answered = &*self.queries.answered;
+            let woken = match &self.sessions {
+                Some(watch) => {
+                    kernel::wait_for_any(&[stop, timer, demand, answered, &watch.changes])
+                }
+                None => kernel::wait_for_any(&[stop, timer, demand, answered]),
             };
             match woken {
-                Some(WOKEN_BY_TIMER) => {}
+                Some(WOKEN_BY_TIMER | WOKEN_BY_ANSWER) => {}
                 Some(WOKEN_BY_DEMAND) => self.demand_changed(),
-                Some(WOKEN_BY_SESSIONS) => {
-                    if sessions
-                        .as_ref()
-                        .is_some_and(|watch| watch.changes.rearm().is_ok())
-                    {
-                        self.session_read_at
-                            .get_or_insert_with(|| Instant::now() + SESSION_READ_DEBOUNCE);
-                    } else {
-                        sessions = None;
-                    }
-                }
+                Some(WOKEN_BY_SESSIONS) => self.sessions_changed(),
                 _ => return,
             }
+        }
+    }
+
+    fn sessions_changed(&mut self) {
+        if self
+            .sessions
+            .as_ref()
+            .is_some_and(|watch| watch.changes.rearm().is_ok())
+        {
+            self.session_read_at
+                .get_or_insert_with(|| Instant::now() + SESSION_READ_DEBOUNCE);
+        } else {
+            self.sessions = None;
+            self.session_read_at = None;
         }
     }
 
@@ -259,18 +334,23 @@ impl Worker {
         armed.is_ok()
     }
 
-    fn read_session_if_due(&mut self, folder: &Path) {
+    fn read_session_if_due(&mut self) {
         if self.session_read_at.is_none_or(|at| Instant::now() < at) {
             return;
         }
         self.session_read_at = None;
-        if !self.demand.wants_limits() {
+        let Some(watch) = self
+            .sessions
+            .as_ref()
+            .filter(|_| self.demand.wants_limits())
+        else {
             return;
-        }
-        if let Ok(session) = codex::read_newest_session(folder)
+        };
+        if let Ok(session) = codex::read_newest_session(&watch.folder)
             && self.is_newer_than_cached_codex(session.recorded_at)
         {
-            self.accept_codex(session.limits, session.recorded_at);
+            let plan = plan_name(&session.limits).or_else(|| self.cache.codex_plan.clone());
+            self.accept_codex(session.limits.limits, plan, session.recorded_at);
         }
     }
 
@@ -278,8 +358,10 @@ impl Worker {
         if let Some(reading) = &self.cache.codex {
             self.outbox.send(Update::Codex(reading.clone()));
         }
-        if let Some(plan) = &self.cache.codex_plan {
-            self.outbox.send(Update::CodexPlan(plan.clone()));
+        self.outbox
+            .send(Update::CodexPlan(self.cache.codex_plan.clone()));
+        if let Some(reading) = &self.cache.claude {
+            self.outbox.send(Update::Claude(reading.clone()));
         }
         if let Some(reading) = &self.cache.github {
             self.outbox.send(Update::GitHub(reading.clone()));
@@ -287,8 +369,9 @@ impl Worker {
     }
 
     fn schedule_first_runs(&mut self, now: Timestamp) {
-        let codex_at = first_run(self.cache.codex.as_ref(), Source::Codex, CODEX_EVERY, now);
-        self.scheduler.add(Job::Codex, CODEX_EVERY, codex_at);
+        let codex_every = self.codex_every(self.is_codex_high(now));
+        let codex_at = first_run(self.cache.codex.as_ref(), Source::Codex, codex_every, now);
+        self.scheduler.add(Job::Codex, codex_every, codex_at);
         self.scheduler.add(Job::GitHub, GITHUB_EVERY, now);
         self.scheduler.add(Job::Claude, CLAUDE_EVERY, now);
         self.scheduler
@@ -304,35 +387,60 @@ impl Worker {
             return;
         }
         match job {
-            Job::Codex => self.refresh_codex(),
-            Job::GitHub => self.refresh_github(),
+            Job::Codex => self.ask_codex(),
+            Job::GitHub => self.ask_github(),
             Job::Claude => self.refresh_claude(),
-            Job::ClaudeUsage => self.refresh_claude_usage(),
+            Job::ClaudeUsage => self.ask_claude_usage(),
         }
     }
 
-    fn refresh_codex(&mut self) {
-        match codex::read_limits_with_fallback(SystemClock.now()) {
+    fn accept(&mut self, answer: Answer) {
+        match answer {
+            Answer::Codex(outcome) => self.codex_answered(outcome),
+            Answer::GitHub(answer) => self.github_answered(answer),
+            Answer::ClaudeUsage(outcome) => self.claude_usage_answered(outcome),
+        }
+    }
+
+    fn ask_codex(&mut self) {
+        if self.sessions.is_none() {
+            self.sessions = SessionWatch::start();
+        }
+        self.queries.start(Job::Codex, || {
+            Answer::Codex(codex::read_limits_with_fallback(SystemClock.now()))
+        });
+    }
+
+    fn codex_answered(&mut self, outcome: Result<SourcedLimits, CodexError>) {
+        match outcome {
             Ok(SourcedLimits {
                 limits,
                 read_at,
                 source: LimitsSource::AppServer,
-            }) => self.accept_codex(limits, read_at),
+            }) => {
+                let plan = plan_name(&limits);
+                self.accept_codex(limits.limits, plan, read_at);
+            }
             Ok(SourcedLimits {
                 limits,
                 read_at,
                 source: LimitsSource::SessionFile { app_server_error },
             }) => {
                 if self.is_newer_than_cached_codex(read_at) {
-                    self.accept_codex(limits, read_at);
+                    let plan = plan_name(&limits).or_else(|| self.cache.codex_plan.clone());
+                    self.accept_codex(limits.limits, plan, read_at);
                 } else {
                     self.fail(Source::Codex, Cause::from(&app_server_error));
                 }
             }
             Err(error) => {
+                let now = SystemClock.now();
                 if matches!(error, CodexError::NotInstalled) {
                     self.scheduler
-                        .reschedule(Job::Codex, MISSING_TOOL_EVERY, SystemClock.now());
+                        .reschedule(Job::Codex, MISSING_TOOL_EVERY, now);
+                } else {
+                    let every = self.codex_every(self.is_codex_high(now));
+                    self.scheduler.set_interval(Job::Codex, every, now);
                 }
                 self.fail(Source::Codex, Cause::from(&error));
             }
@@ -344,6 +452,13 @@ impl Worker {
             .codex
             .as_ref()
             .is_none_or(|cached| read_at > cached.read_at)
+    }
+
+    fn is_codex_high(&self, now: Timestamp) -> bool {
+        self.cache
+            .codex
+            .as_ref()
+            .is_some_and(|cached| is_high(&cached.value, now))
     }
 
     fn demand_changed(&mut self) {
@@ -365,13 +480,8 @@ impl Worker {
 
     fn limits_panel_changed(&mut self) {
         let now = SystemClock.now();
-        let high = self
-            .cache
-            .codex
-            .as_ref()
-            .is_some_and(|cached| is_high(&cached.value, now));
-        self.scheduler
-            .set_interval(Job::Codex, self.codex_every(high), now);
+        let every = self.codex_every(self.is_codex_high(now));
+        self.scheduler.set_interval(Job::Codex, every, now);
         let older_than_a_refresh = self
             .cache
             .codex
@@ -410,47 +520,40 @@ impl Worker {
         }
     }
 
-    fn accept_codex(&mut self, read: CodexLimits, read_at: Timestamp) {
-        let CodexLimits { limits, plan } = read;
+    fn accept_codex(&mut self, limits: UsageLimits, plan: Option<String>, read_at: Timestamp) {
         let now = SystemClock.now();
         let every = self.codex_every(is_high(&limits, now));
         self.scheduler.set_interval(Job::Codex, every, now);
         let reading = Reading::new(limits, read_at);
-        let plan = plan.map(|plan| plan.name().to_owned());
         self.cache.codex = Some(reading.clone());
-        if plan.is_some() {
-            self.cache.codex_plan.clone_from(&plan);
-        }
+        self.cache.codex_plan.clone_from(&plan);
         self.save_cache();
         self.outbox.send(Update::Codex(reading));
-        if let Some(plan) = plan {
-            self.outbox.send(Update::CodexPlan(plan));
-        }
+        self.outbox.send(Update::CodexPlan(plan));
     }
 
-    fn refresh_github(&mut self) {
-        if self.github.is_none() {
-            let Ok(transport) = WinHttpTransport::new() else {
-                self.fail(Source::GitHub, Cause::Offline);
-                return;
-            };
-            self.github = Some(GitHubClient::new(transport, GhCli));
-        }
-        let Some(client) = &self.github else {
+    fn ask_github(&mut self) {
+        if self.queries.is_running(Job::GitHub) {
             return;
-        };
-        let asked_at = SystemClock.now();
-        match client.fetch(asked_at) {
-            Ok(fetched) => {
+        }
+        let client = self.github.take();
+        self.queries.start(Job::GitHub, move || {
+            Answer::GitHub(ask_github(client, SystemClock.now()))
+        });
+    }
+
+    fn github_answered(&mut self, answer: GitHubAnswer) {
+        self.github = answer.client;
+        match answer.outcome {
+            Ok(snapshot) => {
                 self.scheduler
                     .set_interval(Job::GitHub, GITHUB_EVERY, SystemClock.now());
-                let reading = Reading::new(fetched.snapshot, asked_at);
+                let reading = Reading::new(snapshot, answer.asked_at);
                 self.cache.github = Some(reading.clone());
                 self.save_cache();
                 self.outbox.send(Update::GitHub(reading));
             }
-            Err(error) => {
-                let cause = Cause::from(&error);
+            Err(cause) => {
                 let every = match cause {
                     Cause::NotInstalled => MISSING_TOOL_EVERY,
                     Cause::Offline => GITHUB_RETRY_OFFLINE,
@@ -469,17 +572,22 @@ impl Worker {
         }
     }
 
-    fn refresh_claude_usage(&mut self) {
-        let Some(executable) = claude::locate_cli() else {
-            self.scheduler
-                .reschedule(Job::ClaudeUsage, MISSING_TOOL_EVERY, SystemClock.now());
-            self.fail(Source::Claude, Cause::NotInstalled);
-            return;
-        };
+    fn ask_claude_usage(&mut self) {
         let working_folder = self.folder.join(CLAUDE_USAGE_FOLDER);
-        match claude::read_usage(&executable, &working_folder, claude::USAGE_TIMEOUT) {
+        self.queries.start(Job::ClaudeUsage, move || {
+            let outcome = claude::locate_cli()
+                .ok_or(ClaudeError::CliNotFound)
+                .and_then(|executable| {
+                    claude::read_usage(&executable, &working_folder, claude::USAGE_TIMEOUT)
+                });
+            Answer::ClaudeUsage(outcome)
+        });
+    }
+
+    fn claude_usage_answered(&mut self, outcome: Result<UsageReport, ClaudeError>) {
+        let now = SystemClock.now();
+        match outcome {
             Ok(report) => {
-                let now = SystemClock.now();
                 self.claude_usage_read_at = Some(now);
                 self.scheduler
                     .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
@@ -491,8 +599,19 @@ impl Worker {
                 }
             }
             Err(error) => {
-                if matches!(error, ClaudeError::UsageNotLocal) {
-                    self.scheduler.remove(Job::ClaudeUsage);
+                match error {
+                    ClaudeError::UsageNotLocal => self.scheduler.remove(Job::ClaudeUsage),
+                    ClaudeError::CliNotFound => {
+                        self.scheduler
+                            .reschedule(Job::ClaudeUsage, MISSING_TOOL_EVERY, now);
+                    }
+                    _ => {
+                        self.scheduler.set_interval(
+                            Job::ClaudeUsage,
+                            self.claude_usage_every(),
+                            now,
+                        );
+                    }
                 }
                 self.fail(Source::Claude, Cause::from(&error));
             }
@@ -502,6 +621,8 @@ impl Worker {
     fn offer_claude(&mut self, reading: Reading<UsageLimits>) {
         if is_newer(reading.read_at, self.claude_read_at) {
             self.claude_read_at = Some(reading.read_at);
+            self.cache.claude = Some(reading.clone());
+            self.save_cache();
             self.outbox.send(Update::Claude(reading));
         }
     }
@@ -519,6 +640,29 @@ impl Worker {
     }
 }
 
+fn ask_github(client: Option<Client>, asked_at: Timestamp) -> GitHubAnswer {
+    let client = client.or_else(|| {
+        WinHttpTransport::new()
+            .ok()
+            .map(|transport| GitHubClient::new(transport, GhCli))
+    });
+    let outcome = client.as_ref().map_or(Err(Cause::Offline), |client| {
+        client
+            .fetch(asked_at)
+            .map(|fetched| fetched.snapshot)
+            .map_err(|error: FetchError| Cause::from(&error))
+    });
+    GitHubAnswer {
+        client,
+        asked_at,
+        outcome,
+    }
+}
+
+fn plan_name(read: &CodexLimits) -> Option<String> {
+    read.plan.as_ref().map(|plan| plan.name().to_owned())
+}
+
 fn first_run<T>(
     cached: Option<&Reading<T>>,
     source: Source,
@@ -527,7 +671,7 @@ fn first_run<T>(
 ) -> Timestamp {
     match cached {
         Some(reading) if reading.freshness(source, now) == Freshness::Fresh => {
-            reading.read_at.plus(every).max(now)
+            reading.read_at.plus(every).clamp(now, now.plus(every))
         }
         _ => now,
     }
@@ -579,6 +723,40 @@ mod tests {
             first_run(Some(&reading), Source::Codex, CODEX_EVERY, at(NOW)),
             at(NOW + 240)
         );
+    }
+
+    #[test]
+    fn a_reading_from_the_future_waits_one_interval_at_most() {
+        let reading = Reading::new((), at(NOW + 86_400));
+        assert_eq!(
+            first_run(Some(&reading), Source::Codex, CODEX_EVERY, at(NOW)),
+            at(NOW + 300)
+        );
+    }
+
+    #[test]
+    fn a_slow_query_does_not_hold_back_the_others() {
+        let mut queries = Queries::new().expect("queries");
+        let (finish, wait) = mpsc::channel::<()>();
+        queries.start(Job::ClaudeUsage, move || {
+            wait.recv().ok();
+            Answer::ClaudeUsage(Err(ClaudeError::CliNotFound))
+        });
+        queries.start(Job::ClaudeUsage, || unreachable!("already running"));
+        queries.start(Job::Codex, || Answer::Codex(Err(CodexError::NotInstalled)));
+
+        assert_eq!(kernel::wait_for_any(&[&*queries.answered]), Some(0));
+        assert!(matches!(
+            queries.take_answers().as_slice(),
+            [Answer::Codex(_)]
+        ));
+        assert!(!queries.is_running(Job::Codex));
+        assert!(queries.is_running(Job::ClaudeUsage));
+
+        finish.send(()).expect("still waiting");
+        assert_eq!(kernel::wait_for_any(&[&*queries.answered]), Some(0));
+        assert_eq!(queries.take_answers().len(), 1);
+        assert!(!queries.is_running(Job::ClaudeUsage));
     }
 
     #[test]

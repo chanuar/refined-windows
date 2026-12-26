@@ -56,7 +56,7 @@ pub(crate) struct MonthStart {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RowList {
-    pub(crate) title: &'static str,
+    pub(crate) title: String,
     pub(crate) rows: Vec<Row>,
     pub(crate) empty: &'static str,
     pub(crate) more: Option<Row>,
@@ -226,7 +226,7 @@ fn lists(column: &mut Column<'_>, left: &[RowList], right: &[RowList]) {
 
 fn row_list(column: &mut Column<'_>, list: &RowList) {
     let palette = column.palette;
-    column.line(list.title, style(13.0, Weight::Semibold, palette.text()));
+    column.line(&list.title, style(13.0, Weight::Semibold, palette.text()));
     if list.rows.is_empty() {
         column.gap(6.0 + 2.0);
         column.line(
@@ -373,7 +373,7 @@ mod tests {
 
     fn list(rows: Vec<Row>) -> RowList {
         RowList {
-            title: "Pendientes de tu revisión",
+            title: "Pendientes de tu revisión".to_owned(),
             rows,
             empty: "Ninguna",
             more: None,

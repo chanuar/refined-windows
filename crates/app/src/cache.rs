@@ -15,6 +15,7 @@ pub(crate) const FILE_NAME: &str = "cache.json";
 pub(crate) struct Cache {
     pub(crate) codex: Option<Reading<UsageLimits>>,
     pub(crate) codex_plan: Option<String>,
+    pub(crate) claude: Option<Reading<UsageLimits>>,
     pub(crate) github: Option<Reading<GitHubSnapshot>>,
 }
 
@@ -24,6 +25,8 @@ struct StoredCache {
     codex: Option<StoredLimits>,
     #[serde(default)]
     codex_plan: Option<String>,
+    #[serde(default)]
+    claude: Option<StoredLimits>,
     github: Option<StoredGitHub>,
 }
 
@@ -71,6 +74,7 @@ impl Cache {
             version: VERSION,
             codex: self.codex.as_ref().map(StoredLimits::from),
             codex_plan: self.codex_plan.clone(),
+            claude: self.claude.as_ref().map(StoredLimits::from),
             github: self.github.as_ref().map(|reading| StoredGitHub {
                 read_at: reading.read_at.unix_seconds(),
                 snapshot: reading.value.clone(),
@@ -84,6 +88,7 @@ impl Cache {
         (stored.version == VERSION).then(|| Self {
             codex: stored.codex.and_then(StoredLimits::restore),
             codex_plan: stored.codex_plan,
+            claude: stored.claude.and_then(StoredLimits::restore),
             github: stored.github.map(|github| {
                 Reading::new(
                     github.snapshot,
@@ -182,6 +187,7 @@ mod tests {
         let cache = Cache {
             codex: Some(limits()),
             codex_plan: Some("Plus".to_owned()),
+            claude: Some(limits()),
             github: Some(github()),
         };
         cache.save(&path).expect("saved");
