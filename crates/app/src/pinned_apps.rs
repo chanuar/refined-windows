@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use refined_windows_core::dock::AppId;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
 };
@@ -15,11 +16,14 @@ use crate::open_windows::{self, AppSource};
 const APPS_FOLDER_PREFIX: &str = "shell:AppsFolder\\";
 const WINDOWS_PINS: &str = r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";
 const MAX_PATH_CHARACTERS: usize = 32_768;
+const PIN_APP_PREFIX: &str = "pin:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PinnedApp {
+    pub(crate) app: AppId,
     pub(crate) launch: String,
     pub(crate) source: AppSource,
+    arguments: String,
 }
 
 pub(crate) fn windows_pins() -> Vec<String> {
@@ -45,33 +49,59 @@ pub(crate) fn windows_pins() -> Vec<String> {
 }
 
 pub(crate) fn resolve_all(launches: &[String]) -> Vec<PinnedApp> {
-    launches
+    let mut pinned: Vec<PinnedApp> = launches
         .iter()
         .filter_map(|launch| resolve(launch))
-        .collect()
+        .collect();
+    tell_apart(&mut pinned);
+    pinned
+}
+
+fn tell_apart(pinned: &mut [PinnedApp]) {
+    for index in 1..pinned.len() {
+        let (earlier, rest) = pinned.split_at_mut(index);
+        let pin = &mut rest[0];
+        let app = pin.app.clone();
+        let mut same_app = earlier
+            .iter()
+            .filter(|other| other.source.app_id().as_ref() == Some(&app))
+            .peekable();
+        if same_app.peek().is_none() {
+            continue;
+        }
+        pin.app = same_app
+            .find(|other| other.arguments == pin.arguments)
+            .map_or_else(
+                || AppId::new(&format!("{PIN_APP_PREFIX}{}", pin.launch)),
+                |twin| twin.app.clone(),
+            );
+    }
 }
 
 fn resolve(launch: &str) -> Option<PinnedApp> {
-    let source = if let Some(user_model_id) = launch.strip_prefix(APPS_FOLDER_PREFIX) {
-        AppSource {
+    let (source, arguments) = if let Some(user_model_id) = launch.strip_prefix(APPS_FOLDER_PREFIX) {
+        let source = AppSource {
             user_model_id: Some(user_model_id.to_owned()),
             executable: None,
-        }
+        };
+        (source, String::new())
     } else if Path::new(launch)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"))
     {
         read_link(launch)?
     } else {
-        AppSource {
+        let source = AppSource {
             user_model_id: None,
             executable: Some(PathBuf::from(launch)),
-        }
+        };
+        (source, String::new())
     };
-    source.app_id()?;
     Some(PinnedApp {
+        app: source.app_id()?,
         launch: launch.to_owned(),
         source,
+        arguments,
     })
 }
 
@@ -107,7 +137,7 @@ fn is_app_host(executable: &Path) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
 }
 
-fn read_link(path: &str) -> Option<AppSource> {
+fn read_link(path: &str) -> Option<(AppSource, String)> {
     // SAFETY: ShellLink is the in-process shell link class; COM is initialized on this thread.
     let link: IShellLinkW =
         unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
@@ -119,19 +149,26 @@ fn read_link(path: &str) -> Option<AppSource> {
     // requested.
     let executable = unsafe { link.GetPath(&mut target, std::ptr::null_mut(), 0) }
         .ok()
-        .map(|()| {
-            let length = target
-                .iter()
-                .position(|&unit| unit == 0)
-                .unwrap_or(target.len());
-            PathBuf::from(String::from_utf16_lossy(&target[..length]))
-        })
+        .map(|()| PathBuf::from(text_until_nul(&target)))
         .filter(|path| !path.as_os_str().is_empty());
+    let mut arguments = vec![0u16; MAX_PATH_CHARACTERS];
+    // SAFETY: `arguments` is writable and its length is passed through the slice.
+    let arguments = unsafe { link.GetArguments(&mut arguments) }
+        .map_or_default(|()| text_until_nul(&arguments).trim().to_owned());
     let store: Option<IPropertyStore> = link.cast().ok();
-    Some(AppSource {
+    let source = AppSource {
         user_model_id: store.and_then(|store| open_windows::stored_user_model_id(&store)),
         executable,
-    })
+    };
+    Some((source, arguments))
+}
+
+fn text_until_nul(units: &[u16]) -> String {
+    let length = units
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..length])
 }
 
 #[cfg(test)]
@@ -146,6 +183,37 @@ mod tests {
             Some("Example.App_abc!Main")
         );
         assert_eq!(pinned.source.executable, None);
+    }
+
+    fn link(name: &str, arguments: &str) -> PinnedApp {
+        let mut pinned = resolve(r"C:\Apps\browser.exe").expect("resolved");
+        pinned.launch = format!(r"C:\Pins\{name}.lnk");
+        arguments.clone_into(&mut pinned.arguments);
+        pinned
+    }
+
+    #[test]
+    fn pins_of_one_executable_with_other_arguments_are_other_apps() {
+        let mut pins = [
+            link("Work", "--profile=work"),
+            link("Home", "--profile=home"),
+            link("Plain", ""),
+        ];
+        tell_apart(&mut pins);
+        assert_eq!(pins[0].app, AppId::new(r"C:\Apps\browser.exe"));
+        assert_eq!(pins[1].app, AppId::new(r"pin:C:\Pins\Home.lnk"));
+        assert_eq!(pins[2].app, AppId::new(r"pin:C:\Pins\Plain.lnk"));
+    }
+
+    #[test]
+    fn pins_that_start_the_same_thing_are_one_app() {
+        let mut pins = [
+            link("First", "--profile=work"),
+            link("Second", "--profile=home"),
+            link("Copy", "--profile=home"),
+        ];
+        tell_apart(&mut pins);
+        assert_eq!(pins[1].app, pins[2].app);
     }
 
     #[test]
