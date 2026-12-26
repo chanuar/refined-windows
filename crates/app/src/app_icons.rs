@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::Arc;
 
@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::HSTRING;
 
+use crate::dock_loader::{DockLoader, Loaded, Request};
 use crate::open_windows::{self, AppSource};
 use crate::package_logo;
 
@@ -30,22 +31,71 @@ const ICON_REQUEST_MS: u32 = 100;
 pub(crate) struct AppIcons {
     cache: HashMap<AppId, Option<Artwork>>,
     window_cache: HashMap<WindowId, Option<Artwork>>,
+    pending_apps: HashSet<AppId>,
+    pending_windows: HashSet<WindowId>,
 }
 
 impl AppIcons {
-    pub(crate) fn icon(&mut self, app: &AppId, source: &AppSource) -> Option<Artwork> {
-        self.cache
-            .entry(app.clone())
-            .or_insert_with(|| load(source))
-            .clone()
+    pub(crate) fn icon(
+        &mut self,
+        app: &AppId,
+        source: &AppSource,
+        loader: Option<&DockLoader>,
+    ) -> Option<Artwork> {
+        if let Some(icon) = self.cache.get(app) {
+            return icon.clone();
+        }
+        if self.pending_apps.contains(app) {
+            return None;
+        }
+        if loader
+            .is_some_and(|loader| loader.request(Request::AppIcon(app.clone(), source.clone())))
+        {
+            self.pending_apps.insert(app.clone());
+            return None;
+        }
+        let icon = load(source);
+        self.cache.insert(app.clone(), icon.clone());
+        icon
     }
 
-    pub(crate) fn window_icon(&mut self, window: WindowId) -> Option<Artwork> {
-        self.window_cache
-            .entry(window)
-            .or_insert_with(|| icon_of_window(open_windows::window_of(window)))
-            .clone()
+    pub(crate) fn window_icon(
+        &mut self,
+        window: WindowId,
+        loader: Option<&DockLoader>,
+    ) -> Option<Artwork> {
+        if let Some(icon) = self.window_cache.get(&window) {
+            return icon.clone();
+        }
+        if self.pending_windows.contains(&window) {
+            return None;
+        }
+        if loader.is_some_and(|loader| loader.request(Request::WindowIcon(window))) {
+            self.pending_windows.insert(window);
+            return None;
+        }
+        let icon = load_window(window);
+        self.window_cache.insert(window, icon.clone());
+        icon
     }
+
+    pub(crate) fn accept(&mut self, loaded: Loaded) {
+        match loaded {
+            Loaded::AppIcon(app, icon) => {
+                self.pending_apps.remove(&app);
+                self.cache.insert(app, icon);
+            }
+            Loaded::WindowIcon(window, icon) => {
+                self.pending_windows.remove(&window);
+                self.window_cache.insert(window, icon);
+            }
+            Loaded::Pins(_) => {}
+        }
+    }
+}
+
+pub(crate) fn load_window(window: WindowId) -> Option<Artwork> {
+    icon_of_window(open_windows::window_of(window))
 }
 
 fn icon_of_window(window: HWND) -> Option<Artwork> {
@@ -123,7 +173,7 @@ fn apply_mask(pixels: &mut [u8], mask: &[u8]) {
     }
 }
 
-fn load(source: &AppSource) -> Option<Artwork> {
+pub(crate) fn load(source: &AppSource) -> Option<Artwork> {
     let pixels = u32::try_from(ICON_PIXELS).unwrap_or(48);
     let store_logo = source
         .user_model_id
