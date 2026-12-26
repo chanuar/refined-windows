@@ -117,7 +117,10 @@ function Find-CodexChild([int]$ParentId) {
     Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
 }
 
-$app = Get-Process -Name $AppName -ErrorAction SilentlyContinue | Select-Object -First 1
+$appProcess = Get-CimInstance -ClassName Win32_Process -Filter "Name = '$AppName.exe'" |
+    Where-Object { $_.CommandLine -notmatch '\sguard\s' } |
+    Select-Object -First 1
+$app = if ($appProcess) { Get-Process -Id $appProcess.ProcessId -ErrorAction SilentlyContinue }
 if ($null -eq $app) {
     [Console]::Error.WriteLine("$AppName is not running. Start the app, then run this script again.")
     exit 1
