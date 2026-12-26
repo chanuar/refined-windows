@@ -73,6 +73,8 @@ const NO_CHECKS_ALPHA: u8 = 89;
 const CLAUDE_ORIGIN: &str = "Llegan desde Claude Code o la app de Claude";
 const NONE_IN_RECENT_REPOSITORIES: &str = "Ninguna en 7 días en tus repos recientes";
 const FIVE_HOURS: std::time::Duration = std::time::Duration::from_hours(5);
+const DAY: std::time::Duration = std::time::Duration::from_hours(24);
+const HALF_DAY: std::time::Duration = std::time::Duration::from_hours(12);
 
 const PILL_SWITCHES: [(usize, &str, &str); 4] = [
     (GITHUB_PILL, "github", "GitHub"),
@@ -366,7 +368,7 @@ impl<C: Clock> AppPresenter<C> {
                 {
                     let label = match kind {
                         WindowKind::Short => short_label(&window),
-                        WindowKind::Weekly => "Semana",
+                        WindowKind::Weekly => long_label(&window),
                     };
                     sender.notify(alert, label, now, &self.alerts);
                 }
@@ -1111,7 +1113,10 @@ fn window_rows(
         .value
         .short
         .map(|window| (short_label(&window), window));
-    let weekly = reading.value.weekly.map(|window| ("Semana", window));
+    let weekly = reading
+        .value
+        .weekly
+        .map(|window| (long_label(&window), window));
     short
         .into_iter()
         .chain(weekly)
@@ -1125,6 +1130,11 @@ fn short_label(window: &UsageWindow) -> &'static str {
     } else {
         "Ventana corta"
     }
+}
+
+fn long_label(window: &UsageWindow) -> &'static str {
+    let days = (window.length + HALF_DAY).as_secs() / DAY.as_secs();
+    if days == 7 { "Semana" } else { "Ventana larga" }
 }
 
 fn window_row(
@@ -1507,6 +1517,18 @@ mod tests {
             "Límites de uso: Codex sin datos, Claude 0 por ciento"
         );
         assert!(panel(&view).contains(&"Sin uso todavía".to_owned()));
+    }
+
+    #[test]
+    fn only_a_window_of_seven_days_is_called_a_week() {
+        let window = |minutes| UsageWindow {
+            used: Percent::ZERO,
+            length: Duration::from_mins(minutes),
+            resets_at: None,
+        };
+        assert_eq!(long_label(&window(10_080)), "Semana");
+        assert_eq!(long_label(&window(10_079)), "Semana");
+        assert_eq!(long_label(&window(43_200)), "Ventana larga");
     }
 
     #[test]

@@ -5,6 +5,7 @@ use refined_windows_core::usage::{Percent, UsageLimits, UsageWindow};
 use serde::Deserialize;
 
 use super::CodexError;
+use super::windows::sorted_by_length;
 
 const SIGNED_OUT_MESSAGE: &str = "authentication required";
 
@@ -127,14 +128,14 @@ struct RateLimitWindow {
 impl From<RateLimitSnapshot> for CodexLimits {
     fn from(snapshot: RateLimitSnapshot) -> Self {
         Self {
-            limits: UsageLimits {
-                short: snapshot
+            limits: sorted_by_length(
+                snapshot
                     .primary
                     .and_then(RateLimitWindow::into_usage_window),
-                weekly: snapshot
+                snapshot
                     .secondary
                     .and_then(RateLimitWindow::into_usage_window),
-            },
+            ),
             plan: snapshot.plan_type.as_deref().and_then(Plan::from_wire_name),
         }
     }
@@ -200,6 +201,18 @@ mod tests {
                 plan: Some(Plan::Plus),
             }
         );
+    }
+
+    #[test]
+    fn a_weekly_window_sent_first_is_still_the_weekly_one() {
+        let json = response_with_snapshot(
+            r#"{"primary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1900500000},"secondary":null}"#,
+        );
+        let limits = parse_rate_limits_response(&json)
+            .expect("valid response")
+            .limits;
+        assert_eq!(limits.short, None);
+        assert_eq!(limits.weekly, Some(window(12.0, 10_080, 1_900_500_000)));
     }
 
     #[test]
