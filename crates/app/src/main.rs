@@ -78,6 +78,7 @@ fn main() -> ExitCode {
         (Some("statusline"), Some("install")) => claude_setup::install_command(),
         (Some("statusline"), Some("uninstall")) => claude_setup::uninstall_command(),
         (Some("restore-taskbar"), None) => taskbar_guard::restore(),
+        (Some(taskbar_guard::LAUNCH_COMMAND), Some(parent)) => taskbar_guard::launch(parent),
         (Some(taskbar_guard::COMMAND), Some(parent)) => taskbar_guard::run(parent),
         _ => ExitCode::from(2),
     }
