@@ -37,6 +37,7 @@ pub(crate) struct PillWindow {
     visual: PillVisual,
     hwnd: HWND,
     shown_at: Option<Placement>,
+    visible: bool,
     drawn_at: Option<Placement>,
 }
 
@@ -79,6 +80,7 @@ impl PillWindow {
             visual: PillVisual::new(glass, hwnd)?,
             hwnd,
             shown_at: None,
+            visible: false,
             drawn_at: None,
         })
     }
@@ -106,6 +108,7 @@ impl PillWindow {
             )
         };
         self.shown_at = moved.is_ok().then_some(placement);
+        self.visible |= moved.is_ok();
     }
 
     fn redraw_if_needed(&mut self, glass: &Glass, placement: Placement) {
@@ -185,7 +188,7 @@ impl PillWindow {
     }
 
     pub(crate) fn hide(&mut self) {
-        if self.shown_at.is_none() {
+        if !self.visible {
             return;
         }
         // SAFETY: `hwnd` is a window owned by this thread.
@@ -201,6 +204,7 @@ impl PillWindow {
             )
         };
         self.shown_at = None;
+        self.visible = false;
     }
 }
 
