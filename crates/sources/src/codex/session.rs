@@ -8,6 +8,7 @@ use super::response::Plan;
 use super::{CodexError, CodexLimits};
 
 const TOKEN_COUNT_EVENT: &str = "token_count";
+const MAIN_LIMIT: &str = "codex";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionLimits {
@@ -29,7 +30,7 @@ fn parse_limits_line(line: &[u8]) -> Option<SessionLimits> {
         return None;
     }
     let recorded_at = parse_utc_timestamp(&line.timestamp?)?;
-    let rate_limits = payload.rate_limits?;
+    let rate_limits = payload.rate_limits.filter(SessionRateLimits::is_main)?;
     let limits = UsageLimits {
         short: rate_limits
             .primary
@@ -68,9 +69,16 @@ struct EventPayload {
 
 #[derive(Deserialize)]
 struct SessionRateLimits {
+    limit_id: Option<String>,
     primary: Option<SessionWindow>,
     secondary: Option<SessionWindow>,
     plan_type: Option<String>,
+}
+
+impl SessionRateLimits {
+    fn is_main(&self) -> bool {
+        self.limit_id.as_deref().is_none_or(|id| id == MAIN_LIMIT)
+    }
 }
 
 #[derive(Deserialize)]
@@ -214,6 +222,21 @@ mod tests {
                 },
                 recorded_at: Timestamp::from_unix_seconds(RECORDED_AT_SECONDS),
             }
+        );
+    }
+
+    #[test]
+    fn entries_of_another_limit_are_skipped() {
+        let other =
+            current_limits(90, 80).replace(r#""limit_id":"codex""#, r#""limit_id":"other""#);
+        let tail = tail_of(&[
+            token_count_line(RECORDED_AT, &current_limits(40, 7)),
+            token_count_line("2030-03-17T09:16:00Z", &other),
+        ]);
+        let parsed = parse_session_tail(&tail).expect("limits in tail");
+        assert_eq!(
+            parsed.limits.limits.short,
+            Some(window(40.0, 300, 1_900_070_000))
         );
     }
 
