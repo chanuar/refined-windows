@@ -1,0 +1,451 @@
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+use crate::taskbar_automation::{ActionOutcome, TaskbarAutomation, TaskbarButton, TrayAction};
+use crate::tray_items::{TrayItem, TrayScanner, area_of_icon};
+use crate::tray_registry::TrayKey;
+use crate::unread_badges::{BadgeReader, Badges};
+
+const BADGES_EVERY: Duration = Duration::from_secs(5);
+const TRAY_EVERY: Duration = Duration::from_secs(10);
+const SETTLE: Duration = Duration::from_millis(300);
+const SHORTEST_GAP: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TaskbarReading {
+    pub(crate) tray: Vec<TrayItem>,
+    pub(crate) badges: Badges,
+}
+
+enum Request {
+    SetVisible(bool),
+    ReadSoon,
+    Act(TrayAction, TrayKey),
+}
+
+pub(crate) struct TaskbarReader {
+    requests: Sender<Request>,
+    latest: Arc<Mutex<Arc<TaskbarReading>>>,
+}
+
+impl TaskbarReader {
+    pub(crate) fn start(on_change: impl Fn() + Send + 'static) -> Option<Self> {
+        let (requests, inbox) = mpsc::channel();
+        let latest = Arc::new(Mutex::new(Arc::default()));
+        let published = Arc::clone(&latest);
+        thread::Builder::new()
+            .name("taskbar-reader".to_owned())
+            .spawn(move || {
+                // SAFETY: COM is initialized once for this thread and uninitialized below, after
+                // every COM object used here has been dropped.
+                let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+                if let Ok(automation) = TaskbarAutomation::new() {
+                    Worker::new(automation, published, on_change).run(&inbox);
+                }
+                if initialized {
+                    // SAFETY: pairs with the successful CoInitializeEx above on this thread.
+                    unsafe { CoUninitialize() };
+                }
+            })
+            .ok()?;
+        Some(Self { requests, latest })
+    }
+
+    pub(crate) fn set_visible(&self, visible: bool) {
+        self.send(Request::SetVisible(visible));
+    }
+
+    pub(crate) fn read_soon(&self) {
+        self.send(Request::ReadSoon);
+    }
+
+    pub(crate) fn act(&self, action: TrayAction, icon: TrayKey) {
+        self.send(Request::Act(action, icon));
+    }
+
+    pub(crate) fn latest(&self) -> Arc<TaskbarReading> {
+        Arc::clone(&self.latest.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn send(&self, request: Request) {
+        let _sent = self.requests.send(request);
+    }
+}
+
+struct Worker<F> {
+    automation: TaskbarAutomation,
+    badges: BadgeReader,
+    tray: TrayScanner,
+    schedule: Schedule,
+    published: Arc<Mutex<Arc<TaskbarReading>>>,
+    on_change: F,
+}
+
+impl<F: Fn()> Worker<F> {
+    fn new(
+        automation: TaskbarAutomation,
+        published: Arc<Mutex<Arc<TaskbarReading>>>,
+        on_change: F,
+    ) -> Self {
+        Self {
+            automation,
+            badges: BadgeReader::default(),
+            tray: TrayScanner::default(),
+            schedule: Schedule::default(),
+            published,
+            on_change,
+        }
+    }
+
+    fn run(mut self, inbox: &Receiver<Request>) {
+        while let Some(request) = next_request(inbox, self.schedule.wait(Instant::now())) {
+            match request {
+                Some(Request::SetVisible(visible)) => {
+                    self.schedule.set_visible(visible, Instant::now());
+                }
+                Some(Request::ReadSoon) => self.schedule.read_soon(Instant::now()),
+                Some(Request::Act(action, icon)) => {
+                    let _outcome = self.act(action, &icon);
+                }
+                None => self.read(),
+            }
+        }
+    }
+
+    fn act(&self, action: TrayAction, icon: &TrayKey) -> ActionOutcome {
+        self.tray
+            .handle_of(icon)
+            .map_or(ActionOutcome::IconNotFound, |handle| {
+                self.automation.act(action, || area_of_icon(handle))
+            })
+    }
+
+    fn read(&mut self) {
+        let due = self.schedule.start_reading(Instant::now());
+        let Some(buttons) = self.automation.buttons() else {
+            return;
+        };
+        let previous = Arc::clone(
+            &self
+                .published
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let reading = self.reading_from(&buttons, due, &previous);
+        if reading == *previous {
+            return;
+        }
+        *self
+            .published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(reading);
+        (self.on_change)();
+    }
+
+    fn reading_from(
+        &mut self,
+        buttons: &[TaskbarButton],
+        due: Due,
+        previous: &TaskbarReading,
+    ) -> TaskbarReading {
+        let scanned = match due {
+            Due::Badges => None,
+            Due::BadgesAndTray => self.tray.scan(buttons),
+        };
+        TaskbarReading {
+            tray: scanned.unwrap_or_else(|| previous.tray.clone()),
+            badges: self.badges.badges(buttons),
+        }
+    }
+}
+
+#[expect(
+    clippy::option_option,
+    reason = "the outer level is the end of the channel and the inner one a timeout"
+)]
+fn next_request(inbox: &Receiver<Request>, wait: Option<Duration>) -> Option<Option<Request>> {
+    let Some(wait) = wait else {
+        return inbox.recv().ok().map(Some);
+    };
+    match inbox.recv_timeout(wait) {
+        Ok(request) => Some(Some(request)),
+        Err(RecvTimeoutError::Timeout) => Some(None),
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    Badges,
+    BadgesAndTray,
+}
+
+#[derive(Debug, Default)]
+struct Schedule {
+    visible: bool,
+    next_read: Option<Instant>,
+    last_read: Option<Instant>,
+    last_tray: Option<Instant>,
+}
+
+impl Schedule {
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        let next = self.next_read.filter(|_| self.visible)?;
+        Some(next.saturating_duration_since(now))
+    }
+
+    fn set_visible(&mut self, visible: bool, now: Instant) {
+        if visible && !self.visible {
+            self.next_read = Some(now);
+            self.last_tray = None;
+        }
+        self.visible = visible;
+    }
+
+    fn read_soon(&mut self, now: Instant) {
+        let settled = now + SETTLE;
+        let earliest = self
+            .last_read
+            .map_or(settled, |last| settled.max(last + SHORTEST_GAP));
+        self.next_read = Some(self.next_read.map_or(earliest, |next| next.min(earliest)));
+        self.last_tray = None;
+    }
+
+    fn start_reading(&mut self, now: Instant) -> Due {
+        self.last_read = Some(now);
+        self.next_read = Some(now + BADGES_EVERY);
+        let tray_is_fresh = self
+            .last_tray
+            .is_some_and(|last| now.duration_since(last) < TRAY_EVERY);
+        if tray_is_fresh {
+            return Due::Badges;
+        }
+        self.last_tray = Some(now);
+        Due::BadgesAndTray
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn nothing_is_read_until_the_bar_is_visible() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        assert_eq!(schedule.wait(now), None);
+        schedule.read_soon(now);
+        assert_eq!(schedule.wait(now), None);
+        schedule.set_visible(true, now);
+        assert_eq!(schedule.wait(now), Some(Duration::ZERO));
+        schedule.set_visible(false, now);
+        assert_eq!(schedule.wait(now), None);
+    }
+
+    #[test]
+    fn showing_the_bar_again_reads_everything_at_once() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.set_visible(true, now);
+        schedule.start_reading(now);
+        schedule.set_visible(false, now + SECOND);
+        schedule.set_visible(true, now + 2 * SECOND);
+        assert_eq!(schedule.wait(now + 2 * SECOND), Some(Duration::ZERO));
+        assert_eq!(schedule.start_reading(now + 2 * SECOND), Due::BadgesAndTray);
+    }
+
+    #[test]
+    fn badges_are_read_more_often_than_the_tray() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.set_visible(true, now);
+        assert_eq!(schedule.start_reading(now), Due::BadgesAndTray);
+        assert_eq!(schedule.wait(now), Some(BADGES_EVERY));
+        assert_eq!(schedule.start_reading(now + BADGES_EVERY), Due::Badges);
+        assert_eq!(schedule.start_reading(now + TRAY_EVERY), Due::BadgesAndTray);
+    }
+
+    #[test]
+    fn a_change_is_read_once_it_settles() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.set_visible(true, now);
+        schedule.start_reading(now);
+        let changed = now + 2 * SECOND;
+        schedule.read_soon(changed);
+        schedule.read_soon(changed + SETTLE / 2);
+        assert_eq!(schedule.wait(changed), Some(SETTLE));
+        assert_eq!(schedule.start_reading(changed + SETTLE), Due::BadgesAndTray);
+    }
+
+    #[test]
+    fn a_stream_of_changes_keeps_a_gap_between_reads() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.set_visible(true, now);
+        schedule.start_reading(now);
+        schedule.read_soon(now);
+        assert_eq!(schedule.wait(now), Some(SHORTEST_GAP));
+    }
+
+    #[test]
+    fn a_change_never_delays_a_read_that_is_already_due() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.set_visible(true, now);
+        schedule.start_reading(now);
+        let almost_due = now + 4 * SECOND + SETTLE * 3;
+        let left = schedule.wait(almost_due);
+        schedule.read_soon(almost_due);
+        assert_eq!(schedule.wait(almost_due), left);
+    }
+
+    #[test]
+    fn dropping_the_reader_ends_its_worker() {
+        let (alive, ended) = mpsc::channel::<()>();
+        let reader = TaskbarReader::start(move || {
+            let _alive = &alive;
+        })
+        .expect("reader thread");
+        reader.read_soon();
+        assert_eq!(*reader.latest(), TaskbarReading::default());
+        drop(reader);
+        assert_eq!(
+            ended.recv_timeout(Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected)
+        );
+    }
+
+    fn cpu_time(process: u32) -> Duration {
+        use windows::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: the handle is only used below and closed before returning.
+        let handle =
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) }.unwrap();
+        let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: the handle is open and every pointer is a valid out pointer.
+        unsafe {
+            GetProcessTimes(
+                handle,
+                &raw mut created,
+                &raw mut exited,
+                &raw mut kernel,
+                &raw mut user,
+            )
+        }
+        .unwrap();
+        // SAFETY: the handle is open and not used afterwards.
+        unsafe { CloseHandle(handle) }.unwrap();
+        let ticks =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+    }
+
+    fn explorer() -> u32 {
+        crate::open_windows::process_of(crate::taskbar_automation::responsive_taskbar().unwrap())
+    }
+
+    fn print_cost(what: &str, work: impl FnOnce()) {
+        let explorer = explorer();
+        let (own_before, explorer_before) = (cpu_time(std::process::id()), cpu_time(explorer));
+        let started = Instant::now();
+        work();
+        println!(
+            "{what}: {:?} elapsed, {:?} own CPU, {:?} explorer CPU",
+            started.elapsed(),
+            cpu_time(std::process::id()).saturating_sub(own_before),
+            cpu_time(explorer).saturating_sub(explorer_before),
+        );
+    }
+
+    #[test]
+    #[ignore = "reads the taskbar of this machine for more than a minute"]
+    fn reports_the_tray_the_badges_and_their_cost() {
+        const REPEATS: u32 = 50;
+        thread::spawn(|| {
+            // SAFETY: this thread enters the multithreaded apartment once and ends right after.
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+            let automation = TaskbarAutomation::new().unwrap();
+            let mut badges = BadgeReader::default();
+            let mut tray = TrayScanner::default();
+            print_cost("first read", || {
+                let buttons = automation.buttons().unwrap();
+                println!("badges: {:?}", badges.badges(&buttons));
+                for item in tray.scan(&buttons).unwrap() {
+                    println!(
+                        "{} {:?} image of {:?} bytes, promoted: {}",
+                        item.key.0,
+                        item.name,
+                        item.image.map(|image| image.len()),
+                        item.promoted
+                    );
+                }
+            });
+            let buttons = automation.buttons().unwrap();
+            print_cost("50 badge reads", || {
+                for _ in 0..REPEATS {
+                    badges.badges(&automation.buttons().unwrap());
+                }
+            });
+            print_cost("50 tray scans", || {
+                for _ in 0..REPEATS {
+                    tray.scan(&buttons).unwrap();
+                }
+            });
+        })
+        .join()
+        .unwrap();
+        print_cost("30 s without the reader", || {
+            thread::sleep(Duration::from_secs(30));
+        });
+        let (sender, changes) = mpsc::channel();
+        let reader = TaskbarReader::start(move || {
+            let _sent = sender.send(());
+        })
+        .unwrap();
+        reader.set_visible(true);
+        changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        print_cost("30 s with the reader", || {
+            thread::sleep(Duration::from_secs(30));
+        });
+        reader.set_visible(false);
+        print_cost("10 s hidden", || thread::sleep(Duration::from_secs(10)));
+        println!(
+            "{} tray items, {} more changes",
+            reader.latest().tray.len(),
+            changes.try_iter().count()
+        );
+    }
+
+    #[test]
+    #[ignore = "activates a real tray icon: set TRAY_ICON to its key and TRAY_ACTION to press or menu"]
+    fn activates_the_chosen_tray_icon() {
+        let icon = TrayKey(std::env::var("TRAY_ICON").unwrap());
+        let action = match std::env::var("TRAY_ACTION").unwrap().as_str() {
+            "press" => TrayAction::Press,
+            "menu" => TrayAction::ShowMenu,
+            other => panic!("unknown action {other}"),
+        };
+        // SAFETY: this thread enters the multithreaded apartment once and ends with the test.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let mut worker = Worker::new(TaskbarAutomation::new().unwrap(), Arc::default(), || {});
+        worker.schedule.set_visible(true, Instant::now());
+        worker.read();
+        assert_eq!(worker.act(action, &icon), ActionOutcome::Done);
+    }
+
+    #[test]
+    fn acting_on_an_unknown_icon_does_nothing() {
+        let reader = TaskbarReader::start(|| {}).expect("reader thread");
+        reader.act(TrayAction::Press, TrayKey("missing".to_owned()));
+        assert_eq!(*reader.latest(), TaskbarReading::default());
+    }
+}
