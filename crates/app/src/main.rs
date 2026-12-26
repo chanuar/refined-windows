@@ -59,6 +59,11 @@ mod tray_items;
     expect(dead_code, reason = "the taskbar UI does not show it yet")
 )]
 mod tray_registry;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the taskbar UI does not show it yet")
+)]
+mod unread_badges;
 mod usage_alerts;
 mod view;
 
