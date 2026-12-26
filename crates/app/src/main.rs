@@ -7,6 +7,11 @@ mod format;
 mod github_panel;
 mod kernel;
 mod local_time;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the media pill is not wired yet")
+)]
+mod media;
 mod panel_scenes;
 mod paths;
 mod pill_scenes;

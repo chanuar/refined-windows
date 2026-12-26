@@ -19,6 +19,11 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 windows = { workspace = true, features = [
+  "ApplicationModel",
+  "Foundation",
+  "Graphics_Imaging",
+  "Media_Control",
+  "Storage_Streams",
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Registry",
@@ -27,4 +32,8 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-windows = { workspace = true, features = ["Win32_System_SystemInformation"] }
+windows = { workspace = true, features = [
+  "Win32_System_ProcessStatus",
+  "Win32_System_SystemInformation",
+  "Win32_System_WinRT",
+] }
