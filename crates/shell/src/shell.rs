@@ -1865,10 +1865,13 @@ fn timer_fired(control: HWND, timer: usize) {
             state.refresh_dock();
             state.refresh_fullscreen();
         }),
-        RELAYOUT_TIMER | DISPLAY_SETTLE_TIMER => with_state(|state| {
-            state.sync_autohide();
-            state.relayout();
-        }),
+        RELAYOUT_TIMER | DISPLAY_SETTLE_TIMER => {
+            with_state(|state| {
+                state.sync_autohide();
+                state.relayout();
+            });
+            schedule_dock_refresh(control);
+        }
         AUTOHIDE_TIMER => with_state(State::hide_check_due),
         SLIDE_TIMER => with_state(State::slide_finished),
         PREVIEW_SHOW_TIMER | PREVIEW_HIDE_TIMER => {
