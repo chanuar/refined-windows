@@ -39,6 +39,10 @@ pub trait Presenter {
     fn own_taskbar(&self) -> bool {
         false
     }
+
+    fn dock(&mut self, _metrics: &dyn TextMetrics, _flashing: &[u64]) -> Option<PillView> {
+        None
+    }
 }
 
 pub struct Pills<'a> {

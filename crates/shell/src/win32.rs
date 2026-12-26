@@ -1,10 +1,10 @@
-use windows::Win32::Foundation::{HINSTANCE, RECT};
+use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, IDC_ARROW, LoadCursorW, MSG, RegisterClassW, SW_SHOWNORMAL,
-    WNDCLASSW, WNDPROC,
+    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowTextW, IDC_ARROW, LoadCursorW,
+    MSG, RegisterClassW, SW_SHOWNORMAL, WNDCLASSW, WNDPROC,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
@@ -51,6 +51,20 @@ pub(crate) fn run_message_loop() -> Result<()> {
         // SAFETY: `message` was just filled in by GetMessageW.
         unsafe { DispatchMessageW(&raw const message) };
     }
+}
+
+pub(crate) fn window_title(window: HWND) -> String {
+    let mut title = [0u16; 256];
+    // SAFETY: `title` is a writable buffer whose length is passed through the slice; a closed
+    // window reads as empty.
+    let length = unsafe { GetWindowTextW(window, &mut title) };
+    String::from_utf16_lossy(&title[..usize::try_from(length).unwrap_or_default()])
+}
+
+pub(crate) fn is_foreground(window: HWND) -> bool {
+    // SAFETY: GetForegroundWindow has no preconditions.
+    let foreground = unsafe { GetForegroundWindow() };
+    foreground == window
 }
 
 pub(crate) const fn rect_from_win32(rect: RECT) -> Rect {

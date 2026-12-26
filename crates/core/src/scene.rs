@@ -1,3 +1,4 @@
+use crate::dock::DockCommand;
 use crate::media::{Artwork, MediaCommand};
 use crate::preferences::Preference;
 
@@ -142,6 +143,7 @@ pub enum Action {
     RecordHotkey,
     Quit,
     Media(MediaCommand),
+    Dock(DockCommand),
 }
 
 #[derive(Debug, Clone, PartialEq)]

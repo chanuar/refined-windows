@@ -1,0 +1,258 @@
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+
+use refined_windows_core::dock::{AppId, DockWindow, WindowId, WindowTraits};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
+
+const SHELL_CLASSES: [&str; 4] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+];
+const MAX_PATH_CHARACTERS: usize = 32_768;
+const EXPLORER_USER_MODEL_ID: &str = "Microsoft.Windows.Explorer";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AppSource {
+    pub(crate) user_model_id: Option<String>,
+    pub(crate) executable: Option<PathBuf>,
+}
+
+impl AppSource {
+    pub(crate) fn app_id(&self) -> Option<AppId> {
+        self.user_model_id.as_deref().map(AppId::new).or_else(|| {
+            self.executable
+                .as_deref()
+                .and_then(|path| path.to_str())
+                .map(AppId::new)
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct OpenWindow {
+    pub(crate) dock: DockWindow,
+    pub(crate) source: AppSource,
+}
+
+pub(crate) fn open_windows() -> Vec<OpenWindow> {
+    let mut handles: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` only runs during this call and receives a pointer to `handles`, which
+    // outlives it.
+    let _listed = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut handles) as isize)) };
+    let own_process = std::process::id();
+    handles
+        .into_iter()
+        .filter_map(|window| describe(window, own_process))
+        .collect()
+}
+
+pub(crate) fn foreground() -> Option<WindowId> {
+    // SAFETY: GetForegroundWindow has no preconditions and may return a null handle.
+    let window = unsafe { GetForegroundWindow() };
+    (!window.is_invalid()).then(|| id_of(window))
+}
+
+pub(crate) fn activate(id: WindowId) {
+    let window = window_of(id);
+    // SAFETY: IsIconic only reads from the handle.
+    if unsafe { IsIconic(window) }.as_bool() {
+        // SAFETY: ShowWindow only acts on the handle; a closed window makes it fail.
+        let _restored = unsafe { ShowWindow(window, SW_RESTORE) };
+    }
+    // SAFETY: SetForegroundWindow only acts on the handle; a closed window makes it fail.
+    let _activated = unsafe { SetForegroundWindow(window) };
+}
+
+pub(crate) fn minimize(id: WindowId) {
+    // SAFETY: ShowWindow only acts on the handle; a closed window makes it fail.
+    let _minimized = unsafe { ShowWindow(window_of(id), SW_MINIMIZE) };
+}
+
+pub(crate) fn launch(target: &str) {
+    // SAFETY: every string outlives the call and no parent window or directory is passed.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(target),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+extern "system" fn collect(window: HWND, handles: LPARAM) -> BOOL {
+    // SAFETY: `handles` carries the pointer to the vector `open_windows` passed to EnumWindows,
+    // which is alive and not otherwise borrowed while the enumeration runs.
+    let handles = unsafe { &mut *(handles.0 as *mut Vec<HWND>) };
+    handles.push(window);
+    BOOL::from(true)
+}
+
+fn describe(window: HWND, own_process: u32) -> Option<OpenWindow> {
+    if !traits_of(window).shows_in_taskbar() || SHELL_CLASSES.contains(&class_of(window).as_str()) {
+        return None;
+    }
+    let process = process_of(window);
+    if process == own_process {
+        return None;
+    }
+    let executable = executable(process);
+    let source = AppSource {
+        user_model_id: user_model_id(window)
+            .or_else(|| executable.as_deref().and_then(implicit_user_model_id)),
+        executable,
+    };
+    Some(OpenWindow {
+        dock: DockWindow {
+            id: id_of(window),
+            app: source.app_id()?,
+            // SAFETY: IsIconic only reads from the handle.
+            minimized: unsafe { IsIconic(window) }.as_bool(),
+        },
+        source,
+    })
+}
+
+fn traits_of(window: HWND) -> WindowTraits {
+    // SAFETY: GetWindowLongPtrW only reads from the handle.
+    let extended = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+    let has = |flag: u32| u32::try_from(extended).is_ok_and(|style| style & flag == flag);
+    WindowTraits {
+        // SAFETY: IsWindowVisible only reads from the handle.
+        visible: unsafe { IsWindowVisible(window) }.as_bool(),
+        cloaked: is_cloaked(window),
+        // SAFETY: GetWindow only reads from the handle.
+        owned: unsafe { GetWindow(window, GW_OWNER) }.is_ok_and(|owner| !owner.is_invalid()),
+        tool_window: has(WS_EX_TOOLWINDOW.0),
+        app_window: has(WS_EX_APPWINDOW.0),
+        no_activate: has(WS_EX_NOACTIVATE.0),
+    }
+}
+
+fn is_cloaked(window: HWND) -> bool {
+    let mut cloaked: u32 = 0;
+    // SAFETY: `cloaked` is a DWORD, the type DWM writes for DWMWA_CLOAKED, and its size is
+    // passed.
+    let read = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            u32::try_from(size_of::<u32>()).unwrap_or_default(),
+        )
+    };
+    read.is_ok() && cloaked != 0
+}
+
+fn implicit_user_model_id(executable: &Path) -> Option<String> {
+    let name = executable.file_name()?.to_str()?;
+    name.eq_ignore_ascii_case("explorer.exe")
+        .then(|| EXPLORER_USER_MODEL_ID.to_owned())
+}
+
+fn class_of(window: HWND) -> String {
+    let mut class = [0u16; 64];
+    // SAFETY: `class` is a writable buffer whose length is passed through the slice.
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or_default()])
+}
+
+fn process_of(window: HWND) -> u32 {
+    let mut process = 0;
+    // SAFETY: `process` is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
+    process
+}
+
+fn user_model_id(window: HWND) -> Option<String> {
+    // SAFETY: the handle comes from EnumWindows; a closed window makes the call fail.
+    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(window) }.ok()?;
+    stored_user_model_id(&store)
+}
+
+pub(crate) fn stored_user_model_id(store: &IPropertyStore) -> Option<String> {
+    let key = PKEY_AppUserModel_ID;
+    // SAFETY: `key` is a valid property key that outlives the call.
+    let mut value = unsafe { store.GetValue(&raw const key) }.ok()?;
+    // SAFETY: `value` was filled in by GetValue above.
+    let text = unsafe { PropVariantToStringAlloc(&raw const value) }
+        .ok()
+        .and_then(take_co_task_string);
+    // SAFETY: `value` is a PROPVARIANT owned by this frame and is not used afterwards.
+    let _cleared = unsafe { PropVariantClear(&raw mut value) };
+    text.filter(|text| !text.is_empty())
+}
+
+fn take_co_task_string(text: PWSTR) -> Option<String> {
+    // SAFETY: `text` is a null-terminated string allocated by the system with CoTaskMemAlloc.
+    let owned = unsafe { text.to_string() }.ok();
+    // SAFETY: the string is freed once, here, and not read afterwards.
+    unsafe { CoTaskMemFree(Some(text.0.cast_const().cast())) };
+    owned
+}
+
+fn executable(process: u32) -> Option<PathBuf> {
+    // SAFETY: OpenProcess only reads its arguments; the handle is closed below.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) }.ok()?;
+    let mut buffer = vec![0u16; MAX_PATH_CHARACTERS];
+    let mut length = u32::try_from(buffer.len()).unwrap_or_default();
+    // SAFETY: `buffer` is writable for `length` characters and `length` is a valid in/out pointer.
+    let read = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &raw mut length,
+        )
+    };
+    // SAFETY: `handle` is open and is not used after this call.
+    let _closed = unsafe { CloseHandle(handle) };
+    read.ok()?;
+    buffer.truncate(usize::try_from(length).unwrap_or_default());
+    Some(PathBuf::from(String::from_utf16_lossy(&buffer)))
+}
+
+fn id_of(window: HWND) -> WindowId {
+    WindowId(window.0 as usize as u64)
+}
+
+fn window_of(id: WindowId) -> HWND {
+    HWND(usize::try_from(id.0).unwrap_or_default() as *mut c_void)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explorer_windows_take_the_explorer_app_id() {
+        assert_eq!(
+            implicit_user_model_id(Path::new(r"C:\Windows\EXPLORER.EXE")).as_deref(),
+            Some(EXPLORER_USER_MODEL_ID)
+        );
+        assert_eq!(
+            implicit_user_model_id(Path::new(r"C:\Apps\editor.exe")),
+            None
+        );
+    }
+}

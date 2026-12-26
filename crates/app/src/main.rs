@@ -1,18 +1,22 @@
 #![windows_subsystem = "windows"]
 
+mod app_icons;
 mod autostart;
 mod cache;
 mod claude_setup;
 mod data_thread;
+mod dock_scenes;
 mod format;
 mod github_panel;
 mod kernel;
 mod local_time;
 mod media;
 mod media_scenes;
+mod open_windows;
 mod panel_scenes;
 mod paths;
 mod pill_scenes;
+mod pinned_apps;
 mod settings;
 mod settings_panel;
 mod settings_store;
@@ -20,6 +24,7 @@ mod single_instance;
 mod statusline;
 mod system_monitor;
 mod system_scenes;
+mod taskbar_dock;
 mod taskbar_guard;
 mod theme;
 mod toast;

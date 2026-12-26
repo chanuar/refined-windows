@@ -1,0 +1,169 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use refined_windows_core::dock::{
+    AppId, DockCommand, DockWindow, WindowId, WindowOrder, dock_items,
+};
+use refined_windows_core::scene::{Scene, TextMetrics};
+
+use crate::app_icons::AppIcons;
+use crate::dock_scenes::{DockSlot, dock_scene};
+use crate::open_windows::{self, AppSource};
+use crate::pinned_apps::{self, PinnedApp};
+
+#[derive(Default)]
+pub(crate) struct TaskbarDock {
+    order: WindowOrder,
+    icons: AppIcons,
+    pinned: Vec<PinnedApp>,
+    sources: HashMap<AppId, AppSource>,
+}
+
+impl TaskbarDock {
+    pub(crate) fn set_pins(&mut self, launches: &[String]) {
+        self.pinned = launches
+            .iter()
+            .filter_map(|launch| pinned_apps::resolve(launch))
+            .collect();
+    }
+
+    pub(crate) fn scene(&mut self, metrics: &dyn TextMetrics, flashing: &[u64]) -> Option<Scene> {
+        let foreground = open_windows::foreground();
+        let windows: Vec<DockWindow> = open_windows::open_windows()
+            .into_iter()
+            .map(|open| {
+                let mut window = open.dock;
+                if let Some(pinned) = self.pinned_app_for(&open.source) {
+                    window.app = pinned;
+                }
+                self.sources
+                    .entry(window.app.clone())
+                    .or_insert(open.source);
+                window
+            })
+            .collect();
+        let arranged = self.order.arrange(windows);
+        let pinned: Vec<AppId> = self
+            .pinned
+            .iter()
+            .filter_map(|app| app.source.app_id())
+            .collect();
+        let flashing: Vec<WindowId> = flashing.iter().copied().map(WindowId).collect();
+        let items = dock_items(&pinned, &arranged, foreground, &flashing);
+        let slots: Vec<DockSlot<'_>> = items
+            .iter()
+            .map(|item| {
+                let source = self.source_of(&item.app).cloned();
+                DockSlot {
+                    item,
+                    icon: source
+                        .as_ref()
+                        .and_then(|source| self.icons.icon(&item.app, source)),
+                    initial: source.as_ref().map_or('?', initial_of),
+                }
+            })
+            .collect();
+        dock_scene(&slots, foreground, metrics)
+    }
+
+    pub(crate) fn run(&self, command: &DockCommand) {
+        match command {
+            DockCommand::Activate(window) => open_windows::activate(*window),
+            DockCommand::Minimize(window) => open_windows::minimize(*window),
+            DockCommand::Launch(app) => {
+                let pinned = self
+                    .pinned
+                    .iter()
+                    .find(|pinned| pinned.source.app_id().as_ref() == Some(app))
+                    .map(|pinned| pinned.launch.clone());
+                let target =
+                    pinned.or_else(|| self.sources.get(app).and_then(pinned_apps::launch_for));
+                if let Some(target) = target {
+                    open_windows::launch(&target);
+                }
+            }
+        }
+    }
+
+    fn source_of(&self, app: &AppId) -> Option<&AppSource> {
+        self.pinned
+            .iter()
+            .find(|pinned| pinned.source.app_id().as_ref() == Some(app))
+            .map(|pinned| &pinned.source)
+            .or_else(|| self.sources.get(app))
+    }
+
+    fn pinned_app_for(&self, source: &AppSource) -> Option<AppId> {
+        self.pinned
+            .iter()
+            .find(|pinned| same_app(&pinned.source, source))
+            .and_then(|pinned| pinned.source.app_id())
+    }
+}
+
+fn same_app(pinned: &AppSource, window: &AppSource) -> bool {
+    match (&pinned.user_model_id, &window.user_model_id) {
+        (Some(pinned), Some(window)) => pinned.eq_ignore_ascii_case(window),
+        _ => match (&pinned.executable, &window.executable) {
+            (Some(pinned), Some(window)) => same_path(pinned, window),
+            _ => false,
+        },
+    }
+}
+
+fn same_path(first: &Path, second: &Path) -> bool {
+    first
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&second.to_string_lossy())
+}
+
+fn initial_of(source: &AppSource) -> char {
+    source
+        .executable
+        .as_deref()
+        .and_then(Path::file_stem)
+        .and_then(|stem| stem.to_str())
+        .or(source.user_model_id.as_deref())
+        .and_then(|name| name.chars().next())
+        .unwrap_or('?')
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn source(user_model_id: Option<&str>, executable: Option<&str>) -> AppSource {
+        AppSource {
+            user_model_id: user_model_id.map(str::to_owned),
+            executable: executable.map(PathBuf::from),
+        }
+    }
+
+    #[test]
+    fn a_pin_without_an_app_id_matches_windows_of_its_executable() {
+        assert!(same_app(
+            &source(None, Some(r"C:\Apps\Browser\browser.exe")),
+            &source(Some("Browser.Window"), Some(r"c:\apps\browser\BROWSER.EXE"))
+        ));
+    }
+
+    #[test]
+    fn two_app_ids_must_match_even_with_one_executable() {
+        assert!(!same_app(
+            &source(Some("Browser"), Some(r"C:\Apps\browser.exe")),
+            &source(Some("Browser.WebApp.Mail"), Some(r"C:\Apps\browser.exe"))
+        ));
+        assert!(same_app(
+            &source(Some("Browser"), Some(r"C:\Apps\browser.exe")),
+            &source(Some("browser"), None)
+        ));
+    }
+
+    #[test]
+    fn the_initial_comes_from_the_executable_name() {
+        assert_eq!(initial_of(&source(None, Some(r"C:\Apps\editor.exe"))), 'e');
+        assert_eq!(initial_of(&source(Some("Mail.App"), None)), 'M');
+    }
+}

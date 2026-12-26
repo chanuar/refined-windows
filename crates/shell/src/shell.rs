@@ -1,4 +1,6 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -11,16 +13,18 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, EVENT_OBJECT_SHOW,
-    EVENT_SYSTEM_FOREGROUND, FindWindowW, KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage,
-    RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DeregisterShellHookWindow,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, FindWindowW, KillTimer, OBJID_WINDOW,
+    PostMessageW, PostQuitMessage, RegisterShellHookWindow, RegisterWindowMessageW, SetTimer,
+    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
 use refined_windows_core::hotkey::{Hotkey, Modifiers};
 use refined_windows_core::layout::{
-    BandSpacing, Dpi, PillRequest, Rect, dividers_between, place_pills,
+    BandSpacing, Dpi, PillRequest, Rect, centered_in_band, dividers_between, place_pills,
 };
 use refined_windows_core::scene::{Action, Scene};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -31,8 +35,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::appearance::{Look, Material};
 use crate::band_window::BandWindow;
 use crate::control::{
-    self, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY,
-    WM_PILL_CLICK, WM_PILL_MENU, WM_TASKBAR_SHOWN,
+    self, WM_DOCK_CHANGED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER,
+    WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_MENU, WM_TASKBAR_SHOWN,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
@@ -42,12 +46,22 @@ use crate::panel_window::{Anchor, Click, PanelContent, PanelWindow, client_point
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::taskbar::{self, HiddenTaskbar};
-use crate::win32::{module_instance, open_in_browser, register_class, run_message_loop};
+use crate::win32::{
+    is_foreground, module_instance, open_in_browser, register_class, run_message_loop, window_title,
+};
 
 const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
 const RELAYOUT_DELAY_MS: u32 = 300;
 const TICK_TIMER: usize = 2;
+const DOCK_TIMER: usize = 3;
+const DOCK_DELAY_MS: u32 = 40;
+const SHELL_WINDOW_CREATED: usize = 1;
+const SHELL_WINDOW_DESTROYED: usize = 2;
+const SHELL_WINDOW_ACTIVATED: usize = 4;
+const SHELL_REDRAW: usize = 6;
+const SHELL_RUDE_APP_ACTIVATED: usize = 0x8004;
+const SHELL_FLASH: usize = 0x8006;
 const MIN_TICK_MS: u32 = 250;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
@@ -75,6 +89,12 @@ struct State {
     band_window: Option<BandWindow>,
     hidden_taskbar: Option<HiddenTaskbar>,
     taskbar_show_hook: Option<EventHook>,
+    dock: Option<PillWindow>,
+    dock_view: Option<PillView>,
+    flashing: Vec<u64>,
+    titles: HashMap<u64, String>,
+    dock_hooks: Vec<EventHook>,
+    shell_hook_message: u32,
     fullscreen: bool,
     presenter: Box<dyn Presenter>,
     panel: Option<PanelWindow>,
@@ -149,12 +169,80 @@ impl State {
                 None => pill.hide(),
             }
         }
+        self.place_dock();
         if let Some(content) = reopen {
             self.open_panel(content);
         }
     }
 
+    fn refresh_dock(&mut self) {
+        let view = if self.band_window.is_some() {
+            self.presenter.dock(self.glass.text(), &self.flashing)
+        } else {
+            None
+        };
+        if view == self.dock_view {
+            return;
+        }
+        self.dock_view = view;
+        if let Some(dock) = self.dock.as_mut() {
+            dock.set_view(self.dock_view.as_ref());
+        }
+        self.place_dock();
+    }
+
+    fn place_dock(&mut self) {
+        let Some(dock) = self.dock.as_mut() else {
+            return;
+        };
+        let (Some(band), Some(view), false) = (
+            taskbar::primary_band(),
+            self.dock_view.as_ref(),
+            self.fullscreen,
+        ) else {
+            dock.hide();
+            return;
+        };
+        let width = dips_to_whole(view.scene.size.width);
+        let rect = centered_in_band(band.rect, band.dpi, BandSpacing::DEFAULT, width);
+        dock.show_at(&self.glass, rect, band.dpi);
+    }
+
+    fn shell_event(&mut self, code: WPARAM, window: LPARAM) {
+        let handle = HWND(window.0 as *mut c_void);
+        let window = window.0.cast_unsigned() as u64;
+        match code.0 {
+            SHELL_FLASH => self.mark_flashing(window),
+            SHELL_REDRAW => {
+                let title = window_title(handle);
+                let unchanged = self.titles.insert(window, title.clone()) == Some(title);
+                if unchanged && !is_foreground(handle) {
+                    self.mark_flashing(window);
+                }
+            }
+            SHELL_WINDOW_CREATED | SHELL_WINDOW_ACTIVATED | SHELL_RUDE_APP_ACTIVATED => {
+                self.flashing.retain(|flashing| *flashing != window);
+                self.titles.insert(window, window_title(handle));
+            }
+            SHELL_WINDOW_DESTROYED => {
+                self.flashing.retain(|flashing| *flashing != window);
+                self.titles.remove(&window);
+            }
+            _ => {}
+        }
+        schedule_dock_refresh(self.control);
+    }
+
+    fn mark_flashing(&mut self, window: u64) {
+        if !self.flashing.contains(&window) {
+            self.flashing.push(window);
+        }
+    }
+
     fn hide_everything(&mut self) {
+        if let Some(dock) = self.dock.as_mut() {
+            dock.hide();
+        }
         self.pills.iter_mut().for_each(PillWindow::hide);
         if let Some(band_window) = self.band_window.as_mut() {
             band_window.hide();
@@ -227,6 +315,12 @@ impl State {
     }
 
     fn pill_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) {
+            if let Some(action) = dock.action_at(client_point(lparam)) {
+                self.perform(&action);
+            }
+            return;
+        }
         let Some(pill) = self.pills.iter().position(|window| window.sent(sender)) else {
             return;
         };
@@ -260,6 +354,10 @@ impl State {
                 self.refresh_panel();
             }
             Action::RecordHotkey => self.start_recording(),
+            Action::Dock(_) => {
+                self.presenter.act(action);
+                schedule_dock_refresh(self.control);
+            }
             Action::Media(_) => {
                 self.presenter.act(action);
                 self.refresh_panel();
@@ -534,6 +632,9 @@ impl State {
         let open = self.panel.as_ref().map(|panel| panel.content);
         self.close_panel();
         self.pills.clear();
+        self.stop_watching_windows();
+        self.dock = None;
+        self.dock_view = None;
         self.taskbar_show_hook = None;
         self.hidden_taskbar = None;
         self.band_window = None;
@@ -574,7 +675,36 @@ impl State {
         self.taskbar_show_hook =
             EventHook::install(EVENT_OBJECT_SHOW, hidden.process(), Some(on_window_shown));
         self.hidden_taskbar = Some(hidden);
+        if let Ok(mut dock) = PillWindow::create(self.instance, pill_owner, &self.glass) {
+            let _flat = dock.set_flat(true);
+            self.dock = Some(dock);
+        }
+        self.watch_windows();
+        self.refresh_dock();
         pill_owner
+    }
+
+    fn watch_windows(&mut self) {
+        // SAFETY: `control` is this thread's window and is deregistered before it goes away.
+        let _registered = unsafe { RegisterShellHookWindow(self.control) };
+        self.dock_hooks = [
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ]
+        .into_iter()
+        .filter_map(|(first, last)| EventHook::install_range(first, last, 0, Some(on_dock_event)))
+        .collect();
+    }
+
+    fn stop_watching_windows(&mut self) {
+        if self.dock_hooks.is_empty() {
+            return;
+        }
+        self.dock_hooks.clear();
+        self.flashing.clear();
+        self.titles.clear();
+        // SAFETY: `control` is this thread's window; deregistering twice only fails.
+        let _deregistered = unsafe { DeregisterShellHookWindow(self.control) };
     }
 }
 
@@ -606,6 +736,8 @@ impl Shell {
         control::remember(control);
         // SAFETY: the message name is a static string.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        // SAFETY: the message name is a static string.
+        let shell_hook_message = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
         let glass = Glass::new()?;
         let views = vec![None; priorities.len()];
 
@@ -630,6 +762,12 @@ impl Shell {
             band_window: None,
             hidden_taskbar: None,
             taskbar_show_hook: None,
+            dock: None,
+            dock_view: None,
+            flashing: Vec::new(),
+            titles: HashMap::new(),
+            dock_hooks: Vec::new(),
+            shell_hook_message,
             fullscreen: false,
             presenter,
             panel: None,
@@ -759,6 +897,31 @@ extern "system" fn on_window_shown(
     }
 }
 
+extern "system" fn on_dock_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _window: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object == OBJID_WINDOW.0 && child == 0 {
+        control::post(WM_DOCK_CHANGED, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn schedule_dock_refresh(control: HWND) {
+    // SAFETY: `control` is this thread's window; a repeated call just restarts the timer.
+    unsafe { SetTimer(Some(control), DOCK_TIMER, DOCK_DELAY_MS, None) };
+}
+
+fn is_shell_hook(message: u32) -> bool {
+    let mut matches = false;
+    with_state(|state| matches = message != 0 && message == state.shell_hook_message);
+    matches
+}
+
 fn with_state(action: impl FnOnce(&mut State)) {
     STATE.with(|cell| {
         if let Ok(mut state) = cell.try_borrow_mut()
@@ -794,6 +957,12 @@ extern "system" fn control_proc(
         }
         WM_TIMER if wparam.0 == TICK_TIMER => {
             with_state(State::tick);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == DOCK_TIMER => {
+            // SAFETY: the timer was set on this window by `schedule_dock_refresh`.
+            let _killed = unsafe { KillTimer(Some(hwnd), DOCK_TIMER) };
+            with_state(State::refresh_dock);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == RELAYOUT_TIMER => {
@@ -844,12 +1013,17 @@ extern "system" fn control_proc(
             schedule_relayout(hwnd);
             LRESULT(0)
         }
+        WM_DOCK_CHANGED => {
+            schedule_dock_refresh(hwnd);
+            LRESULT(0)
+        }
         WM_TASKBAR_SHOWN => {
             with_state(|state| state.taskbar_shown(wparam));
             LRESULT(0)
         }
         WM_FOREGROUND_CHANGED => {
             with_state(State::refresh_fullscreen);
+            schedule_dock_refresh(hwnd);
             LRESULT(0)
         }
         WM_WAKE => {
@@ -859,6 +1033,10 @@ extern "system" fn control_proc(
         WM_POWERBROADCAST => {
             schedule_relayout(hwnd);
             LRESULT(1)
+        }
+        _ if is_shell_hook(message) => {
+            with_state(|state| state.shell_event(wparam, lparam));
+            LRESULT(0)
         }
         _ if is_taskbar_created(message) => {
             schedule_relayout(hwnd);
