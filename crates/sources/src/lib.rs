@@ -7,4 +7,4 @@ pub mod codex;
 pub mod github;
 
 #[cfg(windows)]
-pub use child::stop_children;
+pub use child::{ProcessTree, end_children_with, stop_children};

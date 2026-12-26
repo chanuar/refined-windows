@@ -2,7 +2,7 @@ use std::io::{self, Read};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,17 @@ const EXIT_GRACE: Duration = Duration::from_secs(2);
 const OUTPUT_LIMIT: u64 = 1024 * 1024;
 
 static CHILDREN: Children = Children::new();
+static TREE_OF: OnceLock<TreeOf> = OnceLock::new();
+
+type TreeOf = fn(&Child) -> Option<Box<dyn ProcessTree>>;
+
+pub trait ProcessTree: Send {
+    fn end(&self);
+}
+
+pub fn end_children_with(tree_of: TreeOf) {
+    TREE_OF.get_or_init(|| tree_of);
+}
 
 pub fn stop_children() {
     CHILDREN.stop_all();
@@ -26,7 +37,21 @@ struct Children(Mutex<Registry>);
 
 struct Registry {
     closing: bool,
-    running: Vec<Arc<Mutex<Child>>>,
+    running: Vec<Arc<Mutex<Spawned>>>,
+}
+
+struct Spawned {
+    child: Child,
+    tree: Option<Box<dyn ProcessTree>>,
+}
+
+impl Spawned {
+    fn end(&mut self) {
+        if let Some(tree) = &self.tree {
+            tree.end();
+        }
+        self.child.kill().ok();
+    }
 }
 
 impl Children {
@@ -46,7 +71,9 @@ impl Children {
         if registry.closing {
             return Err(io::Error::other("the app is closing"));
         }
-        let child = Arc::new(Mutex::new(command.spawn()?));
+        let child = command.spawn()?;
+        let tree = TREE_OF.get().and_then(|tree_of| tree_of(&child));
+        let child = Arc::new(Mutex::new(Spawned { child, tree }));
         registry.running.push(Arc::clone(&child));
         Ok(RunningChild {
             child,
@@ -58,36 +85,36 @@ impl Children {
         let mut registry = self.registry();
         registry.closing = true;
         for child in &registry.running {
-            lock(child).kill().ok();
+            lock(child).end();
         }
     }
 }
 
 pub(crate) struct RunningChild<'a> {
-    child: Arc<Mutex<Child>>,
+    child: Arc<Mutex<Spawned>>,
     children: &'a Children,
 }
 
 impl RunningChild<'_> {
     pub(crate) fn take_stdin(&self) -> Option<ChildStdin> {
-        lock(&self.child).stdin.take()
+        lock(&self.child).child.stdin.take()
     }
 
     pub(crate) fn take_stdout(&self) -> Option<ChildStdout> {
-        lock(&self.child).stdout.take()
+        lock(&self.child).child.stdout.take()
     }
 
     pub(crate) fn shut_down(&self, grace: Duration) -> Option<ExitStatus> {
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
-            if let Ok(Some(status)) = lock(&self.child).try_wait() {
+            if let Ok(Some(status)) = lock(&self.child).child.try_wait() {
                 return Some(status);
             }
             thread::sleep(EXIT_POLL_INTERVAL);
         }
-        let mut child = lock(&self.child);
-        child.kill().ok();
-        child.wait().ok()
+        let mut spawned = lock(&self.child);
+        spawned.end();
+        spawned.child.wait().ok()
     }
 }
 
@@ -100,7 +127,7 @@ impl Drop for RunningChild<'_> {
     }
 }
 
-fn lock(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
+fn lock(child: &Mutex<Spawned>) -> MutexGuard<'_, Spawned> {
     child.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
