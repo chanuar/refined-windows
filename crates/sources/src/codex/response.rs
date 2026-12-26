@@ -6,6 +6,8 @@ use serde::Deserialize;
 
 use super::CodexError;
 
+const SIGNED_OUT_MESSAGE: &str = "authentication required";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodexLimits {
     pub limits: UsageLimits,
@@ -69,7 +71,11 @@ pub fn parse_rate_limits_response(json: &str) -> Result<CodexLimits, CodexError>
         return Err(error.into());
     }
     let result = response.result.ok_or(CodexError::MissingResult)?;
-    Ok(result.rate_limits.into())
+    let read = CodexLimits::from(result.rate_limits);
+    if read.limits.is_empty() {
+        return Err(CodexError::MissingResult);
+    }
+    Ok(read)
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +86,9 @@ pub(super) struct ServerError {
 
 impl From<ServerError> for CodexError {
     fn from(error: ServerError) -> Self {
+        if error.message.contains(SIGNED_OUT_MESSAGE) {
+            return Self::NotSignedIn;
+        }
         Self::Server {
             code: error.code,
             message: error.message,
@@ -194,10 +203,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_and_null_windows_are_absent() {
-        let json = response_with_snapshot(r#"{"primary":null,"planType":"pro"}"#);
+    fn a_null_window_is_absent() {
+        let json = response_with_snapshot(
+            r#"{"primary":null,"secondary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1900500000},"planType":"pro"}"#,
+        );
         let parsed = parse_rate_limits_response(&json).expect("valid response");
-        assert!(parsed.limits.is_empty());
+        assert_eq!(parsed.limits.short, None);
+        assert_eq!(
+            parsed.limits.weekly,
+            Some(window(12.0, 10_080, 1_900_500_000))
+        );
         assert_eq!(parsed.plan, Some(Plan::Pro));
     }
 
@@ -209,17 +224,18 @@ mod tests {
                 "secondary": { "usedPercent": 40, "resetsAt": 1900500000 }
             }"#,
         );
-        let parsed = parse_rate_limits_response(&json).expect("valid response");
-        assert!(parsed.limits.is_empty());
+        let error = parse_rate_limits_response(&json).expect_err("no usable window");
+        assert!(matches!(error, CodexError::MissingResult));
     }
 
     #[test]
     fn a_window_with_negative_length_is_absent() {
         let json = response_with_snapshot(
-            r#"{"primary":{"usedPercent":5,"windowDurationMins":-300,"resetsAt":1900003600}}"#,
+            r#"{"primary":{"usedPercent":5,"windowDurationMins":-300,"resetsAt":1900003600},"secondary":{"usedPercent":12,"windowDurationMins":10080,"resetsAt":1900500000}}"#,
         );
         let parsed = parse_rate_limits_response(&json).expect("valid response");
         assert_eq!(parsed.limits.short, None);
+        assert!(parsed.limits.weekly.is_some());
     }
 
     #[test]
@@ -250,7 +266,9 @@ mod tests {
 
     #[test]
     fn a_missing_plan_is_none() {
-        let json = response_with_snapshot("{}");
+        let json = response_with_snapshot(
+            r#"{"primary":{"usedPercent":5,"windowDurationMins":300,"resetsAt":1900003600}}"#,
+        );
         let parsed = parse_rate_limits_response(&json).expect("valid response");
         assert_eq!(parsed.plan, None);
     }
@@ -263,6 +281,20 @@ mod tests {
             error,
             CodexError::Server { code: -32600, ref message } if message == "not signed in"
         ));
+    }
+
+    #[test]
+    fn a_signed_out_codex_is_told_apart_from_other_errors() {
+        let json = r#"{"id":2,"error":{"code":-32600,"message":"codex account authentication required to read rate limits"}}"#;
+        let error = parse_rate_limits_response(json).expect_err("signed out");
+        assert!(matches!(error, CodexError::NotSignedIn));
+    }
+
+    #[test]
+    fn an_answer_without_windows_is_not_a_reading() {
+        let json = r#"{"id":2,"result":{"rateLimits":{"primary":null,"secondary":null,"planType":"plus"}}}"#;
+        let error = parse_rate_limits_response(json).expect_err("no windows");
+        assert!(matches!(error, CodexError::MissingResult));
     }
 
     #[test]
