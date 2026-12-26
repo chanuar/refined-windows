@@ -1,4 +1,5 @@
 mod autohiding;
+mod cards;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -40,6 +41,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::appearance::{self, Look, Material};
 use crate::autohide::register_edge_trigger;
 use crate::band_window::BandWindow;
+use crate::card_windows::CardWindows;
 use crate::control::{
     self, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED,
     WM_OPEN_SETTINGS, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK,
@@ -83,6 +85,7 @@ const PREVIEW_FADE_TIMER: usize = 10;
 const PREVIEW_FADE_FRAME_MS: u32 = 15;
 const PANEL_CLOSE_TIMER: usize = 11;
 const PANEL_CLOSE_MS: u32 = 120;
+const CARD_TIMER: usize = 12;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandMode {
@@ -194,6 +197,7 @@ struct State {
     hotkey: Option<Hotkey>,
     recording_hotkey: bool,
     autohide: Option<autohiding::AutoHiding>,
+    cards: CardWindows,
 }
 
 impl State {
@@ -279,6 +283,7 @@ impl State {
         self.lay_out_secondaries();
         if self.fullscreen {
             self.close_panel();
+            self.cards.clear();
             self.hide_everything();
             self.hide_for_fullscreen();
             return;
@@ -549,6 +554,9 @@ impl State {
 
     fn highlight_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
         let client = (lparam.0 != -1).then(|| client_point(lparam));
+        if self.hover_card(sender, client) {
+            return;
+        }
         if let Some(preview) = self.preview.as_mut().filter(|preview| preview.sent(sender)) {
             preview.hover(&self.glass, client);
             return;
@@ -923,6 +931,7 @@ impl State {
             self.relayout();
         }
         self.refresh_panel();
+        self.show_new_cards();
     }
 
     fn refresh_views(&mut self) -> bool {
@@ -967,6 +976,9 @@ impl State {
     }
 
     fn pill_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if self.click_card(sender, client_point(lparam)) {
+            return;
+        }
         if let Some(preview) = self.preview.as_ref().filter(|preview| preview.sent(sender)) {
             let action = preview.action_at(client_point(lparam));
             let closes_a_window = matches!(action, Some(Action::Dock(DockCommand::CloseWindow(_))));
@@ -1103,6 +1115,8 @@ impl State {
             }
             Action::RecordHotkey => self.start_recording(),
             Action::OpenSettings => self.open_settings_at_band_click(),
+            Action::ShowPill(pill) => self.show_pill_panel(*pill),
+            Action::DismissCard => {}
             Action::Dock(_) => {
                 self.close_panel();
                 self.presenter.act(action);
@@ -1438,6 +1452,7 @@ impl State {
         if let Some(preview) = &self.preview {
             let _applied = preview.apply_look(&self.glass, look);
         }
+        self.cards.apply_look(&self.glass, look);
         let secondaries_applied = self
             .secondaries
             .iter()
@@ -1448,6 +1463,7 @@ impl State {
     fn attach_to(&mut self, taskbar: HWND, own_taskbar: bool) -> Option<PanelContent> {
         let open = self.panel.as_ref().map(|panel| panel.content);
         self.close_panel();
+        self.cards.clear();
         self.reset_autohide();
         self.pills.clear();
         self.stop_watching_windows();
@@ -1637,6 +1653,7 @@ impl Shell {
             hotkey: None,
             recording_hotkey: false,
             autohide: None,
+            cards: CardWindows::default(),
         };
         state.relayout();
         STATE.with(|cell| cell.replace(Some(state)));
@@ -1843,6 +1860,7 @@ fn timer_fired(control: HWND, timer: usize) {
         ISLANDS_TIMER => with_state(State::refresh_merge),
         PREVIEW_FADE_TIMER => with_state(State::step_preview_fade),
         PANEL_CLOSE_TIMER => with_state(|state| state.closing_panel = None),
+        CARD_TIMER => with_state(State::step_cards),
         _ => {}
     }
 }

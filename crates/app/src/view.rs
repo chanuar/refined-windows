@@ -20,6 +20,7 @@ use refined_windows_sources::github::{
     RunConclusion, WorkflowRun,
 };
 
+use crate::card_scenes::{accessible_name, card_scene};
 use crate::data_thread::{Demand, Update};
 use crate::dock_loader::DockLoader;
 use crate::dock_scenes::band_menu_scene;
@@ -43,7 +44,6 @@ use crate::system_scenes::{self, system_panel, system_pill};
 use crate::taskbar_dock::TaskbarDock;
 use crate::taskbar_guard::TaskbarGuard;
 use crate::theme::{Palette, TRANSPARENT};
-use crate::toast;
 use crate::usage_alerts::AlertSender;
 
 pub(crate) const GITHUB_PILL: usize = 0;
@@ -288,6 +288,15 @@ impl<C: Clock> AppPresenter<C> {
         }
     }
 
+    fn warn_about_hotkey(&self, hotkey: Hotkey) {
+        if let Some(sender) = &self.alert_sender {
+            sender.tell(
+                format!("No se pudo usar {hotkey}"),
+                "Puede que otra aplicación ya lo use. Elige otro en los ajustes: clic derecho en una píldora.".to_owned(),
+            );
+        }
+    }
+
     fn shows(&self, pill: usize) -> bool {
         PILL_SWITCHES
             .iter()
@@ -400,6 +409,18 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.sample_system();
         pills.set(SYSTEM_PILL, self.system_pill(pills.metrics()));
         pills.set(MEDIA_PILL, self.media_pill(pills.metrics()));
+    }
+
+    fn take_cards(&mut self, metrics: &dyn TextMetrics) -> Vec<PillView> {
+        self.alert_sender
+            .as_ref()
+            .map_or_default(AlertSender::take_cards)
+            .iter()
+            .map(|content| PillView {
+                scene: card_scene(content, &self.palette, metrics),
+                name: accessible_name(content),
+            })
+            .collect()
     }
 
     fn tick(&self) -> Option<std::time::Duration> {
@@ -592,7 +613,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     fn hotkey_changed(&mut self, hotkey: Hotkey, registered: bool) {
         if !registered {
             if self.hotkey_state != HotkeyState::Recording {
-                warn_about_hotkey(hotkey);
+                self.warn_about_hotkey(hotkey);
             }
             self.hotkey_state = HotkeyState::Failed(hotkey.to_string());
             return;
@@ -632,14 +653,6 @@ fn problems(report: SaveReport, no_guard: bool) -> Vec<&'static str> {
         (!report.startup_applied).then_some("No se ha podido cambiar el inicio con Windows");
     let taskbar = no_guard.then_some("No se ha podido activar la barra de tareas propia");
     unsaved.into_iter().chain(startup).chain(taskbar).collect()
-}
-
-fn warn_about_hotkey(hotkey: Hotkey) {
-    let title = format!("No se pudo usar {hotkey}");
-    let body = "Puede que otra aplicación ya lo use. Elige otro en los ajustes: clic derecho en una píldora.".to_owned();
-    let _sender = std::thread::Builder::new()
-        .name("hotkey warning".to_owned())
-        .spawn(move || toast::show_message(&title, &body));
 }
 
 #[derive(Debug, Default)]
@@ -905,7 +918,7 @@ fn gauge(
     clippy::cast_possible_truncation,
     reason = "a percent between 0 and 100 fits in f32 without meaningful loss"
 )]
-fn percent_fraction(percent: f64) -> f32 {
+pub(crate) fn percent_fraction(percent: f64) -> f32 {
     (percent / 100.0) as f32
 }
 

@@ -2,11 +2,11 @@ use refined_windows_core::dock::{DockCommand, DockItem, Thumbnail, WindowId, on_
 use refined_windows_core::layout::BandSpacing;
 use refined_windows_core::media::Artwork;
 use refined_windows_core::scene::{
-    Action, Area, Color, HitArea, HoverLayer, Point, Scene, Shape, Size, TextMetrics, TextStyle,
-    Weight,
+    Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
 use refined_windows_core::tile::{Mark, Tile};
 
+use crate::close_button;
 use crate::pill_scenes::PILL_HEIGHT;
 use crate::theme::{Palette, style};
 
@@ -32,10 +32,6 @@ const CARD_HIGHLIGHT_MARGIN: f32 = 6.0;
 const CLOSE_DIAMETER: f32 = 20.0;
 const CLOSE_RAISE: f32 = 2.0;
 const CLOSE_TITLE_GAP: f32 = 6.0;
-const CLOSE_ARM: f32 = 3.5;
-const CLOSE_STROKE: f32 = 1.5;
-const CLOSE_FILL_ALPHA: u8 = 56;
-const CLOSE_HOVER_FILL: Color = Color::rgb(0xC4, 0x2B, 0x1C);
 pub(crate) const MAX_PREVIEWS: usize = 6;
 pub(crate) const START_SLOTS: usize = 1;
 const START_TILE: f32 = 8.0;
@@ -343,46 +339,13 @@ fn add_close_button(
     window: WindowId,
     palette: &Palette,
 ) {
-    scene.hits.push(HitArea {
-        area: button,
-        action: Action::Dock(DockCommand::CloseWindow(window)),
-    });
-    scene.hover_layers.push(HoverLayer {
-        area: card,
-        shapes: close_glyph(button, palette.ink(CLOSE_FILL_ALPHA), palette.text()),
-    });
-    scene.hover_layers.push(HoverLayer {
-        area: button,
-        shapes: close_glyph(button, CLOSE_HOVER_FILL, Color::white(u8::MAX)),
-    });
-}
-
-fn close_glyph(button: Area, fill: Color, cross: Color) -> Vec<Shape> {
-    let center = Point {
-        x: button.left + button.width / 2.0,
-        y: button.top + button.height / 2.0,
-    };
-    let arm = |dx: f32, dy: f32| Shape::Line {
-        from: Point {
-            x: center.x - dx,
-            y: center.y - dy,
-        },
-        to: Point {
-            x: center.x + dx,
-            y: center.y + dy,
-        },
-        stroke: CLOSE_STROKE,
-        color: cross,
-    };
-    vec![
-        Shape::Circle {
-            center,
-            radius: button.width / 2.0,
-            fill,
-        },
-        arm(CLOSE_ARM, CLOSE_ARM),
-        arm(CLOSE_ARM, -CLOSE_ARM),
-    ]
+    close_button::add(
+        scene,
+        card,
+        button,
+        Action::Dock(DockCommand::CloseWindow(window)),
+        palette,
+    );
 }
 
 fn app_tile(slot: &DockSlot<'_>, area: Area, palette: &Palette, metrics: &dyn TextMetrics) -> Tile {
@@ -458,6 +421,7 @@ mod tests {
     use refined_windows_core::dock::AppId;
 
     use super::*;
+    use crate::close_button::{CLOSE_FILL_ALPHA, CLOSE_HOVER_FILL};
     use crate::pill_scenes::tests::FixedWidthText;
     use crate::theme::{AMBER, MINT};
 

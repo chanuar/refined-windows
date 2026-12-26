@@ -2,6 +2,7 @@
 
 pub mod alerts;
 pub mod autohide;
+pub mod cards;
 pub mod dock;
 pub mod freshness;
 pub mod fullscreen;

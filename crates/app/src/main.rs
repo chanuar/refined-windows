@@ -3,8 +3,10 @@
 mod app_icons;
 mod autostart;
 mod cache;
+mod card_scenes;
 mod claude_setup;
 mod claude_usage;
+mod close_button;
 mod data_thread;
 mod dock_loader;
 mod dock_scenes;
@@ -103,9 +105,14 @@ fn run_alone(_instance: &SingleInstance) -> ExitCode {
 
 fn warn_about_start(reason: &str) {
     let body = format!("La barra de Windows sigue disponible. Motivo: {reason}");
-    let _shown =
-        thread::spawn(move || toast::show_message("Refined Windows no ha podido abrirse", &body))
-            .join();
+    let _shown = thread::spawn(move || {
+        toast::show_message(
+            "Refined Windows no ha podido abrirse",
+            &body,
+            toast::Popup::Shown,
+        )
+    })
+    .join();
 }
 
 fn start() -> Result<(), Box<dyn Error>> {
@@ -176,7 +183,15 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_dock_loader(dock_loader)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),
-                    AlertSender::start(alerts_path).ok(),
+                    AlertSender::start(alerts_path, {
+                        let wake = Arc::clone(&wake_when_ready);
+                        move || {
+                            if let Some(notifier) = wake.get() {
+                                notifier.notify();
+                            }
+                        }
+                    })
+                    .ok(),
                 )
                 .with_timings(timings_path)
                 .with_demand(Arc::clone(&demand))
