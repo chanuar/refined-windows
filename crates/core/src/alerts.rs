@@ -1,10 +1,6 @@
-use std::time::Duration;
-
 use crate::freshness::Freshness;
 use crate::time::Timestamp;
-use crate::usage::{Level, Percent, UsageWindow, WindowState};
-
-const RESET_TIME_TOLERANCE: Duration = Duration::from_mins(10);
+use crate::usage::{Level, Percent, UsageWindow, WindowState, same_reset};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {
@@ -113,10 +109,6 @@ impl AlertMemory {
     }
 }
 
-fn same_reset(first: Timestamp, second: Timestamp) -> bool {
-    first.elapsed_since(second).max(second.elapsed_since(first)) <= RESET_TIME_TOLERANCE
-}
-
 const fn severity(level: Level) -> u8 {
     match level {
         Level::Normal => 0,
@@ -127,6 +119,8 @@ const fn severity(level: Level) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const NOW: i64 = 1_900_000_000;

@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use refined_windows_core::freshness::Reading;
+use refined_windows_core::session_limits::newer_session_reading;
 use refined_windows_core::time::{Clock, SystemClock};
 use refined_windows_core::usage::{UsageLimits, UsageWindow};
 use refined_windows_sources::claude;
@@ -56,8 +57,11 @@ fn read_capped(input: impl Read) -> Option<Vec<u8>> {
 }
 
 fn save(folder: &Path, limits: UsageLimits) {
-    let reading = Reading::new(limits, SystemClock.now());
-    let _ = claude::write_record(&folder.join(claude::RECORD_FILE_NAME), &reading);
+    let path = folder.join(claude::RECORD_FILE_NAME);
+    let offered = Reading::new(limits, SystemClock.now());
+    if let Some(reading) = newer_session_reading(claude::read_record(&path).as_ref(), offered) {
+        let _ = claude::write_record(&path, &reading);
+    }
 }
 
 fn output_to_print(
@@ -263,6 +267,27 @@ mod tests {
     fn input_over_the_cap_is_rejected() {
         let input = vec![b' '; usize::try_from(MAX_INPUT_BYTES + 1).expect("small cap")];
         assert_eq!(read_capped(&input[..]), None);
+    }
+
+    #[test]
+    fn saving_an_older_reading_keeps_the_newer_record() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-session-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        let resets_at = Some(SystemClock.now().plus(Duration::from_hours(1)));
+        let limits = |used| UsageLimits {
+            short: Some(UsageWindow {
+                resets_at,
+                ..window(used)
+            }),
+            weekly: None,
+        };
+        for used in [60.0, 20.0] {
+            save(&folder, limits(used));
+        }
+        let kept = claude::read_record(&folder.join(claude::RECORD_FILE_NAME)).expect("record");
+        assert_eq!(kept.value, limits(60.0));
+        std::fs::remove_dir_all(&folder).expect("cleanup");
     }
 
     #[test]

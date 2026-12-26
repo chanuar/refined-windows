@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use crate::time::Timestamp;
 
+const RESET_TIME_TOLERANCE: Duration = Duration::from_mins(10);
+
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct Percent(f64);
 
@@ -93,6 +95,10 @@ impl WindowState {
     pub fn is_pending_confirmation(self) -> bool {
         matches!(self, Self::Expired)
     }
+}
+
+pub(crate) fn same_reset(first: Timestamp, second: Timestamp) -> bool {
+    first.elapsed_since(second).max(second.elapsed_since(first)) <= RESET_TIME_TOLERANCE
 }
 
 #[cfg(test)]
