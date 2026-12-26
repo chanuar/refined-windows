@@ -7,7 +7,7 @@ use refined_windows_core::scene::{
 
 use crate::panel_scenes::Column;
 use crate::pill_scenes::{MIDDLE, scene, text};
-use crate::theme::{SECONDARY, TEXT, TRACK, style};
+use crate::theme::{Palette, style};
 
 pub(crate) const MEDIA_PANEL_WIDTH: f32 = 340.0;
 const PILL_LEFT: f32 = 7.0;
@@ -24,7 +24,8 @@ const PANEL_ICON: f32 = 20.0;
 const PADDING_X: f32 = 22.0;
 const PADDING_TOP: f32 = 20.0;
 const PADDING_BOTTOM: f32 = 14.0;
-const DISABLED: Color = Color::white(77);
+const DISABLED_ALPHA: u8 = 77;
+const NOTE_ICON_ALPHA: u8 = 140;
 
 pub(crate) fn track(now: &NowPlaying) -> Track {
     let subtitle = if now.artist.is_empty() {
@@ -100,14 +101,20 @@ enum Icon {
     Previous,
 }
 
-pub(crate) fn media_pill(track: &Track, metrics: &dyn TextMetrics) -> Scene {
+pub(crate) fn media_pill(track: &Track, palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
     let mut shapes = Vec::new();
     let mut hits = Vec::new();
     let art = Area::new(PILL_LEFT, MIDDLE - PILL_ART / 2.0, PILL_ART, PILL_ART);
-    artwork_or_placeholder(&mut shapes, track.artwork.as_ref(), art, PILL_ART_RADIUS);
+    artwork_or_placeholder(
+        &mut shapes,
+        track.artwork.as_ref(),
+        art,
+        PILL_ART_RADIUS,
+        palette,
+    );
     let text_left = art.left + art.width + 10.0;
-    let title_style = style(13.0, Weight::Semibold, TEXT);
-    let subtitle_style = style(11.0, Weight::Regular, SECONDARY);
+    let title_style = style(13.0, Weight::Semibold, palette.text());
+    let subtitle_style = style(11.0, Weight::Regular, palette.secondary());
     let title_size = metrics.measure(&track.title, title_style);
     let subtitle_size = metrics.measure(&track.subtitle, subtitle_style);
     let top = (MIDDLE - f32::midpoint(title_size.height, subtitle_size.height)).round();
@@ -135,8 +142,8 @@ pub(crate) fn media_pill(track: &Track, metrics: &dyn TextMetrics) -> Scene {
             area,
             PILL_ICON,
             icon,
-            command,
-            enabled,
+            enabled.then_some(command),
+            palette,
         );
         x += PILL_BUTTON;
     }
@@ -145,8 +152,8 @@ pub(crate) fn media_pill(track: &Track, metrics: &dyn TextMetrics) -> Scene {
     pill
 }
 
-pub(crate) fn media_panel(track: &Track, metrics: &dyn TextMetrics) -> Scene {
-    let mut column = Column::new(metrics, MEDIA_PANEL_WIDTH, PADDING_X, PADDING_TOP);
+pub(crate) fn media_panel(track: &Track, palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
+    let mut column = Column::new(metrics, palette, MEDIA_PANEL_WIDTH, PADDING_X, PADDING_TOP);
     let top = column.y;
     let art = Area::new(column.left, top, PANEL_ART, PANEL_ART);
     artwork_or_placeholder(
@@ -154,13 +161,20 @@ pub(crate) fn media_panel(track: &Track, metrics: &dyn TextMetrics) -> Scene {
         track.artwork.as_ref(),
         art,
         PANEL_ART_RADIUS,
+        palette,
     );
     let text_left = art.left + art.width + 14.0;
     let room = column.right - text_left;
     let lines = [
-        (&track.title, style(15.0, Weight::Semibold, TEXT)),
-        (&track.subtitle, style(13.0, Weight::Regular, SECONDARY)),
-        (&track.app, style(11.0, Weight::Regular, SECONDARY)),
+        (&track.title, style(15.0, Weight::Semibold, palette.text())),
+        (
+            &track.subtitle,
+            style(13.0, Weight::Regular, palette.secondary()),
+        ),
+        (
+            &track.app,
+            style(11.0, Weight::Regular, palette.secondary()),
+        ),
     ];
     let height: f32 = lines
         .iter()
@@ -177,9 +191,9 @@ pub(crate) fn media_panel(track: &Track, metrics: &dyn TextMetrics) -> Scene {
     }
     column.y = top + PANEL_ART + 16.0;
     if let Some(progress) = &track.progress {
-        column.bar(progress.fraction, TEXT);
+        column.bar(progress.fraction, palette.text());
         column.gap(6.0);
-        let time_style = style(11.0, Weight::Regular, SECONDARY);
+        let time_style = style(11.0, Weight::Regular, palette.secondary());
         column.spread(&progress.elapsed, time_style, &progress.total, time_style);
         column.gap(6.0);
     }
@@ -203,8 +217,8 @@ pub(crate) fn media_panel(track: &Track, metrics: &dyn TextMetrics) -> Scene {
             area,
             PANEL_ICON,
             icon,
-            command,
-            enabled,
+            enabled.then_some(command),
+            palette,
         );
         x += PANEL_BUTTON + spacing;
     }
@@ -243,6 +257,7 @@ fn artwork_or_placeholder(
     artwork: Option<&Artwork>,
     area: Area,
     radius: f32,
+    palette: &Palette,
 ) {
     if let Some(artwork) = artwork {
         shapes.push(Shape::Image {
@@ -254,19 +269,18 @@ fn artwork_or_placeholder(
         shapes.push(Shape::Box {
             area,
             radius,
-            fill: TRACK,
+            fill: palette.track(),
         });
-        note_icon(shapes, area);
+        note_icon(shapes, area, palette.ink(NOTE_ICON_ALPHA));
     }
 }
 
-fn note_icon(shapes: &mut Vec<Shape>, area: Area) {
+fn note_icon(shapes: &mut Vec<Shape>, area: Area, color: Color) {
     let unit = area.width / 24.0;
     let at = |x: f32, y: f32| Point {
         x: area.left + x * unit,
         y: area.top + y * unit,
     };
-    let color = Color::white(140);
     shapes.push(Shape::Line {
         from: at(14.0, 7.0),
         to: at(14.0, 16.0),
@@ -292,8 +306,8 @@ fn button(
     area: Area,
     icon_size: f32,
     icon: Icon,
-    command: MediaCommand,
-    enabled: bool,
+    command: Option<MediaCommand>,
+    palette: &Palette,
 ) {
     let center = Point {
         x: area.left + area.width / 2.0,
@@ -304,9 +318,13 @@ fn button(
         icon,
         center,
         icon_size,
-        if enabled { TEXT } else { DISABLED },
+        if command.is_some() {
+            palette.text()
+        } else {
+            palette.ink(DISABLED_ALPHA)
+        },
     );
-    if enabled {
+    if let Some(command) = command {
         hits.push(HitArea {
             area,
             action: Action::Media(command),
@@ -391,7 +409,7 @@ mod tests {
 
     #[test]
     fn the_pill_buttons_toggle_and_skip() {
-        let scene = media_pill(&track(true), &FixedWidthText);
+        let scene = media_pill(&track(true), &Palette::dark(), &FixedWidthText);
         assert_eq!(
             actions(&scene),
             vec![
@@ -403,13 +421,23 @@ mod tests {
 
     #[test]
     fn a_paused_track_shows_play_instead_of_pause() {
-        assert_eq!(polygons(&media_pill(&track(true), &FixedWidthText)), 1);
-        assert_eq!(polygons(&media_pill(&track(false), &FixedWidthText)), 2);
+        assert_eq!(
+            polygons(&media_pill(&track(true), &Palette::dark(), &FixedWidthText)),
+            1
+        );
+        assert_eq!(
+            polygons(&media_pill(
+                &track(false),
+                &Palette::dark(),
+                &FixedWidthText
+            )),
+            2
+        );
     }
 
     #[test]
     fn unavailable_commands_have_no_button() {
-        let scene = media_panel(&track(true), &FixedWidthText);
+        let scene = media_panel(&track(true), &Palette::dark(), &FixedWidthText);
         assert_eq!(
             actions(&scene),
             vec![
@@ -421,7 +449,7 @@ mod tests {
 
     #[test]
     fn the_panel_shows_the_track_times() {
-        let scene = media_panel(&track(true), &FixedWidthText);
+        let scene = media_panel(&track(true), &Palette::dark(), &FixedWidthText);
         let texts: Vec<&str> = scene
             .shapes
             .iter()

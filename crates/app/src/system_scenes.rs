@@ -6,7 +6,7 @@ use crate::format;
 
 use crate::panel_scenes::Column;
 use crate::pill_scenes::{MIDDLE, scene, text};
-use crate::theme::{AMBER_TEXT, SECONDARY, TEXT, level_color, style};
+use crate::theme::{Palette, style};
 
 pub(crate) const SYSTEM_PANEL_WIDTH: f32 = 340.0;
 const PILL_LEFT: f32 = 14.0;
@@ -15,31 +15,29 @@ const COLUMN_GAP: f32 = 14.0;
 const PADDING_X: f32 = 22.0;
 const PADDING_TOP: f32 = 20.0;
 const PADDING_BOTTOM: f32 = 18.0;
-const LABEL: Color = Color::white(219);
 const HOT_GPU_CELSIUS: u32 = 85;
 
-pub(crate) fn meters(usage: &SystemUsage) -> Vec<Meter> {
+pub(crate) fn meters(usage: &SystemUsage, palette: &Palette) -> Vec<Meter> {
     let cpu = usage.cpu.map(|cpu| Meter {
         label: "CPU",
         value: format::percent(cpu.value()),
         widest: "100%",
-        color: pill_color(level_of(cpu)),
+        color: pill_color(level_of(cpu), palette),
     });
     let memory = usage.memory.map(|memory| Meter {
         label: "RAM",
         value: format!("{} GB", format::gigabytes(memory.used_bytes)),
         widest: "88,8 GB",
-        color: pill_color(memory.used_percent().map_or(Level::Normal, level_of)),
+        color: pill_color(
+            memory.used_percent().map_or(Level::Normal, level_of),
+            palette,
+        ),
     });
     let gpu = temperature(usage).map(|celsius| Meter {
         label: "GPU",
         value: format!("{celsius} °C"),
         widest: "100 °C",
-        color: if celsius >= HOT_GPU_CELSIUS {
-            AMBER_TEXT
-        } else {
-            TEXT
-        },
+        color: temperature_color(celsius, palette),
     });
     cpu.into_iter().chain(memory).chain(gpu).collect()
 }
@@ -65,24 +63,22 @@ pub(crate) fn accessible_name(usage: &SystemUsage) -> String {
     format!("Uso del sistema: {}", parts.join(", "))
 }
 
-pub(crate) fn panel(usage: &SystemUsage) -> SystemPanel {
+pub(crate) fn panel(usage: &SystemUsage, palette: &Palette) -> SystemPanel {
     let cpu = usage.cpu.map(|cpu| MeterRow {
         label: "Procesador",
         value: format::percent(cpu.value()),
         fraction: Some(fraction(cpu)),
-        color: level_color(level_of(cpu)),
+        color: palette.level(level_of(cpu)),
     });
-    let memory = usage.memory.map(|memory| memory_row("Memoria", memory));
+    let memory = usage
+        .memory
+        .map(|memory| memory_row("Memoria", memory, palette));
     let gpu = usage.gpu.as_ref();
     let temperature_row = temperature(usage).map(|celsius| MeterRow {
         label: "Temperatura",
         value: format!("{celsius} °C"),
         fraction: None,
-        color: if celsius >= HOT_GPU_CELSIUS {
-            AMBER_TEXT
-        } else {
-            TEXT
-        },
+        color: temperature_color(celsius, palette),
     });
     let video_memory = gpu.and_then(|gpu| {
         Some(memory_row(
@@ -91,6 +87,7 @@ pub(crate) fn panel(usage: &SystemUsage) -> SystemPanel {
                 used_bytes: gpu.memory_used_bytes?,
                 total_bytes: gpu.memory_total_bytes?,
             },
+            palette,
         ))
     });
     let gpu_rows: Vec<MeterRow> = temperature_row.into_iter().chain(video_memory).collect();
@@ -105,7 +102,7 @@ pub(crate) fn panel(usage: &SystemUsage) -> SystemPanel {
     }
 }
 
-fn memory_row(label: &'static str, memory: Memory) -> MeterRow {
+fn memory_row(label: &'static str, memory: Memory, palette: &Palette) -> MeterRow {
     let used = memory.used_percent();
     MeterRow {
         label,
@@ -115,7 +112,7 @@ fn memory_row(label: &'static str, memory: Memory) -> MeterRow {
             format::gigabytes(memory.total_bytes)
         ),
         fraction: used.map(fraction),
-        color: level_color(used.map_or(Level::Normal, level_of)),
+        color: palette.level(used.map_or(Level::Normal, level_of)),
     }
 }
 
@@ -131,10 +128,18 @@ fn level_of(percent: Percent) -> Level {
     }
 }
 
-const fn pill_color(level: Level) -> Color {
+fn pill_color(level: Level, palette: &Palette) -> Color {
     match level {
-        Level::Critical => AMBER_TEXT,
-        Level::Normal | Level::Warning => TEXT,
+        Level::Critical => palette.amber_text,
+        Level::Normal | Level::Warning => palette.text(),
+    }
+}
+
+fn temperature_color(celsius: u32, palette: &Palette) -> Color {
+    if celsius >= HOT_GPU_CELSIUS {
+        palette.amber_text
+    } else {
+        palette.text()
     }
 }
 
@@ -169,8 +174,8 @@ pub(crate) struct MeterRow {
     pub(crate) color: Color,
 }
 
-pub(crate) fn system_pill(meters: &[Meter], metrics: &dyn TextMetrics) -> Scene {
-    let label_style = style(11.0, Weight::Regular, SECONDARY);
+pub(crate) fn system_pill(meters: &[Meter], palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
+    let label_style = style(11.0, Weight::Regular, palette.secondary());
     let mut shapes = Vec::new();
     let mut x = PILL_LEFT;
     for (index, meter) in meters.iter().enumerate() {
@@ -196,23 +201,27 @@ pub(crate) fn system_pill(meters: &[Meter], metrics: &dyn TextMetrics) -> Scene 
     scene(x + PILL_RIGHT, shapes)
 }
 
-pub(crate) fn system_panel(panel: &SystemPanel, metrics: &dyn TextMetrics) -> Scene {
-    let mut column = Column::new(metrics, SYSTEM_PANEL_WIDTH, PADDING_X, PADDING_TOP);
-    column.line("Sistema", style(15.0, Weight::Semibold, TEXT));
+pub(crate) fn system_panel(
+    panel: &SystemPanel,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) -> Scene {
+    let mut column = Column::new(metrics, palette, SYSTEM_PANEL_WIDTH, PADDING_X, PADDING_TOP);
+    column.line("Sistema", style(15.0, Weight::Semibold, palette.text()));
     column.gap(14.0);
     meter_rows(&mut column, &panel.rows);
     if let Some(name) = &panel.gpu_name {
         column.gap(4.0);
         column.divider();
         column.gap(14.0);
-        column.line(name, style(13.0, Weight::Semibold, TEXT));
+        column.line(name, style(13.0, Weight::Semibold, palette.text()));
         column.gap(10.0);
         meter_rows(&mut column, &panel.gpu_rows);
     }
     column.gap(4.0);
     column.line(
         "Se actualiza cada 2 segundos mientras se ve la píldora.",
-        style(11.0, Weight::Regular, SECONDARY),
+        style(11.0, Weight::Regular, palette.secondary()),
     );
     column.into_scene(SYSTEM_PANEL_WIDTH, PADDING_BOTTOM)
 }
@@ -221,7 +230,7 @@ fn meter_rows(column: &mut Column<'_>, rows: &[MeterRow]) {
     for row in rows {
         column.spread(
             row.label,
-            style(13.0, Weight::Regular, LABEL),
+            style(13.0, Weight::Regular, column.palette.label()),
             &row.value,
             style(13.0, Weight::Semibold, row.color),
         );
@@ -245,7 +254,7 @@ mod tests {
             label: "CPU",
             value: value.to_owned(),
             widest: "100%",
-            color: TEXT,
+            color: Palette::dark().text(),
         }
     }
 
@@ -262,14 +271,14 @@ mod tests {
 
     #[test]
     fn the_pill_keeps_its_width_as_values_change() {
-        let low = system_pill(&[meter("7%")], &FixedWidthText);
-        let high = system_pill(&[meter("100%")], &FixedWidthText);
+        let low = system_pill(&[meter("7%")], &Palette::dark(), &FixedWidthText);
+        let high = system_pill(&[meter("100%")], &Palette::dark(), &FixedWidthText);
         assert!((low.size.width - high.size.width).abs() < f32::EPSILON);
     }
 
     #[test]
     fn the_pill_shows_each_label_above_its_value() {
-        let scene = system_pill(&[meter("7%")], &FixedWidthText);
+        let scene = system_pill(&[meter("7%")], &Palette::dark(), &FixedWidthText);
         assert_eq!(texts(&scene), vec!["CPU", "7%"]);
     }
 
@@ -279,7 +288,7 @@ mod tests {
             label: "Procesador",
             value: "7%".to_owned(),
             fraction: Some(0.07),
-            color: TEXT,
+            color: Palette::dark().text(),
         };
         let without = SystemPanel {
             rows: vec![row.clone()],
@@ -291,8 +300,10 @@ mod tests {
             gpu_rows: vec![row],
             ..without.clone()
         };
-        assert!(!texts(&system_panel(&without, &FixedWidthText)).contains(&"Tarjeta"));
-        let shown = system_panel(&with, &FixedWidthText);
+        assert!(
+            !texts(&system_panel(&without, &Palette::dark(), &FixedWidthText)).contains(&"Tarjeta")
+        );
+        let shown = system_panel(&with, &Palette::dark(), &FixedWidthText);
         assert!(texts(&shown).contains(&"Tarjeta"));
         assert_eq!(
             texts(&shown)

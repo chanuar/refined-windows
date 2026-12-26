@@ -2,7 +2,7 @@ use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
 
-use crate::theme::{AMBER_TEXT, SECONDARY, TEXT, style};
+use crate::theme::{Palette, style};
 
 pub(crate) const BAR_HEIGHT_DIPS: f32 = BAR_HEIGHT;
 pub(crate) const LIMITS_PANEL_WIDTH: f32 = 392.0;
@@ -15,9 +15,8 @@ const ROW_GAP: f32 = 10.0;
 const LINE_GAP: f32 = 6.0;
 const BAR_HEIGHT: f32 = 6.0;
 const ICON_SIZE: f32 = 13.0;
-const DIVIDER: Color = Color::white(26);
-const BAR_TRACK: Color = Color::white(31);
-const LABEL: Color = Color::white(219);
+const DIVIDER_ALPHA: u8 = 26;
+const BAR_TRACK_ALPHA: u8 = 31;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ServiceSection {
@@ -46,17 +45,25 @@ pub(crate) struct Column<'a> {
     pub(crate) shapes: Vec<Shape>,
     pub(crate) hits: Vec<HitArea>,
     pub(crate) metrics: &'a dyn TextMetrics,
+    pub(crate) palette: Palette,
     pub(crate) left: f32,
     pub(crate) right: f32,
     pub(crate) y: f32,
 }
 
 impl<'a> Column<'a> {
-    pub(crate) fn new(metrics: &'a dyn TextMetrics, width: f32, padding_x: f32, top: f32) -> Self {
+    pub(crate) fn new(
+        metrics: &'a dyn TextMetrics,
+        palette: &Palette,
+        width: f32,
+        padding_x: f32,
+        top: f32,
+    ) -> Self {
         Self {
             shapes: Vec::new(),
             hits: Vec::new(),
             metrics,
+            palette: *palette,
             left: padding_x,
             right: width - padding_x,
             y: top,
@@ -132,7 +139,7 @@ impl<'a> Column<'a> {
         self.shapes.push(Shape::Box {
             area: Area::new(self.left, self.y, self.width(), 1.0),
             radius: 0.0,
-            fill: DIVIDER,
+            fill: self.palette.ink(DIVIDER_ALPHA),
         });
         self.y += 1.0;
     }
@@ -148,7 +155,7 @@ impl<'a> Column<'a> {
 
     pub(crate) fn bar_at(&mut self, track: Area, fraction: f32, color: Color) {
         let radius = track.height / 2.0;
-        self.fill(track, radius, BAR_TRACK);
+        self.fill(track, radius, self.palette.ink(BAR_TRACK_ALPHA));
         let filled = track.width * fraction.clamp(0.0, 1.0);
         if filled > 0.0 {
             let width = filled.max(track.height);
@@ -161,9 +168,16 @@ impl<'a> Column<'a> {
     }
 }
 
-pub(crate) fn limits_panel(sections: &[ServiceSection], metrics: &dyn TextMetrics) -> Scene {
-    let mut column = Column::new(metrics, LIMITS_PANEL_WIDTH, PADDING_X, PADDING_TOP);
-    column.line("Límites de uso", style(16.0, Weight::Semibold, TEXT));
+pub(crate) fn limits_panel(
+    sections: &[ServiceSection],
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) -> Scene {
+    let mut column = Column::new(metrics, palette, LIMITS_PANEL_WIDTH, PADDING_X, PADDING_TOP);
+    column.line(
+        "Límites de uso",
+        style(16.0, Weight::Semibold, palette.text()),
+    );
     for section in sections {
         column.gap(SECTION_GAP);
         column.divider();
@@ -174,10 +188,11 @@ pub(crate) fn limits_panel(sections: &[ServiceSection], metrics: &dyn TextMetric
 }
 
 fn draw_section(column: &mut Column<'_>, section: &ServiceSection) {
-    let name_style = style(14.0, Weight::Semibold, TEXT);
+    let palette = column.palette;
+    let name_style = style(14.0, Weight::Semibold, palette.text());
     let name = column.text_at(section.name, name_style, column.left, None);
     if let Some(plan) = &section.plan {
-        let plan_style = style(12.0, Weight::Regular, SECONDARY);
+        let plan_style = style(12.0, Weight::Regular, palette.secondary());
         let plan_size = metrics_height(column, plan, plan_style);
         let saved = column.y;
         column.y += (name.height - plan_size).max(0.0) / 2.0 + 1.0;
@@ -190,14 +205,17 @@ fn draw_section(column: &mut Column<'_>, section: &ServiceSection) {
         column.gap(ROW_GAP);
         column.spread(
             row.label,
-            style(13.0, Weight::Regular, LABEL),
+            style(13.0, Weight::Regular, palette.label()),
             &row.percent,
-            style(13.0, Weight::Semibold, TEXT),
+            style(13.0, Weight::Semibold, palette.text()),
         );
         column.gap(LINE_GAP);
         column.bar(row.fraction, row.color);
         column.gap(LINE_GAP);
-        column.line(&row.reset, style(12.0, Weight::Regular, SECONDARY));
+        column.line(
+            &row.reset,
+            style(12.0, Weight::Regular, palette.secondary()),
+        );
     }
     if let Some(note) = &section.note {
         column.gap(ROW_GAP);
@@ -210,7 +228,11 @@ fn metrics_height(column: &Column<'_>, text: &str, style: TextStyle) -> f32 {
 }
 
 fn draw_note(column: &mut Column<'_>, note: &Note) {
-    let color = if note.warning { AMBER_TEXT } else { SECONDARY };
+    let color = if note.warning {
+        column.palette.amber_text
+    } else {
+        column.palette.secondary()
+    };
     let text_style = style(12.0, Weight::Regular, color);
     let height = metrics_height(column, &note.text, text_style);
     clock_icon(
@@ -305,7 +327,10 @@ mod tests {
             .shapes
             .iter()
             .filter_map(|shape| match shape {
-                Shape::Box { area, fill, .. } if *fill != DIVIDER && *fill != BAR_TRACK => {
+                Shape::Box { area, fill, .. }
+                    if *fill != Palette::dark().ink(DIVIDER_ALPHA)
+                        && *fill != Palette::dark().ink(BAR_TRACK_ALPHA) =>
+                {
                     Some(area.width)
                 }
                 _ => None,
@@ -315,8 +340,16 @@ mod tests {
 
     #[test]
     fn the_panel_has_the_fixed_width_and_grows_with_rows() {
-        let one = limits_panel(&[section(vec![row(0.4)], None)], &FixedWidthText);
-        let two = limits_panel(&[section(vec![row(0.4), row(0.7)], None)], &FixedWidthText);
+        let one = limits_panel(
+            &[section(vec![row(0.4)], None)],
+            &Palette::dark(),
+            &FixedWidthText,
+        );
+        let two = limits_panel(
+            &[section(vec![row(0.4), row(0.7)], None)],
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         assert_eq!(one.size.width, LIMITS_PANEL_WIDTH);
         assert!(two.size.height > one.size.height);
     }
@@ -327,7 +360,11 @@ mod tests {
             text: "Actualizado a las 19:23 (hace 1 min)".to_owned(),
             warning: false,
         };
-        let scene = limits_panel(&[section(vec![row(0.4)], Some(note))], &FixedWidthText);
+        let scene = limits_panel(
+            &[section(vec![row(0.4)], Some(note))],
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         assert_eq!(
             texts(&scene),
             vec![
@@ -344,14 +381,22 @@ mod tests {
 
     #[test]
     fn a_bar_fills_its_share_of_the_width() {
-        let scene = limits_panel(&[section(vec![row(0.5)], None)], &FixedWidthText);
+        let scene = limits_panel(
+            &[section(vec![row(0.5)], None)],
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         let width = LIMITS_PANEL_WIDTH - 2.0 * PADDING_X;
         assert_eq!(bars(&scene), vec![width / 2.0]);
     }
 
     #[test]
     fn an_empty_bar_draws_only_its_track() {
-        let scene = limits_panel(&[section(vec![row(0.0)], None)], &FixedWidthText);
+        let scene = limits_panel(
+            &[section(vec![row(0.0)], None)],
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         assert_eq!(bars(&scene), Vec::<f32>::new());
     }
 }

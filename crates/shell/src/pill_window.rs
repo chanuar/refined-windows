@@ -133,6 +133,11 @@ impl PillWindow {
         self.visual.set_shape(shape)
     }
 
+    pub(crate) const fn invalidate(&mut self) {
+        self.drawn_at = None;
+        self.shown_at = None;
+    }
+
     pub(crate) fn set_view(&mut self, view: Option<&PillView>) {
         self.visual.set_scene(view.map(|view| view.scene.clone()));
         self.drawn_at = None;

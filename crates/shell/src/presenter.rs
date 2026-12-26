@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use refined_windows_core::dock::{DockMenu, DockPreview};
 use refined_windows_core::hotkey::Hotkey;
-use refined_windows_core::scene::{Action, Point, Scene, TextMetrics};
+use refined_windows_core::scene::{Action, ColorMode, Point, Scene, TextMetrics};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PillView {
@@ -26,6 +26,8 @@ pub trait Presenter {
     fn tick(&self) -> Option<Duration> {
         None
     }
+
+    fn color_mode_changed(&mut self, _mode: ColorMode) {}
 
     fn hotkey_recording(&mut self, _recording: bool) {}
 

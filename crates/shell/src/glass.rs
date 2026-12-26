@@ -2,14 +2,13 @@ use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Graphics::SizeInt32;
 use windows::System::DispatcherQueueController;
-use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     CompositionBrush, CompositionColorBrush, CompositionDrawingSurface, CompositionGraphicsDevice,
     Compositor, ContainerVisual, RectangleClip, SpriteVisual,
 };
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
     D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
@@ -28,31 +27,14 @@ use windows::Win32::System::WinRT::{
 };
 use windows::core::{Error, Interface, Result};
 
-use refined_windows_core::scene::{Point, Scene};
+use refined_windows_core::scene::{ColorMode, Point, Scene};
 
 use crate::appearance::Look;
+use crate::chrome::Chrome;
 use crate::paint::Painter;
 use crate::saturation::saturated;
 use crate::text::Text;
 
-const TINT: Color = Color {
-    A: 166,
-    R: 20,
-    G: 20,
-    B: 24,
-};
-const SOLID_FILL: Color = Color {
-    A: 255,
-    R: 0x20,
-    G: 0x20,
-    B: 0x24,
-};
-pub(crate) const BORDER: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 1.0,
-    g: 1.0,
-    b: 1.0,
-    a: 0.12,
-};
 pub(crate) const STANDARD_DPI: f32 = 96.0;
 const BACKDROP_SATURATION: f32 = 1.4;
 
@@ -62,6 +44,9 @@ pub(crate) struct Glass {
     pub(crate) blurred_backdrop: CompositionBrush,
     pub(crate) tint: CompositionColorBrush,
     pub(crate) solid_fill: CompositionColorBrush,
+    pub(crate) edge: CompositionColorBrush,
+    pub(crate) divider: CompositionColorBrush,
+    chrome: Chrome,
     text: Text,
     _queue: DispatcherQueueController,
 }
@@ -73,14 +58,18 @@ impl Glass {
         let queue = create_dispatcher_queue()?;
         let compositor = Compositor::new()?;
         let graphics = create_software_graphics_device(&compositor)?;
+        let chrome = Chrome::for_mode(ColorMode::default());
         Ok(Self {
             blurred_backdrop: saturated(
                 &compositor,
                 &compositor.CreateHostBackdropBrush()?.cast()?,
                 BACKDROP_SATURATION,
             )?,
-            tint: compositor.CreateColorBrushWithColor(TINT)?,
-            solid_fill: compositor.CreateColorBrushWithColor(SOLID_FILL)?,
+            tint: compositor.CreateColorBrushWithColor(chrome.tint)?,
+            solid_fill: compositor.CreateColorBrushWithColor(chrome.solid_fill)?,
+            edge: compositor.CreateColorBrushWithColor(chrome.edge)?,
+            divider: compositor.CreateColorBrushWithColor(chrome.divider)?,
+            chrome,
             text: Text::new()?,
             graphics,
             compositor,
@@ -90,6 +79,18 @@ impl Glass {
 
     pub(crate) const fn text(&self) -> &Text {
         &self.text
+    }
+
+    pub(crate) const fn chrome(&self) -> &Chrome {
+        &self.chrome
+    }
+
+    pub(crate) fn set_mode(&mut self, mode: ColorMode) -> Result<()> {
+        self.chrome = Chrome::for_mode(mode);
+        self.tint.SetColor(self.chrome.tint)?;
+        self.solid_fill.SetColor(self.chrome.solid_fill)?;
+        self.edge.SetColor(self.chrome.edge)?;
+        self.divider.SetColor(self.chrome.divider)
     }
 }
 
@@ -254,7 +255,7 @@ impl PillVisual {
         // transparent black.
         unsafe { context.Clear(None) };
         if self.shape != PillShape::Flat {
-            let border_color = BORDER;
+            let border_color = glass.chrome.border;
             // SAFETY: as above, and the color is a local that outlives the call.
             let border = unsafe { context.CreateSolidColorBrush(&raw const border_color, None) }?;
             // SAFETY: as above, `outline` outlives the call and no stroke style is used.
