@@ -1,3 +1,5 @@
+use crate::media::{Artwork, MediaCommand};
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -121,11 +123,17 @@ pub enum Shape {
         radius: f32,
         fill: Color,
     },
+    Image {
+        area: Area,
+        radius: f32,
+        artwork: Artwork,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     OpenUrl(String),
+    Media(MediaCommand),
 }
 
 #[derive(Debug, Clone, PartialEq)]

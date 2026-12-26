@@ -230,8 +230,8 @@ impl State {
                 self.close_panel();
                 open_in_browser(&url);
             }
+            Click::Action(Action::Media(_)) | Click::Nothing => {}
             Click::Outside => self.close_panel(),
-            Click::Nothing => {}
         }
     }
 
