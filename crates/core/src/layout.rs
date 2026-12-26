@@ -65,7 +65,7 @@ impl BandSpacing {
     pub const DEFAULT: Self = Self {
         edge_margin: 12,
         gap: 8,
-        vertical_inset: 6,
+        vertical_inset: 3,
         reserved_center_width: 720,
     };
 }
@@ -102,6 +102,15 @@ pub fn place_pills(
                 rect
             })
         })
+        .collect()
+}
+
+pub fn dividers_between(placed: &[Option<Rect>]) -> Vec<i32> {
+    let mut shown: Vec<Rect> = placed.iter().flatten().copied().collect();
+    shown.sort_by_key(|rect| rect.left);
+    shown
+        .windows(2)
+        .map(|pair| i32::midpoint(pair[0].right, pair[1].left))
         .collect()
 }
 
@@ -144,6 +153,35 @@ mod tests {
         PillRequest { width, priority }
     }
 
+    fn at(left: i32, right: i32) -> Option<Rect> {
+        Some(Rect {
+            left,
+            top: 1395,
+            right,
+            bottom: 1437,
+        })
+        .filter(|rect| rect.width() > 0)
+    }
+
+    #[test]
+    fn dividers_sit_halfway_between_shown_pills() {
+        assert_eq!(
+            dividers_between(&[at(12, 132), None, at(140, 340), at(348, 400)]),
+            vec![136, 344]
+        );
+    }
+
+    #[test]
+    fn dividers_follow_screen_order_not_pill_order() {
+        assert_eq!(dividers_between(&[at(140, 340), at(12, 132)]), vec![136]);
+    }
+
+    #[test]
+    fn one_or_no_pill_needs_no_divider() {
+        assert_eq!(dividers_between(&[at(12, 132)]), Vec::<i32>::new());
+        assert_eq!(dividers_between(&[None, None]), Vec::<i32>::new());
+    }
+
     #[test]
     fn dpi_scales_device_independent_pixels() {
         assert_eq!(Dpi::STANDARD.to_pixels(100), 100);
@@ -170,15 +208,15 @@ mod tests {
             vec![
                 Some(Rect {
                     left: 12,
-                    top: 1398,
+                    top: 1395,
                     right: 132,
-                    bottom: 1434
+                    bottom: 1437
                 }),
                 Some(Rect {
                     left: 140,
-                    top: 1398,
+                    top: 1395,
                     right: 340,
-                    bottom: 1434
+                    bottom: 1437
                 }),
             ]
         );
@@ -209,9 +247,9 @@ mod tests {
             placed[0],
             Some(Rect {
                 left: 15,
-                top: 1388,
+                top: 1384,
                 right: 165,
-                bottom: 1432
+                bottom: 1436
             })
         );
     }
