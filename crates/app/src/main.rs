@@ -13,6 +13,7 @@ mod local_time;
 mod media;
 mod media_scenes;
 mod open_windows;
+mod package_logo;
 mod panel_scenes;
 mod paths;
 mod pill_scenes;
