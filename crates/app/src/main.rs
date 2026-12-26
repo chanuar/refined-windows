@@ -40,10 +40,20 @@ mod statusline;
 mod system_flyouts;
 mod system_monitor;
 mod system_scenes;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the taskbar UI does not show it yet")
+)]
+mod taskbar_automation;
 mod taskbar_dock;
 mod taskbar_guard;
 mod theme;
 mod toast;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the taskbar UI does not show it yet")
+)]
+mod tray_items;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the taskbar UI does not show it yet")
