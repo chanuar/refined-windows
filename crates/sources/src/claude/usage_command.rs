@@ -1,14 +1,11 @@
 use std::fs;
-use std::io::{self, Read};
-use std::os::windows::process::CommandExt;
+use std::io;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread;
+use std::process::Command;
 use std::time::Duration;
 
 use super::{ClaudeError, UsageReport, parse_usage_output};
-use crate::child::{CREATE_NO_WINDOW, shut_down};
+use crate::child::{CaptureError, capture_output};
 
 pub const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const USAGE_ARGUMENTS: [&str; 13] = [
@@ -27,9 +24,6 @@ pub const USAGE_ARGUMENTS: [&str; 13] = [
     "haiku",
 ];
 
-const OUTPUT_LIMIT: u64 = 1024 * 1024;
-const EXIT_GRACE: Duration = Duration::from_secs(2);
-
 pub fn read_usage(
     executable: &Path,
     working_folder: &Path,
@@ -42,53 +36,18 @@ pub fn read_usage(
         .current_dir(working_folder)
         .env("NO_COLOR", "1")
         .env_remove("CLAUDECODE");
-    parse_usage_output(&capture_output(command, timeout)?)
+    let captured = capture_output(command, timeout).map_err(|error| usage_error(error, timeout))?;
+    parse_usage_output(&captured.bytes)
 }
 
-fn capture_output(mut command: Command, timeout: Duration) -> Result<Vec<u8>, ClaudeError> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => ClaudeError::CliNotFound,
-            _ => ClaudeError::CliSpawn(error),
-        })?;
-    let output = output_before_deadline(&mut child, timeout);
-    let grace = match output {
-        Err(ClaudeError::CliTimedOut(_)) => Duration::ZERO,
-        _ => EXIT_GRACE,
-    };
-    shut_down(&mut child, grace);
-    output
-}
-
-fn output_before_deadline(child: &mut Child, timeout: Duration) -> Result<Vec<u8>, ClaudeError> {
-    let Some(stdout) = child.stdout.take() else {
-        return Err(ClaudeError::CliSpawn(io::Error::other(
-            "the output pipe was not created",
-        )));
-    };
-    let (sender, receiver) = mpsc::channel();
-    thread::Builder::new()
-        .name("claude-usage".to_owned())
-        .spawn(move || {
-            let mut bytes = Vec::new();
-            let read = stdout
-                .take(OUTPUT_LIMIT)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes);
-            sender.send(read).ok();
-        })
-        .map_err(ClaudeError::CliSpawn)?;
-    match receiver.recv_timeout(timeout) {
-        Ok(read) => read.map_err(ClaudeError::CliOutput),
-        Err(RecvTimeoutError::Timeout) => Err(ClaudeError::CliTimedOut(timeout)),
-        Err(RecvTimeoutError::Disconnected) => Err(ClaudeError::CliOutput(io::Error::other(
-            "the output reader stopped",
-        ))),
+fn usage_error(error: CaptureError, timeout: Duration) -> ClaudeError {
+    match error {
+        CaptureError::Spawn(error) if error.kind() == io::ErrorKind::NotFound => {
+            ClaudeError::CliNotFound
+        }
+        CaptureError::Spawn(error) => ClaudeError::CliSpawn(error),
+        CaptureError::Output(error) => ClaudeError::CliOutput(error),
+        CaptureError::TimedOut => ClaudeError::CliTimedOut(timeout),
     }
 }
 
@@ -132,24 +91,6 @@ mod tests {
         let outcome = read_usage(where_exe, &folder, Duration::from_secs(5));
         assert!(matches!(outcome, Err(ClaudeError::MalformedUsageOutput(_))));
         fs::remove_dir_all(&folder).ok();
-    }
-
-    #[test]
-    fn a_program_that_never_answers_times_out_and_is_killed() {
-        let mut slow = Command::new(r"C:\Windows\System32\PING.EXE");
-        slow.args(["-n", "30", "127.0.0.1"]);
-        let started = Instant::now();
-        let outcome = capture_output(slow, Duration::from_millis(300));
-        assert!(matches!(outcome, Err(ClaudeError::CliTimedOut(_))));
-        assert!(started.elapsed() < Duration::from_secs(3));
-    }
-
-    #[test]
-    fn the_whole_output_of_a_finished_program_is_captured() {
-        let mut cmd = Command::new(r"C:\Windows\System32\cmd.exe");
-        cmd.args(["/d", "/c", "echo usage"]);
-        let output = capture_output(cmd, Duration::from_secs(5)).expect("output");
-        assert_eq!(String::from_utf8_lossy(&output).trim(), "usage");
     }
 
     #[test]

@@ -1,8 +1,4 @@
-use std::{
-    error::Error,
-    fmt, io,
-    process::{Command, Stdio},
-};
+use std::{error::Error, fmt, io, time::Duration};
 
 pub struct Token(String);
 
@@ -28,6 +24,7 @@ pub enum TokenError {
     GhNotInstalled,
     NotLoggedIn,
     CouldNotRunGh(io::Error),
+    TimedOut(Duration),
 }
 
 impl fmt::Display for TokenError {
@@ -40,6 +37,11 @@ impl fmt::Display for TokenError {
                 f.write_str("GitHub CLI is not logged in to github.com. Run `gh auth login`.")
             }
             Self::CouldNotRunGh(error) => write!(f, "Could not run GitHub CLI (gh): {error}"),
+            Self::TimedOut(limit) => write!(
+                f,
+                "GitHub CLI (gh) did not answer within {} seconds.",
+                limit.as_secs()
+            ),
         }
     }
 }
@@ -48,7 +50,7 @@ impl Error for TokenError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::CouldNotRunGh(error) => Some(error),
-            Self::GhNotInstalled | Self::NotLoggedIn => None,
+            Self::GhNotInstalled | Self::NotLoggedIn | Self::TimedOut(_) => None,
         }
     }
 }
@@ -56,45 +58,6 @@ impl Error for TokenError {
 pub trait TokenSource {
     fn token(&self) -> Result<Token, TokenError>;
 }
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct GhCli;
-
-impl TokenSource for GhCli {
-    fn token(&self) -> Result<Token, TokenError> {
-        let mut command = Command::new("gh");
-        command
-            .args(["auth", "token", "--hostname", "github.com"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        hide_console_window(&mut command);
-        let output = command.output().map_err(launch_error)?;
-        if !output.status.success() {
-            return Err(TokenError::NotLoggedIn);
-        }
-        let printed = String::from_utf8(output.stdout).map_err(|_| TokenError::NotLoggedIn)?;
-        Token::new(&printed).ok_or(TokenError::NotLoggedIn)
-    }
-}
-
-fn launch_error(error: io::Error) -> TokenError {
-    if error.kind() == io::ErrorKind::NotFound {
-        TokenError::GhNotInstalled
-    } else {
-        TokenError::CouldNotRunGh(error)
-    }
-}
-
-#[cfg(windows)]
-fn hide_console_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_console_window(_command: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
@@ -118,19 +81,6 @@ mod tests {
     fn blank_output_is_not_a_token() {
         assert!(Token::new("").is_none());
         assert!(Token::new(" \n").is_none());
-    }
-
-    #[test]
-    fn a_missing_executable_means_gh_is_not_installed() {
-        let error = launch_error(io::Error::from(io::ErrorKind::NotFound));
-        assert!(matches!(error, TokenError::GhNotInstalled));
-    }
-
-    #[test]
-    fn other_launch_failures_keep_their_cause() {
-        let error = launch_error(io::Error::from(io::ErrorKind::PermissionDenied));
-        assert!(matches!(error, TokenError::CouldNotRunGh(_)));
-        assert!(error.source().is_some());
     }
 
     #[test]
