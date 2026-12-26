@@ -24,6 +24,7 @@ const BADGE_HEIGHT: f32 = 18.0;
 const BADGE_PADDING: f32 = 5.5;
 const BADGE_GAP: f32 = 9.0;
 const BADGE_TEXT_SIZE: f32 = 11.0;
+const SHOW_TRAY: char = '\u{E70E}';
 const WIRELESS: char = '\u{E701}';
 const WIRED: char = '\u{E839}';
 const OFFLINE: char = '\u{F384}';
@@ -35,6 +36,7 @@ pub(crate) struct StatusReading {
     pub(crate) network: Network,
     pub(crate) volume: Option<Volume>,
     pub(crate) notifications: usize,
+    pub(crate) has_tray: bool,
 }
 
 pub(crate) fn status_scene(
@@ -43,6 +45,7 @@ pub(crate) fn status_scene(
     metrics: &dyn TextMetrics,
 ) -> Scene {
     let icons: Vec<String> = [
+        reading.has_tray.then_some(SHOW_TRAY),
         Some(network_glyph(reading.network)),
         reading.volume.map(volume_glyph),
     ]
@@ -123,10 +126,8 @@ pub(crate) fn status_scene(
         });
         top += size.height + LINE_GAP;
     }
-    scene.hits.push(HitArea {
-        area: Area::new(0.0, 0.0, quick_end, PILL_HEIGHT),
-        action: Action::Dock(DockCommand::OpenQuickSettings),
-    });
+    let chevron = icon_sizes.first().filter(|_| reading.has_tray);
+    push_icon_hits(&mut scene, chevron.map(|size| size.width), quick_end);
     if let Some(badge) = badge {
         let right = badge.area.left + badge.area.width + BADGE_GAP / 2.0;
         scene.hits.push(HitArea {
@@ -140,6 +141,20 @@ pub(crate) fn status_scene(
         action: Action::Dock(DockCommand::OpenNotifications),
     });
     scene
+}
+
+fn push_icon_hits(scene: &mut Scene, chevron_width: Option<f32>, end: f32) {
+    let tray_end = chevron_width.map_or(0.0, |width| PADDING_X + width + ICON_GAP / 2.0);
+    if chevron_width.is_some() {
+        scene.hits.push(HitArea {
+            area: Area::new(0.0, 0.0, tray_end, PILL_HEIGHT),
+            action: Action::ShowTray,
+        });
+    }
+    scene.hits.push(HitArea {
+        area: Area::new(tray_end, 0.0, end - tray_end, PILL_HEIGHT),
+        action: Action::Dock(DockCommand::OpenQuickSettings),
+    });
 }
 
 struct Badge {
@@ -220,6 +235,7 @@ mod tests {
             network,
             volume,
             notifications: 0,
+            has_tray: false,
         }
     }
 
@@ -320,6 +336,26 @@ mod tests {
                 .iter()
                 .any(|hit| hit.action == Action::ShowNotifications)
         );
+    }
+
+    #[test]
+    fn the_arrow_appears_with_the_tray_and_opens_it() {
+        let scene = status_scene(
+            &StatusReading {
+                has_tray: true,
+                ..reading(Network::Wired, None)
+            },
+            &Palette::dark(),
+            &FixedWidthText,
+        );
+        assert_eq!(texts(&scene)[0], SHOW_TRAY.to_string());
+        let at = |x: f32| {
+            scene
+                .hit(Point { x, y: 10.0 })
+                .map(|hit| hit.action.clone())
+        };
+        assert_eq!(at(16.0), Some(Action::ShowTray));
+        assert_eq!(at(44.0), Some(Action::Dock(DockCommand::OpenQuickSettings)));
     }
 
     #[test]

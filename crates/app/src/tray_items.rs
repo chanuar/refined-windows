@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use refined_windows_core::media::Artwork;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
@@ -11,7 +12,10 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::core::{GUID, HSTRING, PCWSTR, w};
 
+use crate::app_icons;
 use crate::media::store_display_name;
+use crate::open_windows::AppSource;
+use crate::package_logo::decode_image;
 use crate::process_windows::ProcessWindows;
 use crate::taskbar_automation::{TaskbarButton, area_of};
 use crate::tray_registry::{IconIdentity, IconSettings, RegisteredIcon, TrayKey, clean_tooltip};
@@ -44,11 +48,11 @@ impl ScreenArea {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TrayItem {
     pub(crate) key: TrayKey,
     pub(crate) name: String,
-    pub(crate) image: Option<Arc<[u8]>>,
+    pub(crate) image: Option<Artwork>,
     pub(crate) executable: PathBuf,
     pub(crate) promoted: bool,
 }
@@ -66,6 +70,31 @@ pub(crate) struct TrayScanner {
     shown: HashMap<TrayKey, IconHandle>,
     windows: ProcessWindows,
     descriptions: HashMap<PathBuf, Option<String>>,
+    images: HashMap<TrayKey, Picture>,
+}
+
+struct Picture {
+    snapshot: Option<Arc<[u8]>>,
+    artwork: Option<Artwork>,
+}
+
+impl Picture {
+    fn of(icon: &RegisteredIcon) -> Self {
+        let artwork = icon
+            .image
+            .as_deref()
+            .and_then(|bytes| decode_image(bytes, None).ok())
+            .or_else(|| {
+                app_icons::load(&AppSource {
+                    user_model_id: None,
+                    executable: Some(icon.executable.clone()),
+                })
+            });
+        Self {
+            snapshot: icon.image.clone(),
+            artwork,
+        }
+    }
 }
 
 impl TrayScanner {
@@ -87,15 +116,26 @@ impl TrayScanner {
                 .descriptions
                 .entry(icon.executable.clone())
                 .or_insert_with(|| describe(&icon.executable, &self.windows));
+            if self
+                .images
+                .get(&icon.key)
+                .is_none_or(|picture| picture.snapshot != icon.image)
+            {
+                self.images.insert(icon.key.clone(), Picture::of(icon));
+            }
             shown.insert(icon.key.clone(), handle);
             items.push(TrayItem {
                 key: icon.key.clone(),
                 name: name_of(icon, live_tooltip(buttons, area), description.as_deref()),
-                image: icon.image.clone(),
+                image: self
+                    .images
+                    .get(&icon.key)
+                    .and_then(|picture| picture.artwork.clone()),
                 executable: icon.executable.clone(),
                 promoted: icon.promoted,
             });
         }
+        self.images.retain(|key, _| shown.contains_key(key));
         self.shown = shown;
         Some(items)
     }

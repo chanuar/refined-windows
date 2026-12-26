@@ -25,6 +25,12 @@ pub trait Presenter {
         None
     }
 
+    fn tray(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
+        None
+    }
+
+    fn shown_changed(&mut self, _shown: bool) {}
+
     fn act(&mut self, _action: &Action) {}
 
     fn take_cards(&mut self, _metrics: &dyn TextMetrics) -> Vec<PillView> {

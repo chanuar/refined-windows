@@ -3,9 +3,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use refined_windows_core::tray::TrayGesture;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
-use crate::taskbar_automation::{ActionOutcome, TaskbarAutomation, TaskbarButton, TrayAction};
+use crate::taskbar_automation::{ActionOutcome, TaskbarAutomation, TaskbarButton};
 use crate::tray_items::{TrayItem, TrayScanner, area_of_icon};
 use crate::tray_registry::TrayKey;
 use crate::unread_badges::{BadgeReader, Badges};
@@ -15,7 +16,7 @@ const TRAY_EVERY: Duration = Duration::from_secs(10);
 const SETTLE: Duration = Duration::from_millis(300);
 const SHORTEST_GAP: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TaskbarReading {
     pub(crate) tray: Vec<TrayItem>,
     pub(crate) badges: Badges,
@@ -24,7 +25,7 @@ pub(crate) struct TaskbarReading {
 enum Request {
     SetVisible(bool),
     ReadSoon,
-    Act(TrayAction, TrayKey),
+    Act(TrayGesture, TrayKey),
 }
 
 pub(crate) struct TaskbarReader {
@@ -63,7 +64,7 @@ impl TaskbarReader {
         self.send(Request::ReadSoon);
     }
 
-    pub(crate) fn act(&self, action: TrayAction, icon: TrayKey) {
+    pub(crate) fn act(&self, action: TrayGesture, icon: TrayKey) {
         self.send(Request::Act(action, icon));
     }
 
@@ -116,7 +117,7 @@ impl<F: Fn()> Worker<F> {
         }
     }
 
-    fn act(&self, action: TrayAction, icon: &TrayKey) -> ActionOutcome {
+    fn act(&self, action: TrayGesture, icon: &TrayKey) -> ActionOutcome {
         self.tray
             .handle_of(icon)
             .map_or(ActionOutcome::IconNotFound, |handle| {
@@ -381,11 +382,8 @@ mod tests {
                 println!("badges: {:?}", badges.badges(&buttons));
                 for item in tray.scan(&buttons).unwrap() {
                     println!(
-                        "{} {:?} image of {:?} bytes, promoted: {}",
-                        item.key.0,
-                        item.name,
-                        item.image.map(|image| image.len()),
-                        item.promoted
+                        "{} {:?} image {:?}, promoted: {}",
+                        item.key.0, item.name, item.image, item.promoted
                     );
                 }
             });
@@ -430,8 +428,8 @@ mod tests {
     fn activates_the_chosen_tray_icon() {
         let icon = TrayKey(std::env::var("TRAY_ICON").unwrap());
         let action = match std::env::var("TRAY_ACTION").unwrap().as_str() {
-            "press" => TrayAction::Press,
-            "menu" => TrayAction::ShowMenu,
+            "press" => TrayGesture::Press,
+            "menu" => TrayGesture::ShowMenu,
             other => panic!("unknown action {other}"),
         };
         // SAFETY: this thread enters the multithreaded apartment once and ends with the test.
@@ -445,7 +443,7 @@ mod tests {
     #[test]
     fn acting_on_an_unknown_icon_does_nothing() {
         let reader = TaskbarReader::start(|| {}).expect("reader thread");
-        reader.act(TrayAction::Press, TrayKey("missing".to_owned()));
+        reader.act(TrayGesture::Press, TrayKey("missing".to_owned()));
         assert_eq!(*reader.latest(), TaskbarReading::default());
     }
 }

@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW,
     SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetWindowPos, SetWindowTextW, WA_INACTIVE,
-    WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WM_SYSKEYDOWN,
+    WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
@@ -24,7 +24,9 @@ use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene};
 
 use crate::appearance::Look;
-use crate::control::{self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY};
+use crate::control::{
+    self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU,
+};
 use crate::glass::Glass;
 use crate::panel_visual::{MARGIN_DIPS, PanelVisual, scale_of};
 use crate::shell::dips_to_whole;
@@ -54,12 +56,15 @@ pub(crate) enum PanelContent {
     DockMenu,
     BandMenu,
     Notifications,
+    Tray,
 }
 
 impl PanelContent {
     const fn corner_dips(self) -> f32 {
         match self {
-            Self::Pill(_) | Self::Settings { .. } | Self::Notifications => PANEL_CORNER_DIPS,
+            Self::Pill(_) | Self::Settings { .. } | Self::Notifications | Self::Tray => {
+                PANEL_CORNER_DIPS
+            }
             Self::DockMenu | Self::BandMenu => MENU_CORNER_DIPS,
         }
     }
@@ -390,6 +395,10 @@ extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONUP => {
             post_to_control(WM_PANEL_CLICK, hwnd, lparam);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            post_to_control(WM_PANEL_MENU, hwnd, lparam);
             LRESULT(0)
         }
         WM_SETCURSOR if OVER_ACTION.with(Cell::get) => {
