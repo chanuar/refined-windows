@@ -11,7 +11,7 @@ use refined_windows_core::system::SystemUsage;
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::preferences::Preference;
-use refined_windows_core::scene::{Action, Point, Scene, TextMetrics};
+use refined_windows_core::scene::{Action, Color, ColorMode, Point, Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter};
@@ -39,7 +39,7 @@ use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
 use crate::taskbar_dock::TaskbarDock;
 use crate::taskbar_guard::TaskbarGuard;
-use crate::theme::{AMBER, MINT, RED, TRANSPARENT, level_color};
+use crate::theme::{Palette, TRANSPARENT};
 use crate::toast;
 use crate::usage_alerts;
 
@@ -60,7 +60,7 @@ const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 const EPOCH_WEEKDAY_FROM_SUNDAY: i64 = 4;
 const PULLS_URL: &str = "https://github.com/pulls";
 const REVIEWS_URL: &str = "https://github.com/pulls/review-requested";
-const NO_CHECKS: refined_windows_core::scene::Color = refined_windows_core::scene::Color::white(89);
+const NO_CHECKS_ALPHA: u8 = 89;
 const FIVE_HOURS: std::time::Duration = std::time::Duration::from_hours(5);
 
 const PILL_SWITCHES: [(usize, &str, &str); 4] = [
@@ -89,6 +89,7 @@ pub(crate) struct AppPresenter<C> {
     dock: TaskbarDock,
     status_area: StatusArea,
     pins_loaded: bool,
+    palette: Palette,
 }
 
 impl<C: Clock> AppPresenter<C> {
@@ -117,6 +118,7 @@ impl<C: Clock> AppPresenter<C> {
             dock: TaskbarDock::default(),
             status_area: StatusArea::default(),
             pins_loaded: false,
+            palette: Palette::default(),
         }
     }
 
@@ -170,12 +172,12 @@ impl<C: Clock> AppPresenter<C> {
 
     fn system_pill(&self, metrics: &dyn TextMetrics) -> Option<PillView> {
         let usage = self.usage.as_ref()?;
-        let meters = system_scenes::meters(usage);
+        let meters = system_scenes::meters(usage, &self.palette);
         if meters.is_empty() {
             return None;
         }
         Some(PillView {
-            scene: system_pill(&meters, metrics),
+            scene: system_pill(&meters, &self.palette, metrics),
             name: system_scenes::accessible_name(usage),
         })
     }
@@ -183,7 +185,7 @@ impl<C: Clock> AppPresenter<C> {
     fn media_pill(&self, metrics: &dyn TextMetrics) -> Option<PillView> {
         let playing = self.now_playing()?;
         Some(PillView {
-            scene: media_pill(&media_scenes::track(&playing), metrics),
+            scene: media_pill(&media_scenes::track(&playing), &self.palette, metrics),
             name: media_scenes::accessible_name(&playing),
         })
     }
@@ -295,9 +297,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             self.view.apply(update);
         }
         let now = self.clock.now();
-        let limits = self.view.limits_pill(now, pills.metrics());
-        let github =
-            to_local(now).and_then(|local| self.view.github_pill(now, local, pills.metrics()));
+        let limits = self.view.limits_pill(now, &self.palette, pills.metrics());
+        let github = to_local(now).and_then(|local| {
+            self.view
+                .github_pill(now, local, &self.palette, pills.metrics())
+        });
         pills.set(LIMITS_PILL, limits.filter(|_| self.shows(LIMITS_PILL)));
         pills.set(GITHUB_PILL, github.filter(|_| self.shows(GITHUB_PILL)));
         self.check_alerts(now);
@@ -333,7 +337,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
         self.load_pins();
         Some(PillView {
-            scene: self.dock.scene(metrics, flashing),
+            scene: self.dock.scene(&self.palette, metrics, flashing),
             name: DOCK_NAME.to_owned(),
         })
     }
@@ -348,7 +352,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             volume: self.status_area.volume(),
         };
         Some(PillView {
-            scene: status_scene(&reading, metrics),
+            scene: status_scene(&reading, &self.palette, metrics),
             name: STATUS_NAME.to_owned(),
         })
     }
@@ -357,7 +361,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         if !self.settings.own_taskbar {
             return None;
         }
-        self.dock.menu(point)
+        self.dock.menu(point, &self.palette)
     }
 
     fn dock_new_window(&mut self, point: Point) -> Option<Action> {
@@ -371,11 +375,15 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         if !self.settings.own_taskbar {
             return None;
         }
-        self.dock.preview(point)
+        self.dock.preview(point, &self.palette)
     }
 
     fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
-        Some(settings_panel(&self.settings_panel(), metrics))
+        Some(settings_panel(
+            &self.settings_panel(),
+            &self.palette,
+            metrics,
+        ))
     }
 
     fn act(&mut self, action: &Action) {
@@ -419,6 +427,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             }
         }
         self.save_settings();
+    }
+
+    fn color_mode_changed(&mut self, mode: ColorMode) {
+        self.palette = Palette::for_mode(mode);
     }
 
     fn hotkey_recording(&mut self, recording: bool) {
@@ -480,15 +492,18 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let now = self.clock.now();
         let local = to_local(now)?;
         match pill {
-            LIMITS_PILL => self.view.limits_panel(now, local, metrics),
-            GITHUB_PILL => self.view.github_panel(now, local, metrics),
-            SYSTEM_PILL => self
-                .usage
-                .as_ref()
-                .map(|usage| system_panel(&system_scenes::panel(usage), metrics)),
+            LIMITS_PILL => self.view.limits_panel(now, local, &self.palette, metrics),
+            GITHUB_PILL => self.view.github_panel(now, local, &self.palette, metrics),
+            SYSTEM_PILL => self.usage.as_ref().map(|usage| {
+                system_panel(
+                    &system_scenes::panel(usage, &self.palette),
+                    &self.palette,
+                    metrics,
+                )
+            }),
             MEDIA_PILL => self
                 .now_playing()
-                .map(|playing| media_panel(&media_scenes::track(&playing), metrics)),
+                .map(|playing| media_panel(&media_scenes::track(&playing), &self.palette, metrics)),
             _ => None,
         }
     }
@@ -526,16 +541,21 @@ impl View {
         }
     }
 
-    fn limits_pill(&self, now: Timestamp, metrics: &dyn TextMetrics) -> Option<PillView> {
+    fn limits_pill(
+        &self,
+        now: Timestamp,
+        palette: &Palette,
+        metrics: &dyn TextMetrics,
+    ) -> Option<PillView> {
         if self.codex.is_none() && self.claude.is_none() {
             return None;
         }
         let gauges = [
-            gauge("Codex", self.codex.as_ref(), Source::Codex, now),
-            gauge("Claude", self.claude.as_ref(), Source::Claude, now),
+            gauge("Codex", self.codex.as_ref(), Source::Codex, now, palette),
+            gauge("Claude", self.claude.as_ref(), Source::Claude, now, palette),
         ];
         Some(PillView {
-            scene: limits_pill(&gauges, metrics),
+            scene: limits_pill(&gauges, palette, metrics),
             name: limits_name(&gauges),
         })
     }
@@ -544,6 +564,7 @@ impl View {
         &self,
         now: Timestamp,
         local: LocalDateTime,
+        palette: &Palette,
         metrics: &dyn TextMetrics,
     ) -> Option<Scene> {
         if self.codex.is_none() && self.claude.is_none() {
@@ -553,23 +574,24 @@ impl View {
             ServiceSection {
                 name: "Codex",
                 plan: self.codex_plan.as_ref().map(|plan| format!("plan {plan}")),
-                windows: window_rows(self.codex.as_ref(), now, local),
+                windows: window_rows(self.codex.as_ref(), now, local, palette),
                 note: service_note(self.codex.as_ref(), Source::Codex, now, local),
             },
             ServiceSection {
                 name: "Claude Code",
                 plan: None,
-                windows: window_rows(self.claude.as_ref(), now, local),
+                windows: window_rows(self.claude.as_ref(), now, local, palette),
                 note: service_note(self.claude.as_ref(), Source::Claude, now, local),
             },
         ];
-        Some(limits_panel(&sections, metrics))
+        Some(limits_panel(&sections, palette, metrics))
     }
 
     fn github_panel(
         &self,
         now: Timestamp,
         local: LocalDateTime,
+        palette: &Palette,
         metrics: &dyn TextMetrics,
     ) -> Option<Scene> {
         let reading = self.github.as_ref()?;
@@ -616,17 +638,20 @@ impl View {
                     &snapshot.review_requests,
                     REVIEWS_URL,
                     now,
-                    |_| AMBER,
+                    |_| palette.amber,
                 ),
                 pull_request_list(
                     "Tus PRs abiertas",
                     &snapshot.authored_pull_requests,
                     PULLS_URL,
                     now,
-                    |pull| check_color(pull.checks),
+                    |pull| check_color(pull.checks, palette),
                 ),
             ],
-            right_lists: vec![failure_list(snapshot, now), last_run_list(snapshot, now)],
+            right_lists: vec![
+                failure_list(snapshot, now, palette),
+                last_run_list(snapshot, now, palette),
+            ],
             repositories: snapshot
                 .month_commits
                 .top_repositories
@@ -638,13 +663,14 @@ impl View {
                 })
                 .collect(),
         };
-        Some(github_panel(&panel, metrics))
+        Some(github_panel(&panel, palette, metrics))
     }
 
     fn github_pill(
         &self,
         now: Timestamp,
         local: LocalDateTime,
+        palette: &Palette,
         metrics: &dyn TextMetrics,
     ) -> Option<PillView> {
         let reading = self.github.as_ref()?;
@@ -665,11 +691,11 @@ impl View {
             },
             count: count.clone(),
             caption,
-            dot: attention_dot(snapshot),
+            dot: attention_dot(snapshot, palette),
             dimmed: stale,
         };
         Some(PillView {
-            scene: github_pill(&pill, metrics),
+            scene: github_pill(&pill, palette, metrics),
             name: format!(
                 "Actividad en GitHub: {count} {}",
                 format::commits_this_month(local.month())
@@ -683,6 +709,7 @@ fn gauge(
     reading: Option<&Reading<UsageLimits>>,
     source: Source,
     now: Timestamp,
+    palette: &Palette,
 ) -> Gauge {
     let window = reading.and_then(|reading| reading.value.short.or(reading.value.weekly));
     let (Some(reading), Some(window)) = (reading, window) else {
@@ -700,7 +727,7 @@ fn gauge(
         name,
         value: format::percent(shown),
         fraction: Some(percent_fraction(shown)),
-        color: level_color(state.level()),
+        color: palette.level(state.level()),
         stale: reading.freshness(source, now) == Freshness::Stale
             || state.is_pending_confirmation(),
     }
@@ -738,6 +765,7 @@ fn window_rows(
     reading: Option<&Reading<UsageLimits>>,
     now: Timestamp,
     local: LocalDateTime,
+    palette: &Palette,
 ) -> Vec<WindowRow> {
     let Some(reading) = reading else {
         return Vec::new();
@@ -750,7 +778,7 @@ fn window_rows(
     short
         .into_iter()
         .chain(weekly)
-        .map(|(label, window)| window_row(label, &window, now, local))
+        .map(|(label, window)| window_row(label, &window, now, local, palette))
         .collect()
 }
 
@@ -767,6 +795,7 @@ fn window_row(
     window: &UsageWindow,
     now: Timestamp,
     local: LocalDateTime,
+    palette: &Palette,
 ) -> WindowRow {
     let state = window.state_at(now);
     let shown = state.shown_percent().value();
@@ -781,7 +810,7 @@ fn window_row(
         label,
         percent: format::percent(shown),
         fraction: percent_fraction(shown),
-        color: level_color(state.level()),
+        color: palette.level(state.level()),
         reset,
     }
 }
@@ -880,7 +909,7 @@ fn pull_request_list(
     list: &PullRequestList,
     all_url: &str,
     now: Timestamp,
-    dot: impl Fn(&PullRequest) -> refined_windows_core::scene::Color,
+    dot: impl Fn(&PullRequest) -> Color,
 ) -> RowList {
     let rows: Vec<Row> = list
         .items
@@ -915,7 +944,7 @@ fn pull_request_list(
     }
 }
 
-fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
+fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) -> RowList {
     let runs: Vec<Row> = snapshot
         .actions
         .failed_runs
@@ -924,7 +953,7 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
         .map(|run| Row {
             title: run.workflow.clone(),
             meta: run_meta(run, now),
-            dot: RED,
+            dot: palette.red,
             url: run.url.clone(),
         })
         .collect();
@@ -935,7 +964,7 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
             .map(|branch| Row {
                 title: branch.repository.clone(),
                 meta: format!("falló en {}", branch.branch),
-                dot: RED,
+                dot: palette.red,
                 url: format!("{}/actions", branch.repository_url),
             })
             .collect()
@@ -950,7 +979,7 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
     }
 }
 
-fn last_run_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
+fn last_run_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) -> RowList {
     RowList {
         title: "Última ejecución",
         rows: snapshot
@@ -960,7 +989,7 @@ fn last_run_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
             .map(|run| Row {
                 title: run.workflow.clone(),
                 meta: run_meta(run, now),
-                dot: conclusion_color(run.conclusion),
+                dot: conclusion_color(run.conclusion, palette),
                 url: run.url.clone(),
             })
             .collect(),
@@ -986,33 +1015,35 @@ fn run_meta(run: &WorkflowRun, now: Timestamp) -> String {
     format!("{} · {outcome}{job} {when}", run.repository)
 }
 
-const fn conclusion_color(conclusion: RunConclusion) -> refined_windows_core::scene::Color {
+fn conclusion_color(conclusion: RunConclusion, palette: &Palette) -> Color {
     match conclusion {
-        RunConclusion::Success => MINT,
-        RunConclusion::Failure => RED,
-        RunConclusion::InProgress => AMBER,
-        RunConclusion::Cancelled | RunConclusion::Skipped | RunConclusion::Other => NO_CHECKS,
+        RunConclusion::Success => palette.mint,
+        RunConclusion::Failure => palette.red,
+        RunConclusion::InProgress => palette.amber,
+        RunConclusion::Cancelled | RunConclusion::Skipped | RunConclusion::Other => {
+            palette.ink(NO_CHECKS_ALPHA)
+        }
     }
 }
 
-const fn check_color(checks: CheckState) -> refined_windows_core::scene::Color {
+fn check_color(checks: CheckState, palette: &Palette) -> Color {
     match checks {
-        CheckState::Success => MINT,
-        CheckState::Failure => RED,
-        CheckState::Pending => AMBER,
-        CheckState::NoChecks => NO_CHECKS,
+        CheckState::Success => palette.mint,
+        CheckState::Failure => palette.red,
+        CheckState::Pending => palette.amber,
+        CheckState::NoChecks => palette.ink(NO_CHECKS_ALPHA),
     }
 }
 
-fn attention_dot(snapshot: &GitHubSnapshot) -> Option<refined_windows_core::scene::Color> {
+fn attention_dot(snapshot: &GitHubSnapshot, palette: &Palette) -> Option<Color> {
     if snapshot
         .default_branches
         .iter()
         .any(|branch| branch.checks == CheckState::Failure)
     {
-        Some(RED)
+        Some(palette.red)
     } else if snapshot.review_requests.total > 0 {
-        Some(AMBER)
+        Some(palette.amber)
     } else {
         None
     }
@@ -1064,7 +1095,7 @@ mod tests {
         let local = to_local(now()).expect("local time");
         texts(
             &view
-                .limits_panel(now(), local, &FixedWidthText)
+                .limits_panel(now(), local, &Palette::dark(), &FixedWidthText)
                 .expect("panel"),
         )
     }
@@ -1072,16 +1103,24 @@ mod tests {
     #[test]
     fn nothing_known_shows_no_limits() {
         let view = View::default();
-        assert_eq!(view.limits_pill(now(), &FixedWidthText), None);
+        assert_eq!(
+            view.limits_pill(now(), &Palette::dark(), &FixedWidthText),
+            None
+        );
         let local = to_local(now()).expect("local time");
-        assert_eq!(view.limits_panel(now(), local, &FixedWidthText), None);
+        assert_eq!(
+            view.limits_panel(now(), local, &Palette::dark(), &FixedWidthText),
+            None
+        );
     }
 
     #[test]
     fn the_pill_names_both_services_for_screen_readers() {
         let mut view = View::default();
         view.apply(Update::Codex(limits(93.6, 600, 30)));
-        let pill = view.limits_pill(now(), &FixedWidthText).expect("pill");
+        let pill = view
+            .limits_pill(now(), &Palette::dark(), &FixedWidthText)
+            .expect("pill");
         assert_eq!(
             pill.name,
             "Límites de uso: Codex 94 por ciento, Claude sin datos"
@@ -1109,7 +1148,9 @@ mod tests {
     fn old_data_is_flagged_in_the_pill_and_the_panel() {
         let mut view = View::default();
         view.apply(Update::Codex(limits(40.0, 6000, 3 * 60 * 60)));
-        let pill = view.limits_pill(now(), &FixedWidthText).expect("pill");
+        let pill = view
+            .limits_pill(now(), &Palette::dark(), &FixedWidthText)
+            .expect("pill");
         assert!(pill.name.contains("dato desactualizado"));
         assert!(
             panel(&view)
@@ -1241,5 +1282,22 @@ mod tests {
         presenter.hotkey_recording(true);
         presenter.hotkey_recording(false);
         assert_eq!(presenter.settings_panel().hotkey_state, HotkeyState::Idle);
+    }
+
+    fn title_color(scene: &Scene) -> Option<Color> {
+        scene.shapes.iter().find_map(|shape| match shape {
+            Shape::Text { style, .. } => Some(style.color),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn panels_follow_the_windows_color_mode() {
+        let (mut presenter, _saved) = presenter();
+        let dark = presenter.settings(&FixedWidthText).expect("settings");
+        assert_eq!(title_color(&dark), Some(Palette::dark().text()));
+        presenter.color_mode_changed(ColorMode::Light);
+        let light = presenter.settings(&FixedWidthText).expect("settings");
+        assert_eq!(title_color(&light), Some(Palette::light().text()));
     }
 }

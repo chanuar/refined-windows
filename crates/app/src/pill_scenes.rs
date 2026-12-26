@@ -2,7 +2,7 @@ use refined_windows_core::scene::{
     Area, Color, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
 
-use crate::theme::{self, AMBER_TEXT, SECONDARY, TEXT, TRACK, dimmed, style};
+use crate::theme::{Palette, dimmed, style};
 
 pub(crate) const PILL_HEIGHT: f32 = 36.0;
 pub(crate) const MIDDLE: f32 = PILL_HEIGHT / 2.0;
@@ -33,26 +33,34 @@ pub(crate) struct ActivityPill {
     pub(crate) dimmed: bool,
 }
 
-pub(crate) fn limits_pill(gauges: &[Gauge], metrics: &dyn TextMetrics) -> Scene {
+pub(crate) fn limits_pill(gauges: &[Gauge], palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
     let mut shapes = Vec::new();
     let mut x = 12.0;
     for (index, gauge) in gauges.iter().enumerate() {
         if index > 0 {
             x += GAUGE_GAP;
         }
-        x = draw_gauge(&mut shapes, gauge, x, metrics);
+        x = draw_gauge(&mut shapes, gauge, x, palette, metrics);
     }
     scene(x + 16.0, shapes)
 }
 
-pub(crate) fn github_pill(pill: &ActivityPill, metrics: &dyn TextMetrics) -> Scene {
+pub(crate) fn github_pill(
+    pill: &ActivityPill,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) -> Scene {
     let mut shapes = Vec::new();
     let left = 14.0;
     let icon_center = Point {
         x: left + 9.0,
         y: MIDDLE,
     };
-    commit_icon(&mut shapes, icon_center, dimmed(TEXT, pill.dimmed));
+    commit_icon(
+        &mut shapes,
+        icon_center,
+        dimmed(palette.text(), pill.dimmed),
+    );
     if let Some(dot) = pill.dot {
         shapes.push(Shape::Circle {
             center: Point {
@@ -64,25 +72,35 @@ pub(crate) fn github_pill(pill: &ActivityPill, metrics: &dyn TextMetrics) -> Sce
         });
     }
     let grid_left = left + 18.0 + 10.0;
-    let grid_width = draw_grid(&mut shapes, &pill.weeks, grid_left, pill.dimmed);
+    let grid_width = draw_grid(&mut shapes, &pill.weeks, grid_left, pill.dimmed, palette);
     let text_left = grid_left + grid_width + 10.0;
     let column = two_lines(
         &mut shapes,
         text_left,
         (
             &pill.count,
-            style(13.0, Weight::Semibold, dimmed(TEXT, pill.dimmed)),
+            style(13.0, Weight::Semibold, dimmed(palette.text(), pill.dimmed)),
         ),
         (
             &pill.caption,
-            style(11.0, Weight::Regular, dimmed(SECONDARY, pill.dimmed)),
+            style(
+                11.0,
+                Weight::Regular,
+                dimmed(palette.secondary(), pill.dimmed),
+            ),
         ),
         metrics,
     );
     scene(text_left + column + 16.0, shapes)
 }
 
-fn draw_gauge(shapes: &mut Vec<Shape>, gauge: &Gauge, left: f32, metrics: &dyn TextMetrics) -> f32 {
+fn draw_gauge(
+    shapes: &mut Vec<Shape>,
+    gauge: &Gauge,
+    left: f32,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) -> f32 {
     let center = Point {
         x: left + RING_RADIUS + RING_STROKE / 2.0,
         y: MIDDLE,
@@ -93,12 +111,16 @@ fn draw_gauge(shapes: &mut Vec<Shape>, gauge: &Gauge, left: f32, metrics: &dyn T
         stroke: RING_STROKE,
         fraction: gauge.fraction.unwrap_or(0.0),
         color: dimmed(gauge.color, gauge.stale),
-        track: TRACK,
+        track: palette.track(),
         dashed_track: gauge.fraction.is_none(),
     });
     let text_left = left + 2.0 * RING_RADIUS + RING_STROKE + RING_GAP;
-    let name_style = style(11.0, Weight::Regular, dimmed(SECONDARY, gauge.stale));
-    let value_style = style(13.0, Weight::Semibold, dimmed(TEXT, gauge.stale));
+    let name_style = style(
+        11.0,
+        Weight::Regular,
+        dimmed(palette.secondary(), gauge.stale),
+    );
+    let value_style = style(13.0, Weight::Semibold, dimmed(palette.text(), gauge.stale));
     let name_size = metrics.measure(gauge.name, name_style);
     let column = two_lines(
         shapes,
@@ -118,6 +140,7 @@ fn draw_gauge(shapes: &mut Vec<Shape>, gauge: &Gauge, left: f32, metrics: &dyn T
                 x: clock_left + CLOCK_SIZE / 2.0,
                 y: top + name_size.height / 2.0,
             },
+            palette.amber_text,
         );
         right = right.max(clock_left + CLOCK_SIZE);
     }
@@ -146,7 +169,13 @@ fn two_lines(
     first_size.width.max(second_size.width)
 }
 
-fn draw_grid(shapes: &mut Vec<Shape>, weeks: &[[Option<u32>; DAYS]], left: f32, dim: bool) -> f32 {
+fn draw_grid(
+    shapes: &mut Vec<Shape>,
+    weeks: &[[Option<u32>; DAYS]],
+    left: f32,
+    dim: bool,
+    palette: &Palette,
+) -> f32 {
     let rows = f32::from(u8::try_from(DAYS).unwrap_or(u8::MAX));
     let height = rows * CELL + (rows - 1.0) * CELL_GAP;
     let top = MIDDLE - height / 2.0;
@@ -158,7 +187,7 @@ fn draw_grid(shapes: &mut Vec<Shape>, weeks: &[[Option<u32>; DAYS]], left: f32, 
                 shapes.push(Shape::Box {
                     area: Area::new(x, y, CELL, CELL),
                     radius: 0.8,
-                    fill: dimmed(theme::contribution_color(*count), dim),
+                    fill: dimmed(palette.contribution(*count), dim),
                 });
             }
             y += CELL + CELL_GAP;
@@ -191,13 +220,13 @@ fn commit_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
     }
 }
 
-fn clock_icon(shapes: &mut Vec<Shape>, center: Point) {
+fn clock_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
     let radius = CLOCK_SIZE * 0.375;
     shapes.push(Shape::CircleOutline {
         center,
         radius,
         stroke: 1.1,
-        color: AMBER_TEXT,
+        color,
     });
     let hands = [
         (
@@ -220,7 +249,7 @@ fn clock_icon(shapes: &mut Vec<Shape>, center: Point) {
             from,
             to,
             stroke: 1.1,
-            color: AMBER_TEXT,
+            color,
         });
     }
 }
@@ -246,7 +275,7 @@ pub(crate) fn scene(width: f32, shapes: Vec<Shape>) -> Scene {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::theme::MINT;
+    use crate::theme::{AMBER, AMBER_TEXT, MINT};
 
     pub(crate) struct FixedWidthText;
 
@@ -282,6 +311,7 @@ pub(crate) mod tests {
     fn each_gauge_draws_one_ring_and_two_lines() {
         let scene = limits_pill(
             &[gauge(false, Some(0.6)), gauge(false, Some(0.2))],
+            &Palette::dark(),
             &FixedWidthText,
         );
         assert_eq!(rings(&scene).len(), 2);
@@ -296,9 +326,14 @@ pub(crate) mod tests {
 
     #[test]
     fn a_second_gauge_makes_the_pill_wider() {
-        let one = limits_pill(&[gauge(false, Some(0.6))], &FixedWidthText);
+        let one = limits_pill(
+            &[gauge(false, Some(0.6))],
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         let two = limits_pill(
             &[gauge(false, Some(0.6)), gauge(false, Some(0.6))],
+            &Palette::dark(),
             &FixedWidthText,
         );
         assert!(two.size.width > one.size.width + 40.0);
@@ -306,7 +341,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_gauge_without_data_has_a_dashed_empty_ring() {
-        let scene = limits_pill(&[gauge(false, None)], &FixedWidthText);
+        let scene = limits_pill(&[gauge(false, None)], &Palette::dark(), &FixedWidthText);
         assert!(matches!(
             rings(&scene)[0],
             Shape::Ring { fraction, dashed_track: true, .. } if *fraction == 0.0
@@ -315,8 +350,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_stale_gauge_is_dimmed_and_shows_a_clock() {
-        let fresh = limits_pill(&[gauge(false, Some(0.6))], &FixedWidthText);
-        let stale = limits_pill(&[gauge(true, Some(0.6))], &FixedWidthText);
+        let fresh = limits_pill(
+            &[gauge(false, Some(0.6))],
+            &Palette::dark(),
+            &FixedWidthText,
+        );
+        let stale = limits_pill(&[gauge(true, Some(0.6))], &Palette::dark(), &FixedWidthText);
         let outlines = |scene: &Scene| {
             scene
                 .shapes
@@ -343,7 +382,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_grid_draws_one_cell_per_known_day() {
-        let scene = github_pill(&activity(None), &FixedWidthText);
+        let scene = github_pill(&activity(None), &Palette::dark(), &FixedWidthText);
         let cells = scene
             .shapes
             .iter()
@@ -361,10 +400,40 @@ pub(crate) mod tests {
                 .filter(|shape| matches!(shape, Shape::Circle { .. }))
                 .count()
         };
-        assert_eq!(filled(&github_pill(&activity(None), &FixedWidthText)), 0);
         assert_eq!(
-            filled(&github_pill(&activity(Some(theme::AMBER)), &FixedWidthText)),
+            filled(&github_pill(
+                &activity(None),
+                &Palette::dark(),
+                &FixedWidthText
+            )),
+            0
+        );
+        assert_eq!(
+            filled(&github_pill(
+                &activity(Some(AMBER)),
+                &Palette::dark(),
+                &FixedWidthText
+            )),
             1
+        );
+    }
+
+    #[test]
+    fn light_mode_draws_dark_text_on_the_pill() {
+        let scene = github_pill(&activity(None), &Palette::light(), &FixedWidthText);
+        let colors: Vec<Color> = scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text { style, .. } => Some(style.color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(colors.len(), 2);
+        assert!(
+            colors
+                .iter()
+                .all(|color| (color.red, color.green, color.blue) == (0, 0, 0))
         );
     }
 }
