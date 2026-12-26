@@ -26,6 +26,7 @@ use crate::package_logo;
 const ICON_PIXELS: i32 = 48;
 const BYTES_PER_PIXEL: usize = 4;
 const ICON_REQUEST_MS: u32 = 100;
+const MAX_CLOSED_APP_ICONS: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct AppIcons {
@@ -77,6 +78,17 @@ impl AppIcons {
         let icon = load_window(window);
         self.window_cache.insert(window, icon.clone());
         icon
+    }
+
+    pub(crate) fn forget_closed(
+        &mut self,
+        apps: &HashSet<&AppId>,
+        is_open: impl Fn(WindowId) -> bool,
+    ) {
+        self.window_cache.retain(|window, _| is_open(*window));
+        let too_many = self.cache.len() > apps.len() + MAX_CLOSED_APP_ICONS;
+        self.cache
+            .retain(|app, icon| apps.contains(app) || (icon.is_some() && !too_many));
     }
 
     pub(crate) fn accept(&mut self, loaded: Loaded) {
@@ -331,5 +343,38 @@ mod tests {
         let mut pixels = vec![100, 50, 25, 128, 255, 255, 255, 255];
         premultiply_if_needed(&mut pixels);
         assert_eq!(pixels, vec![100, 50, 25, 128, 255, 255, 255, 255]);
+    }
+
+    fn picture() -> Option<Artwork> {
+        Artwork::from_premultiplied_bgra(1, 1, Arc::from([0u8; 4].as_slice()))
+    }
+
+    #[test]
+    fn closed_windows_and_failed_icons_are_forgotten() {
+        let app = |name: &str| AppId::new(name);
+        let mut icons = AppIcons::default();
+        icons.accept(Loaded::AppIcon(app("open"), None));
+        icons.accept(Loaded::AppIcon(app("closed"), picture()));
+        icons.accept(Loaded::AppIcon(app("closed without icon"), None));
+        icons.accept(Loaded::WindowIcon(WindowId(1), picture()));
+        icons.accept(Loaded::WindowIcon(WindowId(2), picture()));
+        let open = app("open");
+        icons.forget_closed(&HashSet::from([&open]), |window| window == WindowId(1));
+        assert_eq!(icons.cache.len(), 2);
+        assert!(!icons.cache.contains_key(&app("closed without icon")));
+        assert_eq!(
+            icons.window_cache.keys().collect::<Vec<_>>(),
+            [&WindowId(1)]
+        );
+    }
+
+    #[test]
+    fn many_closed_apps_do_not_keep_their_icons() {
+        let mut icons = AppIcons::default();
+        for number in 0..=MAX_CLOSED_APP_ICONS {
+            icons.accept(Loaded::AppIcon(AppId::new(&number.to_string()), picture()));
+        }
+        icons.forget_closed(&HashSet::new(), |_| false);
+        assert!(icons.cache.is_empty());
     }
 }

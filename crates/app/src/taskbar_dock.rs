@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use refined_windows_core::dock::{
@@ -117,6 +117,10 @@ impl TaskbarDock {
             .iter()
             .map(|items| self.scene_of(items, foreground, palette, metrics))
             .collect();
+        let apps: HashSet<&AppId> = shown.iter().flatten().map(|item| &item.app).collect();
+        self.icons
+            .forget_closed(&apps, |window| monitor_of.contains_key(&window));
+        self.sources.retain(|app, _| apps.contains(app));
         self.shown = shown;
         scenes
     }
