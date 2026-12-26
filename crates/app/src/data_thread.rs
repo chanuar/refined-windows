@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::scheduler::Scheduler;
+use refined_windows_core::session_limits::newer_session_reading;
 use refined_windows_core::time::{Clock, SystemClock, Timestamp};
 use refined_windows_core::usage::{Level, UsageLimits};
 use refined_windows_net::WinHttpTransport;
@@ -566,6 +567,14 @@ impl Worker {
 
     fn refresh_claude(&mut self) {
         if let Some(reading) = claude::read_record(&self.folder.join(claude::RECORD_FILE_NAME)) {
+            self.offer_claude_session(reading);
+        }
+    }
+
+    fn offer_claude_session(&mut self, reading: Reading<UsageLimits>) {
+        if is_newer(reading.read_at, self.claude_read_at, SystemClock.now())
+            && let Some(reading) = newer_session_reading(self.cache.claude.as_ref(), reading)
+        {
             self.offer_claude(reading);
         }
     }

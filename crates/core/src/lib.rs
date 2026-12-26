@@ -19,6 +19,7 @@ pub mod notifications;
 pub mod preferences;
 pub mod scene;
 pub mod scheduler;
+pub mod session_limits;
 pub mod system;
 pub mod tile;
 pub mod time;
