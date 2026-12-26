@@ -12,6 +12,7 @@ use refined_windows_core::freeze::{Decision, FreezeWatch};
 use refined_windows_shell::WatchedApp;
 
 pub(crate) const COMMAND: &str = "guard";
+pub(crate) const LAUNCH_COMMAND: &str = "launch-guard";
 pub(crate) const STARTUP_WAIT: Duration = Duration::from_secs(3);
 
 const READY: &str = "ready";
@@ -31,7 +32,7 @@ pub(crate) struct TaskbarGuard {
 }
 
 struct Watched {
-    child: Child,
+    launcher: Child,
     ready: Receiver<()>,
     confirmed: bool,
 }
@@ -39,7 +40,12 @@ struct Watched {
 impl Watched {
     fn hear(&mut self, news: Result<(), RecvTimeoutError>) -> bool {
         self.confirmed |= news.is_ok();
-        news != Err(RecvTimeoutError::Disconnected) && matches!(self.child.try_wait(), Ok(None))
+        let launched = match self.launcher.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => status.success(),
+            Err(_) => false,
+        };
+        launched && news != Err(RecvTimeoutError::Disconnected)
     }
 }
 
@@ -71,22 +77,22 @@ impl TaskbarGuard {
         }
         self.starts += 1;
         self.last_start = Some(Instant::now());
-        let Some(mut child) = (self.spawn)() else {
+        let Some(mut launcher) = (self.spawn)() else {
             return;
         };
-        match child
+        match launcher
             .stdout
             .take()
             .and_then(|stdout| listen(stdout, Arc::clone(&self.on_change)))
         {
             Some(ready) => {
                 self.watched = Some(Watched {
-                    child,
+                    launcher,
                     ready,
                     confirmed: false,
                 });
             }
-            None => stop(child),
+            None => stop(launcher),
         }
     }
 
@@ -142,18 +148,27 @@ impl TaskbarGuard {
 
     fn give_up_on_this_one(&mut self) {
         if let Some(watched) = self.watched.take() {
-            stop(watched.child);
+            stop(watched.launcher);
         }
     }
 }
 
+// "End process tree" follows parent ids, so the guard is started by a launcher that ends at once:
+// with no living parent it stays out of the app's tree. Its pipe closes when it ends.
 fn spawn_guard() -> Option<Child> {
+    spawn_self(
+        LAUNCH_COMMAND,
+        &std::process::id().to_string(),
+        Stdio::piped(),
+    )
+}
+
+fn spawn_self(command: &str, parent: &str, stdout: Stdio) -> Option<Child> {
     let exe = std::env::current_exe().ok()?;
     Command::new(exe)
-        .arg(COMMAND)
-        .arg(std::process::id().to_string())
+        .args([command, parent])
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::null())
         .spawn()
         .ok()
@@ -184,6 +199,13 @@ fn report_until_closed(mut output: impl BufRead, ready: &Sender<()>, on_change: 
 fn stop(mut child: Child) {
     child.kill().ok();
     child.wait().ok();
+}
+
+pub(crate) fn launch(parent: &str) -> ExitCode {
+    match spawn_self(COMMAND, parent, Stdio::inherit()) {
+        Some(_guard) => ExitCode::SUCCESS,
+        None => ExitCode::FAILURE,
+    }
 }
 
 pub(crate) fn run(parent: &str) -> ExitCode {
@@ -291,8 +313,12 @@ mod tests {
         (TaskbarGuard::new(spawn, Arc::new(on_change)), changes)
     }
 
+    fn launched_apart() -> Option<Child> {
+        cmd("start /b cmd /d /c \"echo ready& set /p stay=\"")
+    }
+
     fn child_of(guard: &mut TaskbarGuard) -> &mut Child {
-        &mut guard.watched.as_mut().expect("running").child
+        &mut guard.watched.as_mut().expect("running").launcher
     }
 
     #[test]
@@ -303,6 +329,22 @@ mod tests {
         assert!(guard.wait_until_ready(SOON));
         assert!(guard.is_watching());
         guard.give_up_on_this_one();
+    }
+
+    #[test]
+    fn a_guard_outlives_its_launcher_and_its_end_is_still_announced() {
+        let (mut guard, changes) = guard(launched_apart);
+        guard.start();
+        let input = child_of(&mut guard).stdin.take().expect("piped");
+        assert!(guard.wait_until_ready(SOON));
+        changes.recv_timeout(SOON).expect("ready announced");
+        let status = child_of(&mut guard).wait().expect("launcher ended");
+        assert!(status.success());
+        assert!(guard.is_watching());
+        drop(input);
+        changes.recv_timeout(SOON).expect("end announced");
+        assert!(!guard.is_watching());
+        assert!(guard.watched.is_none());
     }
 
     #[test]
