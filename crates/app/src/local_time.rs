@@ -77,7 +77,6 @@ impl LocalDateTime {
         }
     }
 
-    #[cfg(test)]
     pub(crate) const fn year(self) -> i32 {
         self.year
     }

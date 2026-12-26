@@ -7,15 +7,18 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
-use refined_windows_core::scene::{Size, TextMetrics, TextStyle, Weight};
+use refined_windows_core::scene::{Font, Size, TextMetrics, TextStyle, Weight};
 
 const PREFERRED_FAMILY: PCWSTR = w!("Segoe UI Variable Text");
 const FALLBACK_FAMILY: PCWSTR = w!("Segoe UI");
+const ICONS_FAMILY: PCWSTR = w!("Segoe Fluent Icons");
+const ICONS_FALLBACK_FAMILY: PCWSTR = w!("Segoe MDL2 Assets");
 const UNBOUNDED: f32 = 100_000.0;
 
 pub(crate) struct Text {
     factory: IDWriteFactory,
     family: PCWSTR,
+    icons_family: PCWSTR,
 }
 
 pub(crate) struct LaidOutText {
@@ -32,7 +35,16 @@ impl Text {
         } else {
             FALLBACK_FAMILY
         };
-        Ok(Self { factory, family })
+        let icons_family = if has_family(&factory, ICONS_FAMILY)? {
+            ICONS_FAMILY
+        } else {
+            ICONS_FALLBACK_FAMILY
+        };
+        Ok(Self {
+            factory,
+            family,
+            icons_family,
+        })
     }
 
     pub(crate) fn lay_out(
@@ -66,7 +78,10 @@ impl Text {
         // SAFETY: the family and locale names are static strings and the system collection is used.
         let format = unsafe {
             self.factory.CreateTextFormat(
-                self.family,
+                match style.font {
+                    Font::Interface => self.family,
+                    Font::Icons => self.icons_family,
+                },
                 None,
                 font_weight(style.weight),
                 DWRITE_FONT_STYLE_NORMAL,

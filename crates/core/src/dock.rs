@@ -79,6 +79,9 @@ pub enum DockCommand {
     Launch(AppId),
     Activate(WindowId),
     Minimize(WindowId),
+    OpenStart,
+    OpenQuickSettings,
+    OpenNotifications,
 }
 
 #[derive(Debug, Default)]

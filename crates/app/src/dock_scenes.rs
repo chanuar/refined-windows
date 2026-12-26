@@ -24,6 +24,10 @@ const PREVIEW_PADDING: f32 = 10.0;
 const CARD_GAP: f32 = 8.0;
 const THUMBNAIL_RADIUS: f32 = 6.0;
 pub(crate) const MAX_PREVIEWS: usize = 6;
+pub(crate) const START_SLOTS: usize = 1;
+const START_TILE: f32 = 8.0;
+const START_TILE_GAP: f32 = 2.0;
+const START_TILE_RADIUS: f32 = 1.5;
 
 pub(crate) struct DockSlot<'a> {
     pub(crate) item: &'a DockItem,
@@ -35,25 +39,45 @@ pub(crate) fn dock_scene(
     slots: &[DockSlot<'_>],
     foreground: Option<WindowId>,
     metrics: &dyn TextMetrics,
-) -> Option<Scene> {
-    if slots.is_empty() {
-        return None;
-    }
-    let count = f32::from(u16::try_from(slots.len()).unwrap_or(u16::MAX));
+) -> Scene {
+    let count = f32::from(u16::try_from(slots.len() + START_SLOTS).unwrap_or(u16::MAX));
     let mut scene = Scene::new(Size {
         width: PADDING_X * 2.0 + SLOT_WIDTH * count,
         height: PILL_HEIGHT,
     });
-    let mut left = PADDING_X;
-    for slot in slots {
-        draw_slot(&mut scene, slot, left, metrics);
+    let start = slot_area(0);
+    draw_start(&mut scene, start);
+    scene.hits.push(HitArea {
+        area: start,
+        action: Action::Dock(DockCommand::OpenStart),
+    });
+    for (index, slot) in slots.iter().enumerate() {
+        let area = slot_area(index + START_SLOTS);
+        draw_slot(&mut scene, slot, area.left, metrics);
         scene.hits.push(HitArea {
-            area: Area::new(left, 0.0, SLOT_WIDTH, PILL_HEIGHT),
+            area,
             action: Action::Dock(on_click(slot.item, foreground)),
         });
-        left += SLOT_WIDTH;
     }
-    Some(scene)
+    scene
+}
+
+fn draw_start(scene: &mut Scene, slot: Area) {
+    let span = START_TILE * 2.0 + START_TILE_GAP;
+    let left = slot.left + (slot.width - span) / 2.0;
+    let top = ICON_TOP + (ICON_SIZE - span) / 2.0;
+    for (column, row) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        scene.shapes.push(Shape::Box {
+            area: Area::new(
+                left + column * (START_TILE + START_TILE_GAP),
+                top + row * (START_TILE + START_TILE_GAP),
+                START_TILE,
+                START_TILE,
+            ),
+            radius: START_TILE_RADIUS,
+            fill: TEXT,
+        });
+    }
 }
 
 pub(crate) fn slot_at(x: f32, count: usize) -> Option<usize> {
@@ -258,8 +282,11 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_dock_draws_nothing() {
-        assert!(dock_scene(&[], None, &FixedWidthText).is_none());
+    fn an_empty_dock_still_offers_start() {
+        let scene = dock_scene(&[], None, &FixedWidthText);
+        assert!((scene.size.width - (PADDING_X * 2.0 + SLOT_WIDTH)).abs() < 0.01);
+        assert_eq!(scene.hits.len(), 1);
+        assert_eq!(scene.hits[0].action, Action::Dock(DockCommand::OpenStart));
     }
 
     #[test]
@@ -278,12 +305,13 @@ mod tests {
                 initial: 'b',
             },
         ];
-        let scene = dock_scene(&slots, None, &FixedWidthText).expect("scene");
-        assert!((scene.size.width - (PADDING_X * 2.0 + SLOT_WIDTH * 2.0)).abs() < 0.01);
+        let scene = dock_scene(&slots, None, &FixedWidthText);
+        assert!((scene.size.width - (PADDING_X * 2.0 + SLOT_WIDTH * 3.0)).abs() < 0.01);
         let actions: Vec<&Action> = scene.hits.iter().map(|hit| &hit.action).collect();
         assert_eq!(
             actions,
             vec![
+                &Action::Dock(DockCommand::OpenStart),
                 &Action::Dock(DockCommand::Launch(AppId::new("editor"))),
                 &Action::Dock(DockCommand::Activate(WindowId(7))),
             ]
@@ -304,7 +332,7 @@ mod tests {
                 initial: 'x',
             })
             .collect();
-        let scene = dock_scene(&slots, Some(WindowId(2)), &FixedWidthText).expect("scene");
+        let scene = dock_scene(&slots, Some(WindowId(2)), &FixedWidthText);
         assert_eq!(
             boxes(&scene),
             vec![

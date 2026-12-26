@@ -79,11 +79,19 @@ pub enum Weight {
     Semibold,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Font {
+    #[default]
+    Interface,
+    Icons,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
     pub size: f32,
     pub weight: Weight,
     pub color: Color,
+    pub font: Font,
 }
 
 #[derive(Debug, Clone, PartialEq)]

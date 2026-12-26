@@ -33,6 +33,10 @@ pub(crate) fn clock(local: LocalDateTime) -> String {
     format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
+pub(crate) fn numeric_date(local: LocalDateTime) -> String {
+    format!("{:02}/{:02}/{}", local.day(), local.month(), local.year())
+}
+
 pub(crate) fn ago(elapsed: Duration) -> String {
     format!("hace {}", span(elapsed))
 }
