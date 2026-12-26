@@ -1,3 +1,5 @@
+use crate::scene::{Area, Scene};
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AppId(String);
 
@@ -13,6 +15,19 @@ impl AppId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thumbnail {
+    pub window: WindowId,
+    pub area: Area,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DockPreview {
+    pub anchor: Area,
+    pub scene: Scene,
+    pub thumbnails: Vec<Thumbnail>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[expect(

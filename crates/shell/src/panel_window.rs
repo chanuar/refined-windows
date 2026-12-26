@@ -7,8 +7,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, SetWindowRgn};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_LWIN,
-    VK_MENU, VK_RWIN, VK_SHIFT,
+    GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW,
@@ -26,10 +25,9 @@ use crate::appearance::Look;
 use crate::control::{self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY};
 use crate::glass::Glass;
 use crate::panel_visual::{MARGIN_DIPS, PanelVisual, scale_of};
-use crate::win32::register_class;
+use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
-const WM_MOUSELEAVE: u32 = 0x02A3;
 const GAP_ABOVE_BAND_DIPS: f32 = 12.0;
 const EDGE_DIPS: f32 = 12.0;
 
@@ -314,17 +312,6 @@ fn pressed_modifiers() -> Modifiers {
     .fold(Modifiers::default(), |all, (_, modifier)| {
         all.with(modifier)
     })
-}
-
-fn track_leave(hwnd: HWND) {
-    let mut tracking = TRACKMOUSEEVENT {
-        cbSize: u32::try_from(size_of::<TRACKMOUSEEVENT>()).unwrap_or_default(),
-        dwFlags: TME_LEAVE,
-        hwndTrack: hwnd,
-        dwHoverTime: 0,
-    };
-    // SAFETY: `tracking` is fully initialised and `hwnd` is this thread's window.
-    let _tracked = unsafe { TrackMouseEvent(&raw mut tracking) };
 }
 
 extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

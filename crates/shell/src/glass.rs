@@ -93,6 +93,25 @@ impl Glass {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PillShape {
+    Round,
+    Flat,
+    Card,
+}
+
+const CARD_RADIUS_DIPS: f32 = 12.0;
+
+impl PillShape {
+    fn corner_dips(self, height_dips: f32) -> f32 {
+        match self {
+            Self::Round => height_dips / 2.0,
+            Self::Flat => 0.0,
+            Self::Card => CARD_RADIUS_DIPS,
+        }
+    }
+}
+
 pub(crate) struct PillVisual {
     _target: DesktopWindowTarget,
     root: ContainerVisual,
@@ -101,7 +120,7 @@ pub(crate) struct PillVisual {
     tint: SpriteVisual,
     surface: CompositionDrawingSurface,
     scene: Option<Scene>,
-    flat: bool,
+    shape: PillShape,
 }
 
 impl PillVisual {
@@ -141,12 +160,13 @@ impl PillVisual {
             tint,
             surface,
             scene: None,
-            flat: false,
+            shape: PillShape::Round,
         })
     }
 
-    pub(crate) fn set_flat(&mut self, flat: bool) -> Result<()> {
-        self.flat = flat;
+    pub(crate) fn set_shape(&mut self, shape: PillShape) -> Result<()> {
+        self.shape = shape;
+        let flat = shape == PillShape::Flat;
         self.backdrop.SetIsVisible(!flat)?;
         self.tint.SetIsVisible(!flat)
     }
@@ -164,12 +184,14 @@ impl PillVisual {
             Look::Glass => self.backdrop.SetBrush(&glass.blurred_backdrop)?,
             Look::Solid => self.backdrop.SetBrush(&glass.solid_fill)?,
         }
-        self.tint.SetIsVisible(look == Look::Glass && !self.flat)
+        self.tint
+            .SetIsVisible(look == Look::Glass && self.shape != PillShape::Flat)
     }
 
     pub(crate) fn resize(&self, glass: &Glass, width: i32, height: i32, dpi: u32) -> Result<()> {
         let size = Vector2::new(to_f32(width), to_f32(height));
-        let corner = if self.flat { 0.0 } else { size.y / 2.0 };
+        let scale = to_f32_dpi(dpi) / STANDARD_DPI;
+        let corner = self.shape.corner_dips(size.y / scale) * scale;
         let radius = Vector2::new(corner, corner);
         self.root.SetSize(size)?;
         self.clip.SetRight(size.x)?;
@@ -217,8 +239,8 @@ impl PillVisual {
                 right: width - inset,
                 bottom: height - inset,
             },
-            radiusX: height / 2.0 - inset,
-            radiusY: height / 2.0 - inset,
+            radiusX: (self.shape.corner_dips(height) - inset).max(0.0),
+            radiusY: (self.shape.corner_dips(height) - inset).max(0.0),
         };
         // SAFETY: `context` is the device context returned by BeginDraw and stays valid until
         // EndDraw; every pointer passed below refers to a local that outlives its call.
@@ -231,7 +253,7 @@ impl PillVisual {
         // SAFETY: as above, `context` is valid until EndDraw; clearing with no color clears to
         // transparent black.
         unsafe { context.Clear(None) };
-        if !self.flat {
+        if self.shape != PillShape::Flat {
             let border_color = BORDER;
             // SAFETY: as above, and the color is a local that outlives the call.
             let border = unsafe { context.CreateSolidColorBrush(&raw const border_color, None) }?;

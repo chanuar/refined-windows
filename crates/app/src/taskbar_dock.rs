@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use refined_windows_core::dock::{
-    AppId, DockCommand, DockWindow, WindowId, WindowOrder, dock_items,
+    AppId, DockCommand, DockItem, DockPreview, DockWindow, WindowId, WindowOrder, dock_items,
 };
-use refined_windows_core::scene::{Scene, TextMetrics};
+use refined_windows_core::scene::{Point, Scene, TextMetrics};
 
 use crate::app_icons::AppIcons;
-use crate::dock_scenes::{DockSlot, dock_scene};
+use crate::dock_scenes::{
+    DockSlot, MAX_PREVIEWS, PreviewWindow, dock_scene, preview_scene, slot_area, slot_at,
+};
 use crate::open_windows::{self, AppSource};
 use crate::pinned_apps::{self, PinnedApp};
 
@@ -17,6 +19,7 @@ pub(crate) struct TaskbarDock {
     icons: AppIcons,
     pinned: Vec<PinnedApp>,
     sources: HashMap<AppId, AppSource>,
+    shown: Vec<DockItem>,
 }
 
 impl TaskbarDock {
@@ -63,7 +66,28 @@ impl TaskbarDock {
                 }
             })
             .collect();
-        dock_scene(&slots, foreground, metrics)
+        let scene = dock_scene(&slots, foreground, metrics);
+        self.shown = items;
+        scene
+    }
+
+    pub(crate) fn preview(&self, point: Point) -> Option<DockPreview> {
+        let index = slot_at(point.x, self.shown.len())?;
+        let windows: Vec<PreviewWindow> = self.shown[index]
+            .windows
+            .iter()
+            .take(MAX_PREVIEWS)
+            .map(|&id| PreviewWindow {
+                id,
+                title: open_windows::title(id),
+            })
+            .collect();
+        let (scene, thumbnails) = preview_scene(&windows)?;
+        Some(DockPreview {
+            anchor: slot_area(index),
+            scene,
+            thumbnails,
+        })
     }
 
     pub(crate) fn run(&self, command: &DockCommand) {

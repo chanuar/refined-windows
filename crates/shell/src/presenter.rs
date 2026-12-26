@@ -1,7 +1,8 @@
 use std::time::Duration;
 
+use refined_windows_core::dock::DockPreview;
 use refined_windows_core::hotkey::Hotkey;
-use refined_windows_core::scene::{Action, Scene, TextMetrics};
+use refined_windows_core::scene::{Action, Point, Scene, TextMetrics};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PillView {
@@ -41,6 +42,10 @@ pub trait Presenter {
     }
 
     fn dock(&mut self, _metrics: &dyn TextMetrics, _flashing: &[u64]) -> Option<PillView> {
+        None
+    }
+
+    fn dock_preview(&mut self, _point: Point) -> Option<DockPreview> {
         None
     }
 }
