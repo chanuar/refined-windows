@@ -1,4 +1,5 @@
 mod appearance;
+mod autohide;
 mod band_window;
 mod chrome;
 mod control;
@@ -14,6 +15,7 @@ mod presenter;
 mod preview_window;
 mod saturation;
 mod shell;
+mod slide;
 mod taskbar;
 mod text;
 mod win32;

@@ -1,3 +1,5 @@
+mod autohiding;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -11,7 +13,7 @@ use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
+use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_STATECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DeregisterShellHookWindow,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
@@ -34,11 +36,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::appearance::{self, Look, Material};
+use crate::autohide::EdgeTrigger;
 use crate::band_window::BandWindow;
 use crate::control::{
-    self, WM_BAND_CLICK, WM_DOCK_CHANGED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE,
-    WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
-    WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
+    self, WM_BAND_CLICK, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK,
+    WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU,
+    WM_PILL_MIDDLE, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
@@ -49,7 +52,7 @@ use crate::panel_window::{Anchor, Click, PanelContent, PanelWindow, client_point
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::PreviewWindow;
-use crate::taskbar::{self, HiddenTaskbar};
+use crate::taskbar::HiddenTaskbar;
 use crate::win32::{
     is_foreground, module_instance, open_in_browser, register_class, run_message_loop, window_title,
 };
@@ -67,6 +70,8 @@ const PREVIEW_HIDE_TIMER: usize = 5;
 const PREVIEW_HIDE_MS: u32 = 300;
 const ISLANDS_TIMER: usize = 6;
 const ISLANDS_DELAY_MS: u32 = 40;
+const AUTOHIDE_TIMER: usize = 7;
+const SLIDE_TIMER: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandMode {
@@ -137,6 +142,7 @@ struct State {
     panel_closed: Option<(PanelContent, Instant)>,
     hotkey: Option<Hotkey>,
     recording_hotkey: bool,
+    autohide: Option<autohiding::AutoHiding>,
 }
 
 impl State {
@@ -175,20 +181,32 @@ impl State {
     }
 
     fn lay_out_pills(&mut self) {
-        let Some(band) = taskbar::primary_band() else {
+        let Some(band) = self.band() else {
             self.hide_everything();
             return;
         };
         let own_taskbar = self.presenter.own_taskbar();
-        let reopen = (self.owner != Some(band.window)
+        let attach = self.owner != Some(band.window)
             || self.own_taskbar != own_taskbar
-            || !self.pills.iter().all(PillWindow::is_alive))
-        .then(|| self.attach_to(band.window, own_taskbar))
-        .flatten();
+            || !self.pills.iter().all(PillWindow::is_alive);
+        let reopen = attach
+            .then(|| self.attach_to(band.window, own_taskbar))
+            .flatten();
+        let band = if attach {
+            self.band().unwrap_or(band)
+        } else {
+            band
+        };
         self.fullscreen = fullscreen::foreground_hides_pills(band.window);
         if self.fullscreen {
             self.close_panel();
             self.hide_everything();
+            self.hide_for_fullscreen();
+            return;
+        }
+        if self.out_of_sight(band) {
+            self.hide_everything();
+            self.place_edge_trigger(band);
             return;
         }
         self.refresh_look();
@@ -245,7 +263,7 @@ impl State {
 
     fn wants_merged(&self) -> bool {
         !self.presenter.taskbar_islands()
-            || taskbar::primary_band().is_none_or(|band| any_window_touches(band.rect))
+            || self.band().is_none_or(|band| any_window_touches(band.rect))
     }
 
     fn sync_islands(&mut self) {
@@ -305,14 +323,13 @@ impl State {
     }
 
     fn place_status(&mut self) {
+        let band = self.band();
+        let out_of_sight = self.fullscreen || self.tucked_away();
         let Some(status) = self.status.as_mut() else {
             return;
         };
-        let (Some(band), Some(view), false) = (
-            taskbar::primary_band(),
-            self.status_view.as_ref(),
-            self.fullscreen,
-        ) else {
+        let (Some(band), Some(view), false) = (band, self.status_view.as_ref(), out_of_sight)
+        else {
             status.hide();
             return;
         };
@@ -323,6 +340,7 @@ impl State {
 
     fn pill_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
         let left = lparam.0 == -1;
+        self.pointer_moved_on_band(left);
         if self
             .preview
             .as_ref()
@@ -378,13 +396,10 @@ impl State {
         let preview = self
             .hover_point
             .and_then(|point| self.presenter.dock_preview(point));
-        let placement = self.dock.as_ref().and_then(|dock| {
-            Some((
-                dock.shown_rect()?,
-                dock.scene_origin()?,
-                taskbar::primary_band()?,
-            ))
-        });
+        let placement = self
+            .dock
+            .as_ref()
+            .and_then(|dock| Some((dock.shown_rect()?, dock.scene_origin()?, self.band()?)));
         let (Some(preview), Some((dock_rect, (origin_x, _), band)), false) =
             (preview, placement, self.fullscreen)
         else {
@@ -411,8 +426,12 @@ impl State {
     fn hide_preview(&mut self) {
         self.cancel(PREVIEW_SHOW_TIMER);
         self.cancel(PREVIEW_HIDE_TIMER);
+        let was_open = self.preview_anchor().is_some();
         if let Some(preview) = self.preview.as_mut() {
             preview.hide();
+        }
+        if was_open {
+            self.arm_hide_check();
         }
     }
 
@@ -435,14 +454,12 @@ impl State {
     }
 
     fn place_dock(&mut self) {
+        let band = self.band();
+        let out_of_sight = self.fullscreen || self.tucked_away();
         let Some(dock) = self.dock.as_mut() else {
             return;
         };
-        let (Some(band), Some(view), false) = (
-            taskbar::primary_band(),
-            self.dock_view.as_ref(),
-            self.fullscreen,
-        ) else {
+        let (Some(band), Some(view), false) = (band, self.dock_view.as_ref(), out_of_sight) else {
             dock.hide();
             return;
         };
@@ -736,6 +753,7 @@ impl State {
             self.close_panel();
             return;
         }
+        self.reveal_band();
         if let Some(pill) = self.panel_pills().first().copied() {
             self.open_panel(PanelContent::Pill(pill));
         }
@@ -842,7 +860,7 @@ impl State {
     }
 
     fn dock_anchor(&self, slot: Area) -> Option<Anchor> {
-        let band = taskbar::primary_band()?;
+        let band = self.band()?;
         let dock = self.dock.as_ref()?;
         let rect = dock.shown_rect()?;
         let (origin_x, _) = dock.scene_origin()?;
@@ -917,6 +935,7 @@ impl State {
         if let Some(panel) = self.panel.take() {
             self.presenter.panel_closed();
             self.panel_closed = Some((panel.content, Instant::now()));
+            self.arm_hide_check();
         }
     }
 
@@ -945,7 +964,7 @@ impl State {
     }
 
     fn anchor(&self, pill: usize) -> Option<Anchor> {
-        let band = taskbar::primary_band()?;
+        let band = self.band()?;
         Some(Anchor {
             pill: self.pills.get(pill)?.shown_rect()?,
             band: band.rect,
@@ -978,6 +997,7 @@ impl State {
     fn attach_to(&mut self, taskbar: HWND, own_taskbar: bool) -> Option<PanelContent> {
         let open = self.panel.as_ref().map(|panel| panel.content);
         self.close_panel();
+        self.reset_autohide();
         self.pills.clear();
         self.stop_watching_windows();
         self.preview = None;
@@ -1019,6 +1039,7 @@ impl State {
             self.pills = pills;
             self.owner = Some(taskbar);
         }
+        self.sync_autohide();
         open
     }
 
@@ -1099,6 +1120,7 @@ impl Shell {
         PillWindow::register(instance)?;
         PanelWindow::register(instance)?;
         BandWindow::register(instance)?;
+        EdgeTrigger::register(instance)?;
         let control = create_control_window(instance)?;
         listen_for_energy_saver(control);
         control::remember(control);
@@ -1150,6 +1172,7 @@ impl Shell {
             panel_closed: None,
             hotkey: None,
             recording_hotkey: false,
+            autohide: None,
         };
         state.relayout();
         STATE.with(|cell| cell.replace(Some(state)));
@@ -1321,7 +1344,12 @@ fn timer_fired(control: HWND, timer: usize) {
     match timer {
         TICK_TIMER => with_state(State::tick),
         DOCK_TIMER => with_state(State::refresh_dock),
-        RELAYOUT_TIMER => with_state(State::relayout),
+        RELAYOUT_TIMER => with_state(|state| {
+            state.sync_autohide();
+            state.relayout();
+        }),
+        AUTOHIDE_TIMER => with_state(State::hide_check_due),
+        SLIDE_TIMER => with_state(State::slide_finished),
         PREVIEW_SHOW_TIMER | PREVIEW_HIDE_TIMER => {
             with_state(|state| state.preview_timer_fired(timer));
         }
@@ -1360,6 +1388,20 @@ fn is_taskbar_created(message: u32) -> bool {
 fn schedule_relayout(control: HWND) {
     // SAFETY: `control` is this thread's window; a repeated call just restarts the timer.
     unsafe { SetTimer(Some(control), RELAYOUT_TIMER, RELAYOUT_DELAY_MS, None) };
+}
+
+fn taskbar_notified(control: HWND, message: u32, wparam: WPARAM) {
+    let appbar_notification = u32::try_from(wparam.0).unwrap_or(u32::MAX);
+    match message {
+        WM_EDGE_TOUCHED => with_state(State::reveal_band),
+        WM_TASKBAR_MOVED => with_state(State::relayout),
+        _ if appbar_notification == ABN_FULLSCREENAPP => {
+            with_state(State::refresh_fullscreen);
+            schedule_relayout(control);
+        }
+        _ if appbar_notification == ABN_STATECHANGE => schedule_relayout(control),
+        _ => {}
+    }
 }
 
 extern "system" fn control_proc(
@@ -1432,9 +1474,8 @@ extern "system" fn control_proc(
             schedule_relayout(hwnd);
             LRESULT(0)
         }
-        WM_APPBAR if wparam.0 == usize::try_from(ABN_FULLSCREENAPP).unwrap_or(usize::MAX) => {
-            with_state(State::refresh_fullscreen);
-            schedule_relayout(hwnd);
+        WM_APPBAR | WM_EDGE_TOUCHED | WM_TASKBAR_MOVED => {
+            taskbar_notified(hwnd, message, wparam);
             LRESULT(0)
         }
         WM_DOCK_CHANGED => {

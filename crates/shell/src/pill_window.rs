@@ -19,6 +19,7 @@ use crate::appearance::Look;
 use crate::control::{self, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE};
 use crate::glass::{Glass, PillShape, PillVisual, STANDARD_DPI, to_f32};
 use crate::presenter::PillView;
+use crate::slide::Slide;
 use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
 
 fn scale_of(dpi: Dpi) -> f32 {
@@ -125,6 +126,10 @@ impl PillWindow {
             .visual
             .resize(glass, rect.width(), rect.height(), placement.dpi.value());
         self.drawn_at = drawn.is_ok().then_some(placement);
+    }
+
+    pub(crate) fn slide(&self, glass: &Glass, distance: f32, direction: Slide, animate: bool) {
+        self.visual.slide(glass, distance, direction, animate);
     }
 
     pub(crate) fn set_shape(&mut self, shape: PillShape) -> Result<()> {
