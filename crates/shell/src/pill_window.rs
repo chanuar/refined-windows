@@ -13,11 +13,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use refined_windows_core::layout::{Dpi, Rect};
-use refined_windows_core::scene::{Action, Point};
+use refined_windows_core::scene::{Action, Area, Point};
 
 use crate::appearance::Look;
 use crate::control::{self, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE};
-use crate::glass::{Glass, PillShape, PillVisual, STANDARD_DPI, to_f32};
+use crate::glass::{Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, to_f32};
 use crate::presenter::PillView;
 use crate::slide::Slide;
 use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
@@ -27,6 +27,8 @@ fn scale_of(dpi: Dpi) -> f32 {
 }
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Pill");
+const HIGHLIGHT_INSET_DIPS: f32 = 2.0;
+const HIGHLIGHT_RADIUS_DIPS: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Placement {
@@ -40,6 +42,7 @@ pub(crate) struct PillWindow {
     shown_at: Option<Placement>,
     visible: bool,
     drawn_at: Option<Placement>,
+    pointer: Option<(i32, i32)>,
 }
 
 impl PillWindow {
@@ -83,6 +86,7 @@ impl PillWindow {
             shown_at: None,
             visible: false,
             drawn_at: None,
+            pointer: None,
         })
     }
 
@@ -110,6 +114,46 @@ impl PillWindow {
         };
         self.shown_at = moved.is_ok().then_some(placement);
         self.visible |= moved.is_ok();
+        if self.pointer.is_some() {
+            let highlight = self.pointer.and_then(|client| self.highlight_at(client));
+            self.visual.highlight(highlight);
+        }
+    }
+
+    pub(crate) fn set_opacity(&self, opacity: f32) {
+        self.visual.set_opacity(opacity);
+    }
+
+    pub(crate) fn hover(&mut self, client: Option<(i32, i32)>) {
+        self.pointer = client;
+        let highlight = client.and_then(|client| self.highlight_at(client));
+        self.visual.highlight(highlight);
+    }
+
+    fn highlight_at(&self, client: (i32, i32)) -> Option<Highlight> {
+        let placement = self.shown_at?;
+        let point = self.scene_point(client)?;
+        let scene = self.visual.scene()?;
+        let (area, radius) = if scene.hits.is_empty() {
+            let whole = Area::new(0.0, 0.0, scene.size.width, scene.size.height);
+            let inside = point.x >= 0.0
+                && point.y >= 0.0
+                && point.x < scene.size.width
+                && point.y < scene.size.height;
+            let corner = self.visual.shape().corner_dips(scene.size.height);
+            (inside.then_some(whole)?, corner.max(HIGHLIGHT_RADIUS_DIPS))
+        } else {
+            (scene.hit(point)?.area, HIGHLIGHT_RADIUS_DIPS)
+        };
+        let (origin_x, origin_y) = self.scene_origin()?;
+        let scale = scale_of(placement.dpi);
+        Some(Highlight {
+            left: (origin_x + (area.left + HIGHLIGHT_INSET_DIPS) * scale).round(),
+            top: (origin_y + (area.top + HIGHLIGHT_INSET_DIPS) * scale).round(),
+            width: ((area.width - HIGHLIGHT_INSET_DIPS * 2.0) * scale).round(),
+            height: ((area.height - HIGHLIGHT_INSET_DIPS * 2.0) * scale).round(),
+            radius: (radius - HIGHLIGHT_INSET_DIPS).max(0.0) * scale,
+        })
     }
 
     fn redraw_if_needed(&mut self, glass: &Glass, placement: Placement) {
@@ -215,6 +259,8 @@ impl PillWindow {
         };
         self.shown_at = None;
         self.visible = false;
+        self.pointer = None;
+        self.visual.highlight(None);
     }
 }
 

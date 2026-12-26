@@ -52,7 +52,7 @@ use crate::panel_visual::animations_enabled;
 use crate::panel_window::{Anchor, Click, PanelContent, PanelWindow, client_point};
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
-use crate::preview_window::PreviewWindow;
+use crate::preview_window::{FadeStep, PreviewWindow};
 use crate::secondary_band::{self, BandStyle, DockSpot, SecondaryBand};
 use crate::taskbar::{self, HiddenTaskbar};
 use crate::win32::{
@@ -76,6 +76,8 @@ const AUTOHIDE_TIMER: usize = 7;
 const SLIDE_TIMER: usize = 8;
 const DISPLAY_SETTLE_TIMER: usize = 9;
 const DISPLAY_SETTLE_MS: u32 = 2000;
+const PREVIEW_FADE_TIMER: usize = 10;
+const PREVIEW_FADE_FRAME_MS: u32 = 15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandMode {
@@ -439,8 +441,31 @@ impl State {
         status.show_at(&self.glass, rect, band.dpi);
     }
 
+    fn highlight_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
+        let client = (lparam.0 != -1).then(|| client_point(lparam));
+        if let Some(preview) = self.preview.as_mut().filter(|preview| preview.sent(sender)) {
+            preview.hover(client);
+            return;
+        }
+        let window = self
+            .pills
+            .iter_mut()
+            .chain(self.dock.iter_mut())
+            .chain(self.status.iter_mut())
+            .chain(
+                self.secondaries
+                    .iter_mut()
+                    .flat_map(SecondaryBand::pills_mut),
+            )
+            .find(|window| window.sent(sender));
+        if let Some(window) = window {
+            window.hover(client);
+        }
+    }
+
     fn pill_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
         let left = lparam.0 == -1;
+        self.highlight_hovered(sender, lparam);
         self.pointer_moved_on_band(left);
         if self
             .preview
@@ -451,6 +476,9 @@ impl State {
                 self.schedule(PREVIEW_HIDE_TIMER, PREVIEW_HIDE_MS);
             } else {
                 self.cancel(PREVIEW_HIDE_TIMER);
+                if let Some(preview) = self.preview.as_mut() {
+                    preview.keep();
+                }
             }
             return;
         }
@@ -475,7 +503,10 @@ impl State {
             .and_then(|spot| spot.window.scene_point(client_point(lparam)));
         self.cancel(PREVIEW_HIDE_TIMER);
         let Some(anchor) = self.preview_anchor() else {
-            if self.hover_point.is_some() {
+            let fading_out = self.preview.as_ref().is_some_and(PreviewWindow::is_shown);
+            if self.hover_point.is_some() && fading_out {
+                self.show_preview();
+            } else if self.hover_point.is_some() {
                 self.schedule(PREVIEW_SHOW_TIMER, PREVIEW_SHOW_MS);
             }
             return;
@@ -530,15 +561,47 @@ impl State {
             dips_to_whole(preview.scene.size.width),
             dips_to_whole(preview.scene.size.height),
         );
-        if let Some(window) = self.preview.as_mut() {
-            window.show(&self.glass, preview, rect, dpi);
+        let animate = animations_enabled();
+        let Some(window) = self.preview.as_mut() else {
+            return;
+        };
+        window.show(&self.glass, preview, rect, dpi, animate);
+        if window.is_fading() {
+            self.schedule(PREVIEW_FADE_TIMER, PREVIEW_FADE_FRAME_MS);
+        }
+    }
+
+    fn fade_out_preview(&mut self) {
+        self.cancel(PREVIEW_SHOW_TIMER);
+        self.cancel(PREVIEW_HIDE_TIMER);
+        let fading =
+            animations_enabled() && self.preview.as_mut().is_some_and(PreviewWindow::fade_out);
+        if fading {
+            self.schedule(PREVIEW_FADE_TIMER, PREVIEW_FADE_FRAME_MS);
+        } else {
+            self.hide_preview();
+        }
+    }
+
+    fn step_preview_fade(&mut self) {
+        let step = self
+            .preview
+            .as_mut()
+            .map_or(FadeStep::Shown, PreviewWindow::step_fade);
+        if step == FadeStep::Running {
+            self.schedule(PREVIEW_FADE_TIMER, PREVIEW_FADE_FRAME_MS);
+            return;
+        }
+        if step == FadeStep::Hidden {
+            self.arm_hide_check();
         }
     }
 
     fn hide_preview(&mut self) {
         self.cancel(PREVIEW_SHOW_TIMER);
         self.cancel(PREVIEW_HIDE_TIMER);
-        let was_open = self.preview_anchor().is_some();
+        self.cancel(PREVIEW_FADE_TIMER);
+        let was_open = self.preview.as_ref().is_some_and(PreviewWindow::is_shown);
         if let Some(preview) = self.preview.as_mut() {
             preview.hide();
         }
@@ -551,7 +614,7 @@ impl State {
         if timer == PREVIEW_SHOW_TIMER {
             self.show_preview();
         } else {
-            self.hide_preview();
+            self.fade_out_preview();
         }
     }
 
@@ -1513,6 +1576,7 @@ fn timer_fired(control: HWND, timer: usize) {
             with_state(|state| state.preview_timer_fired(timer));
         }
         ISLANDS_TIMER => with_state(State::refresh_merge),
+        PREVIEW_FADE_TIMER => with_state(State::step_preview_fade),
         _ => {}
     }
 }

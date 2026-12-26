@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -18,11 +19,33 @@ use crate::pill_window::PillWindow;
 use crate::presenter::PillView;
 
 const PREVIEW_NAME: &str = "Vista previa";
+const FADE_IN: Duration = Duration::from_millis(140);
+const FADE_OUT: Duration = Duration::from_millis(110);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    In,
+    Out,
+}
+
+#[derive(Clone, Copy)]
+struct Fade {
+    direction: Direction,
+    started: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FadeStep {
+    Running,
+    Shown,
+    Hidden,
+}
 
 pub(crate) struct PreviewWindow {
     window: PillWindow,
     thumbnails: Vec<LiveThumbnail>,
     shown: Option<(DockPreview, Rect)>,
+    fade: Option<Fade>,
 }
 
 impl PreviewWindow {
@@ -33,10 +56,19 @@ impl PreviewWindow {
             window,
             thumbnails: Vec::new(),
             shown: None,
+            fade: None,
         })
     }
 
-    pub(crate) fn show(&mut self, glass: &Glass, preview: DockPreview, rect: Rect, dpi: Dpi) {
+    pub(crate) fn show(
+        &mut self,
+        glass: &Glass,
+        preview: DockPreview,
+        rect: Rect,
+        dpi: Dpi,
+        animate: bool,
+    ) {
+        self.keep();
         if self
             .shown
             .as_ref()
@@ -44,7 +76,11 @@ impl PreviewWindow {
         {
             return;
         }
+        let appearing = self.shown.is_none() && animate;
         self.thumbnails.clear();
+        if appearing {
+            self.window.set_opacity(0.0);
+        }
         self.window.set_view(Some(&PillView {
             scene: preview.scene.clone(),
             name: PREVIEW_NAME.to_owned(),
@@ -56,20 +92,98 @@ impl PreviewWindow {
             .thumbnails
             .iter()
             .filter_map(|thumbnail| {
-                LiveThumbnail::register(self.window.hwnd(), thumbnail, origin, scale)
+                LiveThumbnail::register(self.window.hwnd(), thumbnail, origin, scale, !appearing)
             })
             .collect();
         self.shown = Some((preview, rect));
+        if appearing {
+            self.fade = Some(Fade {
+                direction: Direction::In,
+                started: Instant::now(),
+            });
+        }
+    }
+
+    pub(crate) fn fade_out(&mut self) -> bool {
+        if self.shown.is_none() {
+            return false;
+        }
+        self.fade = Some(Fade {
+            direction: Direction::Out,
+            started: Instant::now(),
+        });
+        true
+    }
+
+    pub(crate) fn keep(&mut self) {
+        if self.fading_out() {
+            self.fade = None;
+            self.set_opacity(1.0);
+        }
+    }
+
+    pub(crate) const fn is_shown(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    pub(crate) const fn is_fading(&self) -> bool {
+        self.fade.is_some()
+    }
+
+    pub(crate) fn step_fade(&mut self) -> FadeStep {
+        let Some(fade) = self.fade else {
+            return FadeStep::Shown;
+        };
+        let duration = match fade.direction {
+            Direction::In => FADE_IN,
+            Direction::Out => FADE_OUT,
+        };
+        let progress = (fade.started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0);
+        let opacity = match fade.direction {
+            Direction::In => 1.0 - (1.0 - progress).powi(3),
+            Direction::Out => 1.0 - progress,
+        };
+        self.set_opacity(opacity);
+        if progress < 1.0 {
+            return FadeStep::Running;
+        }
+        self.fade = None;
+        if fade.direction == Direction::Out {
+            self.hide();
+            return FadeStep::Hidden;
+        }
+        FadeStep::Shown
+    }
+
+    fn fading_out(&self) -> bool {
+        self.fade
+            .is_some_and(|fade| fade.direction == Direction::Out)
+    }
+
+    fn set_opacity(&self, opacity: f32) {
+        self.window.set_opacity(opacity);
+        for thumbnail in &self.thumbnails {
+            thumbnail.set_opacity(opacity);
+        }
     }
 
     pub(crate) fn hide(&mut self) {
         self.thumbnails.clear();
         self.window.hide();
         self.shown = None;
+        self.fade = None;
+        self.window.set_opacity(1.0);
     }
 
     pub(crate) fn anchor(&self) -> Option<Area> {
+        if self.fading_out() {
+            return None;
+        }
         self.shown.as_ref().map(|(preview, _)| preview.anchor)
+    }
+
+    pub(crate) fn hover(&mut self, client: Option<(i32, i32)>) {
+        self.window.hover(client);
     }
 
     pub(crate) fn sent(&self, wparam: WPARAM) -> bool {
@@ -93,6 +207,7 @@ impl LiveThumbnail {
         thumbnail: &Thumbnail,
         origin: (f32, f32),
         scale: f32,
+        opaque: bool,
     ) -> Option<Self> {
         let source = HWND(usize::try_from(thumbnail.window.0).ok()? as *mut c_void);
         // SAFETY: both handles are top-level windows; a closed source window makes the call fail.
@@ -106,7 +221,7 @@ impl LiveThumbnail {
                 | DWM_TNP_OPACITY
                 | DWM_TNP_SOURCECLIENTAREAONLY,
             rcDestination: fitted(pixels_of(thumbnail.area, origin, scale), size),
-            opacity: u8::MAX,
+            opacity: if opaque { u8::MAX } else { 0 },
             fVisible: BOOL::from(true),
             fSourceClientAreaOnly: BOOL::from(false),
             ..Default::default()
@@ -114,6 +229,23 @@ impl LiveThumbnail {
         // SAFETY: `handle` is live and `properties` outlives the call.
         unsafe { DwmUpdateThumbnailProperties(handle, &raw const properties) }.ok()?;
         Some(live)
+    }
+}
+
+impl LiveThumbnail {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the opacity is clamped to 0..=1 before scaling to a byte"
+    )]
+    fn set_opacity(&self, opacity: f32) {
+        let properties = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_OPACITY,
+            opacity: (opacity.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8,
+            ..Default::default()
+        };
+        // SAFETY: the handle is live until `self` drops and `properties` outlives the call.
+        let _updated = unsafe { DwmUpdateThumbnailProperties(self.0, &raw const properties) };
     }
 }
 

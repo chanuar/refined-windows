@@ -86,6 +86,10 @@ impl SecondaryBand {
         &self.dock
     }
 
+    pub(crate) fn pills_mut(&mut self) -> [&mut PillWindow; 2] {
+        [&mut self.dock, &mut self.status]
+    }
+
     pub(crate) fn dock_spot(&self) -> Option<DockSpot<'_>> {
         (!self.covered).then_some(DockSpot {
             window: &self.dock,

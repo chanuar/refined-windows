@@ -20,9 +20,9 @@ const RUNNING_ALPHA: u8 = 150;
 const CARD_WIDTH: f32 = 208.0;
 const THUMBNAIL_HEIGHT: f32 = 117.0;
 const TITLE_HEIGHT: f32 = 24.0;
-const PREVIEW_PADDING: f32 = 10.0;
-const CARD_GAP: f32 = 8.0;
-const THUMBNAIL_RADIUS: f32 = 6.0;
+const PREVIEW_PADDING: f32 = 12.0;
+const CARD_GAP: f32 = 12.0;
+const CARD_HIGHLIGHT_MARGIN: f32 = 6.0;
 pub(crate) const MAX_PREVIEWS: usize = 6;
 pub(crate) const START_SLOTS: usize = 1;
 const START_TILE: f32 = 8.0;
@@ -186,21 +186,16 @@ pub(crate) fn preview_scene(
             CARD_WIDTH,
             THUMBNAIL_HEIGHT,
         );
-        scene.shapes.push(Shape::Box {
-            area,
-            radius: THUMBNAIL_RADIUS,
-            fill: palette.track(),
-        });
         thumbnails.push(Thumbnail {
             window: window.id,
             area,
         });
         scene.hits.push(HitArea {
             area: Area::new(
-                left,
-                PREVIEW_PADDING,
-                CARD_WIDTH,
-                TITLE_HEIGHT + THUMBNAIL_HEIGHT,
+                left - CARD_HIGHLIGHT_MARGIN,
+                PREVIEW_PADDING - CARD_HIGHLIGHT_MARGIN,
+                CARD_WIDTH + CARD_HIGHLIGHT_MARGIN * 2.0,
+                TITLE_HEIGHT + THUMBNAIL_HEIGHT + CARD_HIGHLIGHT_MARGIN * 2.0,
             ),
             action: Action::Dock(DockCommand::Activate(window.id)),
         });
