@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
 use refined_windows_core::dock::{AppId, DockWindow, WindowId, WindowTraits};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -15,8 +15,8 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -76,6 +76,11 @@ pub(crate) fn title(id: WindowId) -> String {
     // window reads as empty.
     let length = unsafe { GetWindowTextW(window_of(id), &mut title) };
     String::from_utf16_lossy(&title[..usize::try_from(length).unwrap_or_default()])
+}
+
+pub(crate) fn close(id: WindowId) {
+    // SAFETY: WM_CLOSE carries no pointers; a closed window makes the post fail.
+    let _posted = unsafe { PostMessageW(Some(window_of(id)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
 }
 
 pub(crate) fn activate(id: WindowId) {

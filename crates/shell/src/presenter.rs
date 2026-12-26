@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use refined_windows_core::dock::DockPreview;
+use refined_windows_core::dock::{DockMenu, DockPreview};
 use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::scene::{Action, Point, Scene, TextMetrics};
 
@@ -50,6 +50,14 @@ pub trait Presenter {
     }
 
     fn dock_preview(&mut self, _point: Point) -> Option<DockPreview> {
+        None
+    }
+
+    fn dock_menu(&mut self, _point: Point) -> Option<DockMenu> {
+        None
+    }
+
+    fn dock_new_window(&mut self, _point: Point) -> Option<Action> {
         None
     }
 

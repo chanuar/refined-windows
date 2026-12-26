@@ -45,14 +45,7 @@ pub(crate) struct Anchor {
 pub(crate) enum PanelContent {
     Pill(usize),
     Settings { above: usize },
-}
-
-impl PanelContent {
-    pub(crate) const fn anchor_pill(self) -> usize {
-        match self {
-            Self::Pill(pill) | Self::Settings { above: pill } => pill,
-        }
-    }
+    DockMenu,
 }
 
 pub(crate) struct PanelWindow {

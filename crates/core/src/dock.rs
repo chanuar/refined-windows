@@ -23,6 +23,12 @@ pub struct Thumbnail {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct DockMenu {
+    pub anchor: Area,
+    pub scene: Scene,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct DockPreview {
     pub anchor: Area,
     pub scene: Scene,
@@ -82,6 +88,9 @@ pub enum DockCommand {
     OpenStart,
     OpenQuickSettings,
     OpenNotifications,
+    CloseWindows(AppId),
+    Pin(AppId),
+    Unpin(AppId),
 }
 
 #[derive(Debug, Default)]
