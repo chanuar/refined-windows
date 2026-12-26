@@ -12,7 +12,7 @@ use refined_windows_core::time::{Clock, SystemClock};
 use refined_windows_core::usage::{UsageLimits, UsageWindow};
 use refined_windows_sources::claude;
 
-use crate::{claude_setup, paths};
+use crate::{claude_setup, paths, process_tree};
 
 const MAX_INPUT_BYTES: u64 = 1024 * 1024;
 const MAX_PREVIOUS_OUTPUT_BYTES: u64 = 64 * 1024;
@@ -115,8 +115,12 @@ fn previous_output(mut command: Command, input: &[u8], timeout: Duration) -> Opt
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .ok()?;
+    let tree = process_tree::tree_of(&child);
     let output = collect_before_deadline(&mut child, input.to_vec(), Instant::now() + timeout);
     if output.is_none() {
+        if let Some(tree) = tree {
+            tree.end();
+        }
         let _ = child.kill();
     }
     output

@@ -27,6 +27,7 @@ mod panel_scenes;
 mod paths;
 mod pill_scenes;
 mod pinned_apps;
+mod process_tree;
 mod process_windows;
 mod settings;
 mod settings_panel;
@@ -223,6 +224,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     shell.notifier().dock_changed();
     shell.notifier().notify();
     let _hotkey_registered = shell.use_hotkey(hotkey);
+    refined_windows_sources::end_children_with(process_tree::tree_of);
     let data = DataThread::spawn(folder, shell.notifier(), updates, demand)?;
     let result = shell.run();
     drop(shell);
