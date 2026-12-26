@@ -25,6 +25,11 @@ mod panel_scenes;
 mod paths;
 mod pill_scenes;
 mod pinned_apps;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the taskbar UI does not show it yet")
+)]
+mod process_windows;
 mod settings;
 mod settings_panel;
 mod settings_store;

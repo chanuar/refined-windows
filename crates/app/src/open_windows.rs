@@ -159,7 +159,7 @@ pub(crate) fn launch(target: &str) {
     }
 }
 
-extern "system" fn collect(window: HWND, handles: LPARAM) -> BOOL {
+pub(crate) extern "system" fn collect(window: HWND, handles: LPARAM) -> BOOL {
     // SAFETY: `handles` carries the pointer to the vector `open_windows` passed to EnumWindows,
     // which is alive and not otherwise borrowed while the enumeration runs.
     let handles = unsafe { &mut *(handles.0 as *mut Vec<HWND>) };
@@ -266,7 +266,7 @@ fn class_of(window: HWND) -> String {
     String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or_default()])
 }
 
-fn process_of(window: HWND) -> u32 {
+pub(crate) fn process_of(window: HWND) -> u32 {
     let mut process = 0;
     // SAFETY: `process` is a valid out pointer.
     unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
@@ -301,12 +301,12 @@ pub(crate) fn take_co_task_string(text: PWSTR) -> Option<String> {
 }
 
 #[derive(Default)]
-struct WindowProcess {
-    executable: Option<PathBuf>,
-    package_app: Option<String>,
+pub(crate) struct WindowProcess {
+    pub(crate) executable: Option<PathBuf>,
+    pub(crate) package_app: Option<String>,
 }
 
-fn window_process(process: u32) -> WindowProcess {
+pub(crate) fn window_process(process: u32) -> WindowProcess {
     // SAFETY: OpenProcess only reads its arguments; the handle is closed below.
     let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) })
     else {
