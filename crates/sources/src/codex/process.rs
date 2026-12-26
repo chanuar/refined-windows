@@ -85,9 +85,9 @@ mod tests {
 
     #[test]
     fn a_program_that_exits_without_answering_closes_early() {
-        let where_exe = Path::new(r"C:\Windows\System32\where.exe");
+        let hostname = Path::new(r"C:\Windows\System32\hostname.exe");
         let started = Instant::now();
-        let outcome = read_limits_from(where_exe, Duration::from_secs(5));
+        let outcome = read_limits_from(hostname, Duration::from_secs(5));
         assert!(matches!(outcome, Err(CodexError::ClosedEarly)));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
