@@ -17,9 +17,15 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     GlobalSystemMediaTransportControlsSessionTimelineProperties as TimelineProperties,
 };
+use windows::Win32::UI::Shell::{
+    FOLDERID_AppsFolder, IShellItem, KF_FLAG_DEFAULT, SHCreateItemInKnownFolder,
+    SIGDN_NORMALDISPLAY,
+};
 use windows::core::{HSTRING, Result, RuntimeType};
 
 use refined_windows_core::media::{Artwork, MediaCommand, NowPlaying};
+
+use crate::open_windows::take_co_task_string;
 
 const ARTWORK_SIDE: u32 = 96;
 const TICKS_PER_SECOND: u64 = 10_000_000;
@@ -468,28 +474,45 @@ fn fit_within(width: u32, height: u32, side: u32) -> (u32, u32) {
 }
 
 fn friendly_app_name(app_id: &HSTRING) -> String {
+    let raw_id = app_id.to_string_lossy();
+    store_display_name(app_id)
+        .and_then(|name| presentable_name(&name, &raw_id))
+        .or_else(|| apps_folder_name(&raw_id).and_then(|name| presentable_name(&name, &raw_id)))
+        .or_else(|| executable_name(&raw_id))
+        .unwrap_or_default()
+}
+
+fn store_display_name(app_id: &HSTRING) -> Option<String> {
     AppInfo::GetFromAppUserModelId(app_id)
         .and_then(|info| info.DisplayInfo())
         .and_then(|display| display.DisplayName())
         .map(|name| name.to_string_lossy())
         .ok()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| cleaned_app_id(&app_id.to_string_lossy()))
 }
 
-fn cleaned_app_id(app_id: &str) -> String {
-    let last_part = app_id.rsplit(['!', '\\', '/']).next().unwrap_or(app_id);
-    let name = last_part
-        .len()
-        .checked_sub(".exe".len())
-        .and_then(|cut| Some((last_part.get(..cut)?, last_part.get(cut..)?)))
-        .filter(|(_, extension)| extension.eq_ignore_ascii_case(".exe"))
-        .map_or(last_part, |(name, _)| name);
-    if name.is_empty() {
-        app_id.to_owned()
-    } else {
-        name.to_owned()
+fn apps_folder_name(app_id: &str) -> Option<String> {
+    let folder = FOLDERID_AppsFolder;
+    // SAFETY: the folder id is a static GUID and the item name outlives the call.
+    let item: IShellItem = unsafe {
+        SHCreateItemInKnownFolder(&raw const folder, KF_FLAG_DEFAULT, &HSTRING::from(app_id))
     }
+    .ok()?;
+    // SAFETY: the item is a live shell item; take_co_task_string frees the returned string.
+    let name = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) }.ok()?;
+    take_co_task_string(name)
+}
+
+fn presentable_name(name: &str, app_id: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty() && !name.eq_ignore_ascii_case(app_id.trim())).then(|| name.to_owned())
+}
+
+fn executable_name(app_id: &str) -> Option<String> {
+    let file_name = app_id.rsplit(['\\', '/']).next()?;
+    let cut = file_name.len().checked_sub(".exe".len())?;
+    let (stem, extension) = (file_name.get(..cut)?, file_name.get(cut..)?);
+    let stem = stem.trim();
+    (extension.eq_ignore_ascii_case(".exe") && !stem.is_empty()).then(|| stem.to_owned())
 }
 
 #[cfg(test)]
@@ -554,12 +577,39 @@ mod tests {
     }
 
     #[test]
-    fn app_ids_are_cleaned_into_names() {
-        assert_eq!(cleaned_app_id("Spotify.exe"), "Spotify");
-        assert_eq!(cleaned_app_id("Vendor.Player_abc123!App"), "App");
-        assert_eq!(cleaned_app_id(r"C:\Tools\player.EXE"), "player");
-        assert_eq!(cleaned_app_id("MSEdge"), "MSEdge");
-        assert_eq!(cleaned_app_id(".exe"), ".exe");
+    fn executable_ids_become_their_file_name() {
+        assert_eq!(executable_name("Player.exe").as_deref(), Some("Player"));
+        assert_eq!(
+            executable_name(r"C:\Tools\player.EXE").as_deref(),
+            Some("player")
+        );
+        assert_eq!(
+            executable_name("D:/Apps/Radio.exe").as_deref(),
+            Some("Radio")
+        );
+    }
+
+    #[test]
+    fn other_app_ids_give_no_name() {
+        assert_eq!(executable_name("com.example.Launcher.Client"), None);
+        assert_eq!(executable_name("Vendor.Player_abc123!App"), None);
+        assert_eq!(executable_name("ExampleBrowser"), None);
+        assert_eq!(executable_name("0123456789ABCDEF"), None);
+        assert_eq!(executable_name(".exe"), None);
+        assert_eq!(executable_name(""), None);
+    }
+
+    #[test]
+    fn a_resolved_name_must_differ_from_the_raw_id() {
+        assert_eq!(
+            presentable_name(" Example Player ", "Vendor.Player_abc123!App").as_deref(),
+            Some("Example Player")
+        );
+        assert_eq!(
+            presentable_name("com.example.launcher", "com.example.Launcher"),
+            None
+        );
+        assert_eq!(presentable_name("  ", "Vendor.Player_abc123!App"), None);
     }
 
     fn private_bytes() -> usize {
