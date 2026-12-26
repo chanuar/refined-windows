@@ -838,7 +838,9 @@ fn service_note(
     let Some(reading) = reading else {
         return Some(Note {
             text: match source {
-                Source::Claude => "Sin datos todavía. Llegan al usar Claude Code en la terminal.",
+                Source::Claude => {
+                    "Sin datos todavía. Llegan desde Claude Code o la app de escritorio de Claude."
+                }
                 _ => "Sin datos todavía.",
             }
             .to_owned(),
@@ -1229,7 +1231,8 @@ mod tests {
         view.apply(Update::Codex(limits(40.0, 600, 30)));
         assert!(
             panel(&view).contains(
-                &"Sin datos todavía. Llegan al usar Claude Code en la terminal.".to_owned()
+                &"Sin datos todavía. Llegan desde Claude Code o la app de escritorio de Claude."
+                    .to_owned()
             )
         );
     }
