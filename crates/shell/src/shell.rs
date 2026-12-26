@@ -1390,6 +1390,8 @@ impl State {
         let applied = self
             .pills
             .iter()
+            .chain(&self.dock)
+            .chain(&self.status)
             .all(|pill| pill.apply_look(&self.glass, look).is_ok());
         let band_applied = self
             .band_window
