@@ -103,6 +103,7 @@ const SHELL_REDRAW: usize = 6;
 const SHELL_RUDE_APP_ACTIVATED: usize = 0x8004;
 const SHELL_FLASH: usize = 0x8006;
 const MIN_TICK_MS: u32 = 250;
+const TICKS_PER_DOCK_CHECK: u32 = 5;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
 const SETTINGS_NAME: &str = "Ajustes de Refined Windows";
@@ -148,6 +149,7 @@ struct State {
     dock_hooks: Vec<EventHook>,
     shell_hook_message: u32,
     fullscreen: bool,
+    ticks_since_dock_check: u32,
     presenter: Box<dyn Presenter>,
     panel: Option<PanelWindow>,
     closing_panel: Option<PanelWindow>,
@@ -186,9 +188,24 @@ impl State {
         }
     }
 
+    fn dock_check_due(&mut self) -> bool {
+        if self.fullscreen || self.band_window.is_none() {
+            return false;
+        }
+        self.ticks_since_dock_check += 1;
+        if self.ticks_since_dock_check < TICKS_PER_DOCK_CHECK {
+            return false;
+        }
+        self.ticks_since_dock_check = 0;
+        true
+    }
+
     fn tick(&mut self) {
         if self.presenter.own_taskbar() != self.own_taskbar {
             self.relayout();
+        }
+        if self.dock_check_due() && self.presenter.dock_outdated() {
+            self.refresh_dock();
         }
         if !self.fullscreen {
             self.wake();
@@ -1404,6 +1421,7 @@ impl Shell {
             dock_hooks: Vec::new(),
             shell_hook_message,
             fullscreen: false,
+            ticks_since_dock_check: 0,
             presenter,
             panel: None,
             closing_panel: None,
