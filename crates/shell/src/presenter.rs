@@ -71,6 +71,10 @@ pub trait Presenter {
         None
     }
 
+    fn band_menu(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
+        None
+    }
+
     fn dock_new_window(&mut self, _dock: usize, _point: Point) -> Option<Action> {
         None
     }

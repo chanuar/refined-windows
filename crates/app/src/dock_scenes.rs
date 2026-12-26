@@ -1,7 +1,7 @@
 use refined_windows_core::dock::{DockCommand, DockItem, Thumbnail, WindowId, on_click};
 use refined_windows_core::media::Artwork;
 use refined_windows_core::scene::{
-    Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, Weight,
+    Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
 
 use crate::pill_scenes::PILL_HEIGHT;
@@ -92,35 +92,68 @@ pub(crate) fn menu_scene(item: &DockItem, palette: &Palette) -> Scene {
     } else {
         "Abrir"
     };
-    let mut rows = vec![(open, DockCommand::Launch(item.app.clone()))];
+    let mut rows = vec![(open, Action::Dock(DockCommand::Launch(item.app.clone())))];
     rows.push(if item.pinned {
         (
             "Desanclar de la barra",
-            DockCommand::Unpin(item.app.clone()),
+            Action::Dock(DockCommand::Unpin(item.app.clone())),
         )
     } else {
-        ("Anclar a la barra", DockCommand::Pin(item.app.clone()))
+        (
+            "Anclar a la barra",
+            Action::Dock(DockCommand::Pin(item.app.clone())),
+        )
     });
     match item.windows.len() {
         0 => {}
         1 => rows.push((
             "Cerrar ventana",
-            DockCommand::CloseWindows(item.app.clone()),
+            Action::Dock(DockCommand::CloseWindows(item.app.clone())),
         )),
         _ => rows.push((
             "Cerrar todas las ventanas",
-            DockCommand::CloseWindows(item.app.clone()),
+            Action::Dock(DockCommand::CloseWindows(item.app.clone())),
         )),
     }
+    rows_scene(rows, MENU_WIDTH, palette)
+}
+
+pub(crate) fn band_menu_rows() -> Vec<(&'static str, Action)> {
+    vec![
+        (
+            "Administrador de tareas",
+            Action::Dock(DockCommand::OpenTaskManager),
+        ),
+        (
+            "Configuración de la barra de tareas",
+            Action::Dock(DockCommand::OpenTaskbarSettings),
+        ),
+        ("Ajustes de Refined Windows", Action::OpenSettings),
+    ]
+}
+
+pub(crate) fn band_menu_scene(palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
+    let rows = band_menu_rows();
+    let label = menu_label(palette);
+    let widest = rows
+        .iter()
+        .map(|(text, _)| metrics.measure(text, label).width)
+        .fold(0.0, f32::max);
+    let width = (widest + MENU_PADDING_X * 2.0).ceil().max(MENU_WIDTH);
+    rows_scene(rows, width, palette)
+}
+
+fn menu_label(palette: &Palette) -> TextStyle {
+    style(13.0, Weight::Regular, palette.text())
+}
+
+fn rows_scene(rows: Vec<(&str, Action)>, width: f32, palette: &Palette) -> Scene {
     let height = MENU_PADDING_Y * 2.0
         + MENU_ROW_HEIGHT * f32::from(u8::try_from(rows.len()).unwrap_or(u8::MAX));
-    let mut scene = Scene::new(Size {
-        width: MENU_WIDTH,
-        height,
-    });
-    let label = style(13.0, Weight::Regular, palette.text());
+    let mut scene = Scene::new(Size { width, height });
+    let label = menu_label(palette);
     let mut top = MENU_PADDING_Y;
-    for (text, command) in rows {
+    for (text, action) in rows {
         scene.shapes.push(Shape::Text {
             origin: Point {
                 x: MENU_PADDING_X,
@@ -128,11 +161,11 @@ pub(crate) fn menu_scene(item: &DockItem, palette: &Palette) -> Scene {
             },
             text: text.to_owned(),
             style: label,
-            max_width: Some(MENU_WIDTH - MENU_PADDING_X * 2.0),
+            max_width: Some(width - MENU_PADDING_X * 2.0),
         });
         scene.hits.push(HitArea {
-            area: Area::new(4.0, top, MENU_WIDTH - 8.0, MENU_ROW_HEIGHT),
-            action: Action::Dock(command),
+            area: Area::new(4.0, top, width - 8.0, MENU_ROW_HEIGHT),
+            action,
         });
         top += MENU_ROW_HEIGHT;
     }
@@ -441,5 +474,61 @@ mod tests {
                 (ACTIVE_WIDTH, AMBER)
             ]
         );
+    }
+
+    fn texts(scene: &Scene) -> Vec<String> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_band_menu_offers_task_manager_taskbar_settings_and_own_settings() {
+        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText);
+        assert_eq!(
+            texts(&scene),
+            vec![
+                "Administrador de tareas",
+                "Configuración de la barra de tareas",
+                "Ajustes de Refined Windows",
+            ]
+        );
+        let actions: Vec<Action> = scene.hits.iter().map(|hit| hit.action.clone()).collect();
+        assert_eq!(
+            actions,
+            vec![
+                Action::Dock(DockCommand::OpenTaskManager),
+                Action::Dock(DockCommand::OpenTaskbarSettings),
+                Action::OpenSettings,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_band_menu_grows_to_fit_its_longest_label() {
+        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText);
+        let longest = FixedWidthText
+            .measure(
+                "Configuración de la barra de tareas",
+                menu_label(&Palette::dark()),
+            )
+            .width;
+        assert!(scene.size.width >= longest + MENU_PADDING_X * 2.0);
+        assert!(scene.size.width >= MENU_WIDTH);
+    }
+
+    #[test]
+    fn band_menu_rows_stack_without_overlapping() {
+        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText);
+        for pair in scene.hits.windows(2) {
+            assert!(pair[0].area.top + pair[0].area.height <= pair[1].area.top + f32::EPSILON);
+        }
+        let last = scene.hits.last().map(|hit| hit.area);
+        assert!(last.is_some_and(|area| area.top + area.height <= scene.size.height));
     }
 }

@@ -165,6 +165,7 @@ pub enum Action {
     OpenUrl(String),
     Toggle(Preference),
     RecordHotkey,
+    OpenSettings,
     Quit,
     Media(MediaCommand),
     Dock(DockCommand),

@@ -11,15 +11,15 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, MA_NOACTIVATE, SWP_HIDEWINDOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 
 use refined_windows_core::layout::{Dpi, Rect};
 
 use crate::appearance::Look;
-use crate::control::{self, WM_BAND_CLICK, WM_PILL_HOVER};
+use crate::control::{self, WM_BAND_CLICK, WM_BAND_MENU, WM_PILL_HOVER};
 use crate::glass::{Glass, STANDARD_DPI, filling_sprite, to_f32};
 use crate::pill_window::set_window_attribute;
 use crate::slide::{Slide, slide};
@@ -120,6 +120,14 @@ impl BandWindow {
 
     pub(crate) const fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+
+    pub(crate) fn sent(&self, sender: WPARAM) -> bool {
+        self.hwnd.0 as usize == sender.0
+    }
+
+    pub(crate) fn placement(&self) -> Option<(Rect, Dpi)> {
+        self.shown.as_ref().map(|layout| (layout.rect, layout.dpi))
     }
 
     pub(crate) fn apply_look(&self, glass: &Glass, look: Look) -> Result<()> {
@@ -236,6 +244,10 @@ extern "system" fn band_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     }
     if message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN {
         control::post(WM_BAND_CLICK, WPARAM(0), LPARAM(0));
+        return LRESULT(0);
+    }
+    if message == WM_RBUTTONUP {
+        control::post(WM_BAND_MENU, WPARAM(hwnd.0 as usize), lparam);
         return LRESULT(0);
     }
     // SAFETY: the arguments are passed through unchanged from the system.
