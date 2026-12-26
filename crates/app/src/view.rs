@@ -430,7 +430,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             Preference::OwnTaskbar => {
                 self.settings.own_taskbar = !self.settings.own_taskbar;
                 if self.settings.own_taskbar {
-                    self.guard.start();
+                    self.guard.start_by_hand();
                     self.guard.wait_until_ready(taskbar_guard::TOGGLE_WAIT);
                 }
             }

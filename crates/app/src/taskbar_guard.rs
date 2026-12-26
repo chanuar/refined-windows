@@ -53,6 +53,12 @@ impl TaskbarGuard {
         self.ready = Some(receiver);
     }
 
+    pub(crate) fn start_by_hand(&mut self) {
+        self.starts = 0;
+        self.last_start = None;
+        self.start();
+    }
+
     pub(crate) fn wait_until_ready(&mut self, timeout: Duration) -> bool {
         let outcome = self
             .ready
