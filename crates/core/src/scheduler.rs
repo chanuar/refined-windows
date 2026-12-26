@@ -26,7 +26,7 @@ impl<J: Copy + PartialEq> Scheduler<J> {
     }
 
     pub fn add(&mut self, id: J, every: Duration, first_at: Timestamp) {
-        self.jobs.retain(|job| job.id != id);
+        self.remove(id);
         self.jobs.push(Job {
             id,
             every,
@@ -45,6 +45,10 @@ impl<J: Copy + PartialEq> Scheduler<J> {
         if let Some(job) = self.job_mut(id) {
             job.next_at = now;
         }
+    }
+
+    pub fn remove(&mut self, id: J) {
+        self.jobs.retain(|job| job.id != id);
     }
 
     pub fn next_due(&self) -> Option<Timestamp> {
@@ -148,6 +152,16 @@ mod tests {
         let mut scheduler = scheduler();
         scheduler.add(Task::Fast, Duration::from_mins(2), at(900));
         assert_eq!(scheduler.next_due(), Some(at(400)));
+    }
+
+    #[test]
+    fn a_removed_job_never_runs_again() {
+        let mut scheduler = scheduler();
+        scheduler.remove(Task::Fast);
+        assert_eq!(scheduler.next_due(), Some(at(400)));
+        assert_eq!(scheduler.take_due(at(10_000)), vec![Task::Slow]);
+        scheduler.run_soon(Task::Fast, at(10_001));
+        assert_eq!(scheduler.take_due(at(10_001)), Vec::<Task>::new());
     }
 
     #[test]
