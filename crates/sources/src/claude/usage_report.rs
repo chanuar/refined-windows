@@ -14,6 +14,7 @@ const MONTHS: [&str; 12] = [
 pub struct MonthDay {
     pub month: u8,
     pub day: u8,
+    pub year: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,17 +110,23 @@ fn parse_used(part: &str) -> Option<Percent> {
 fn parse_reset(text: &str) -> Option<LocalReset> {
     let without_zone = text.split('(').next()?.trim();
     let (date, time) = match without_zone.rsplit_once(',') {
-        Some((date, time)) => (Some(parse_month_day(date)?), time),
+        Some((date, time)) => (Some(parse_date(date)?), time),
         None => (None, without_zone),
     };
     let (hour, minute) = parse_clock(time)?;
     Some(LocalReset { date, hour, minute })
 }
 
-fn parse_month_day(text: &str) -> Option<MonthDay> {
-    let mut words = text.split_whitespace();
+fn parse_date(text: &str) -> Option<MonthDay> {
+    let mut words = text
+        .split(|character: char| character.is_whitespace() || character == ',')
+        .filter(|word| !word.is_empty());
     let month_name = words.next()?.to_ascii_lowercase();
     let day: u8 = words.next()?.parse().ok()?;
+    let year = match words.next() {
+        Some(year) => Some(year.parse().ok()?),
+        None => None,
+    };
     if words.next().is_some() || !(1..=31).contains(&day) {
         return None;
     }
@@ -128,6 +135,7 @@ fn parse_month_day(text: &str) -> Option<MonthDay> {
     Some(MonthDay {
         month: u8::try_from(index + 1).ok()?,
         day,
+        year,
     })
 }
 
@@ -186,7 +194,11 @@ mod tests {
         ReportedWindow {
             used: Percent::new(used).expect("finite test value"),
             resets: LocalReset {
-                date: Some(MonthDay { month, day }),
+                date: Some(MonthDay {
+                    month,
+                    day,
+                    year: None,
+                }),
                 hour,
                 minute,
             },
@@ -226,7 +238,11 @@ mod tests {
     fn reads_hours_with_and_without_minutes() {
         let at = |hour, minute| {
             Some(LocalReset {
-                date: Some(MonthDay { month: 1, day: 3 }),
+                date: Some(MonthDay {
+                    month: 1,
+                    day: 3,
+                    year: None,
+                }),
                 hour,
                 minute,
             })
@@ -236,6 +252,22 @@ mod tests {
         assert_eq!(session_reset("Jan 3, 9:05am"), at(9, 5));
         assert_eq!(session_reset("Jan 3, 4 PM"), at(16, 0));
         assert_eq!(session_reset("Jan 3, 16:45"), at(16, 45));
+    }
+
+    #[test]
+    fn a_reset_next_year_may_carry_the_year() {
+        let next_year = Some(LocalReset {
+            date: Some(MonthDay {
+                month: 1,
+                day: 2,
+                year: Some(2027),
+            }),
+            hour: 16,
+            minute: 0,
+        });
+        assert_eq!(session_reset("Jan 2, 2027, 4pm"), next_year);
+        assert_eq!(session_reset("Jan 2 2027, 4pm"), next_year);
+        assert_eq!(session_reset("Jan 2, soon, 4pm"), None);
     }
 
     #[test]
@@ -263,7 +295,11 @@ mod tests {
     fn full_month_names_are_accepted() {
         assert_eq!(
             session_reset("September 30, 1am").and_then(|reset| reset.date),
-            Some(MonthDay { month: 9, day: 30 })
+            Some(MonthDay {
+                month: 9,
+                day: 30,
+                year: None
+            })
         );
     }
 
