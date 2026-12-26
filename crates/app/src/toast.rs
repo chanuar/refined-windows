@@ -1,46 +1,134 @@
+use std::path::{Path, PathBuf};
+
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
 use windows::core::{HSTRING, PCWSTR, w};
 
-const APP_ID: &str = "RefinedWindows.App";
-const APP_ID_KEY: PCWSTR = w!(r"Software\Classes\AppUserModelId\RefinedWindows.App");
-const DISPLAY_NAME: &str = "Refined Windows";
+use crate::paths;
 
-pub(crate) fn show(title: &str, body: &str) -> windows::core::Result<()> {
-    register_app_id()?;
+const APP_ID: &str = "chanuar.RefinedWindows";
+const APP_ID_KEY: PCWSTR = w!(r"Software\Classes\AppUserModelId\chanuar.RefinedWindows");
+const DISPLAY_NAME: &str = "Refined Windows";
+const LOGO: Asset = Asset {
+    file_name: "logo.png",
+    bytes: include_bytes!("../assets/logo.png"),
+};
+const WARNING_RING: Asset = Asset {
+    file_name: "alert-warning.png",
+    bytes: include_bytes!("../assets/alert-warning.png"),
+};
+const CRITICAL_RING: Asset = Asset {
+    file_name: "alert-critical.png",
+    bytes: include_bytes!("../assets/alert-critical.png"),
+};
+
+struct Asset {
+    file_name: &'static str,
+    bytes: &'static [u8],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UsageToast {
+    pub(crate) title: String,
+    pub(crate) window_label: String,
+    pub(crate) fraction: f64,
+    pub(crate) used: String,
+    pub(crate) reset: String,
+    pub(crate) critical: bool,
+}
+
+pub(crate) fn show_usage(folder: &Path, toast: &UsageToast) -> windows::core::Result<()> {
+    let logo = written_asset(folder, &LOGO);
+    register_app_id(logo.as_deref())?;
+    let ring = if toast.critical {
+        &CRITICAL_RING
+    } else {
+        &WARNING_RING
+    };
+    let image = written_asset(folder, ring);
+    show(&usage_xml(toast, image.as_deref()))
+}
+
+pub(crate) fn show_message(title: &str, body: &str) -> windows::core::Result<()> {
+    let logo = paths::data_folder()
+        .ok()
+        .and_then(|folder| written_asset(&folder, &LOGO));
+    register_app_id(logo.as_deref())?;
+    show(&message_xml(title, body))
+}
+
+fn show(xml: &str) -> windows::core::Result<()> {
     let content = XmlDocument::new()?;
-    content.LoadXml(&HSTRING::from(toast_xml(title, body)))?;
+    content.LoadXml(&HSTRING::from(xml))?;
     let toast = ToastNotification::CreateToastNotification(&content)?;
     ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
 }
 
-fn register_app_id() -> windows::core::Result<()> {
-    let display_name: Vec<u16> = DISPLAY_NAME.encode_utf16().chain([0]).collect();
-    let size_in_bytes = u32::try_from(size_of_val(display_name.as_slice()))
+fn written_asset(folder: &Path, asset: &Asset) -> Option<PathBuf> {
+    let path = folder.join(asset.file_name);
+    let current = std::fs::read(&path).is_ok_and(|bytes| bytes == asset.bytes);
+    if !current {
+        std::fs::write(&path, asset.bytes).ok()?;
+    }
+    Some(path)
+}
+
+fn register_app_id(icon: Option<&Path>) -> windows::core::Result<()> {
+    set_app_id_value(w!("DisplayName"), DISPLAY_NAME)?;
+    if let Some(icon) = icon {
+        set_app_id_value(w!("IconUri"), &icon.display().to_string())?;
+    }
+    Ok(())
+}
+
+fn set_app_id_value(name: PCWSTR, value: &str) -> windows::core::Result<()> {
+    let wide: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    let size_in_bytes = u32::try_from(size_of_val(wide.as_slice()))
         .map_err(|_| windows::core::Error::from_hresult(E_INVALIDARG))?;
-    // SAFETY: `display_name` is a NUL-terminated UTF-16 buffer that outlives the call, and
+    // SAFETY: `wide` is a NUL-terminated UTF-16 buffer that outlives the call, and
     // `size_in_bytes` is its exact size. The key and value names are static strings.
     let status = unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
             APP_ID_KEY,
-            w!("DisplayName"),
+            name,
             REG_SZ.0,
-            Some(display_name.as_ptr().cast()),
+            Some(wide.as_ptr().cast()),
             size_in_bytes,
         )
     };
     status.ok()
 }
 
-fn toast_xml(title: &str, body: &str) -> String {
+fn usage_xml(toast: &UsageToast, image: Option<&Path>) -> String {
+    let image = image.map_or_else(String::new, |path| {
+        format!(
+            r#"<image placement="appLogoOverride" hint-crop="circle" src="{}"/>"#,
+            escape_xml(&file_uri(path))
+        )
+    });
+    format!(
+        r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{image}<progress value="{:.3}" valueStringOverride="{}" status="{}"/></binding></visual></toast>"#,
+        escape_xml(&toast.title),
+        escape_xml(&toast.reset),
+        toast.fraction.clamp(0.0, 1.0),
+        escape_xml(&toast.used),
+        escape_xml(&toast.window_label),
+    )
+}
+
+fn message_xml(title: &str, body: &str) -> String {
     format!(
         r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
         escape_xml(title),
         escape_xml(body)
     )
+}
+
+fn file_uri(path: &Path) -> String {
+    format!("file:///{}", path.display().to_string().replace('\\', "/"))
 }
 
 fn escape_xml(text: &str) -> String {
@@ -62,6 +150,17 @@ fn escape_xml(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn sample() -> UsageToast {
+        UsageToast {
+            title: "Codex al 83%".to_owned(),
+            window_label: "Ventana de 5 horas".to_owned(),
+            fraction: 0.83,
+            used: "83% usado".to_owned(),
+            reset: "Se reinicia a las 15:54, dentro de 2 h 10 min".to_owned(),
+            critical: false,
+        }
+    }
+
     #[test]
     fn markup_in_the_text_is_escaped() {
         assert_eq!(
@@ -71,28 +170,47 @@ mod tests {
     }
 
     #[test]
-    fn toast_xml_holds_the_title_and_body_in_order() {
+    fn the_usage_toast_has_a_title_a_ring_and_a_progress_bar() {
+        let xml = usage_xml(&sample(), Some(Path::new(r"C:\Data\alert-warning.png")));
+        assert!(xml.contains(
+            "<text>Codex al 83%</text><text>Se reinicia a las 15:54, dentro de 2 h 10 min</text>"
+        ));
+        assert!(xml.contains(r#"src="file:///C:/Data/alert-warning.png""#));
+        assert!(xml.contains(r#"<progress value="0.830" valueStringOverride="83% usado" status="Ventana de 5 horas"/>"#));
+    }
+
+    #[test]
+    fn a_message_toast_holds_the_title_and_body_in_order() {
         assert_eq!(
-            toast_xml("Límite al 80 %", "Quedan 2 h"),
-            r#"<toast><visual><binding template="ToastGeneric"><text>Límite al 80 %</text><text>Quedan 2 h</text></binding></visual></toast>"#
+            message_xml("No se pudo usar Ctrl+Alt+B", "Elige otro"),
+            r#"<toast><visual><binding template="ToastGeneric"><text>No se pudo usar Ctrl+Alt+B</text><text>Elige otro</text></binding></visual></toast>"#
         );
     }
 
     #[test]
-    fn toast_xml_loads_as_a_document() {
-        let content = XmlDocument::new().expect("XML document");
-        content
-            .LoadXml(&HSTRING::from(toast_xml("<&>", "\"'")))
-            .expect("escaped text keeps the XML valid");
+    fn the_usage_toast_works_without_an_image() {
+        assert!(!usage_xml(&sample(), None).contains("<image"));
     }
 
     #[test]
-    #[ignore = "shows a real notification on the desktop"]
-    fn shows_a_test_notification() {
-        show(
-            "Prueba de Refined Windows",
-            "Si ves esto, los avisos funcionan.",
-        )
-        .expect("toast shown");
+    fn the_progress_stays_between_empty_and_full() {
+        let over = UsageToast {
+            fraction: 1.4,
+            ..sample()
+        };
+        assert!(usage_xml(&over, None).contains(r#"value="1.000""#));
+    }
+
+    #[test]
+    fn usage_xml_loads_as_a_document() {
+        let tricky = UsageToast {
+            title: "<&>".to_owned(),
+            reset: "\"'".to_owned(),
+            ..sample()
+        };
+        let content = XmlDocument::new().expect("XML document");
+        content
+            .LoadXml(&HSTRING::from(usage_xml(&tricky, None)))
+            .expect("escaped text keeps the XML valid");
     }
 }

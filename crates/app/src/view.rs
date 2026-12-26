@@ -212,7 +212,11 @@ impl<C: Clock> AppPresenter<C> {
                 if let Some(alert) = self.alerts.check(service, kind, &window, now, freshness)
                     && let Some(path) = &self.alerts_path
                 {
-                    usage_alerts::notify(alert, &self.alerts, path.clone());
+                    let label = match kind {
+                        WindowKind::Short => short_label(&window),
+                        WindowKind::Weekly => "Semana",
+                    };
+                    usage_alerts::notify(alert, label, now, &self.alerts, path.clone());
                 }
             }
         }
@@ -499,7 +503,7 @@ fn warn_about_hotkey(hotkey: Hotkey) {
     let body = "Puede que otra aplicación ya lo use. Elige otro en los ajustes: clic derecho en una píldora.".to_owned();
     let _sender = std::thread::Builder::new()
         .name("hotkey warning".to_owned())
-        .spawn(move || toast::show(&title, &body));
+        .spawn(move || toast::show_message(&title, &body));
 }
 
 #[derive(Debug, Default)]
