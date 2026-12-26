@@ -183,11 +183,7 @@ impl TaskbarDock {
             .into_iter()
             .map(|window| (monitor_of.get(&window.id).copied().flatten(), window))
             .collect();
-        let pinned: Vec<AppId> = self
-            .pinned
-            .iter()
-            .filter_map(|app| app.source.app_id())
-            .collect();
+        let pinned: Vec<AppId> = self.pinned.iter().map(|pin| pin.app.clone()).collect();
         let flashing: Vec<WindowId> = flashing.iter().copied().map(WindowId).collect();
         let monitors: Vec<Rect> = spaces.iter().map(|space| space.monitor).collect();
         let shown: Vec<ShownDock> = split_by_monitor(placed, &monitors)
@@ -318,7 +314,7 @@ impl TaskbarDock {
     pub(crate) fn pinned_launch(&self, app: &AppId) -> Option<String> {
         self.pinned
             .iter()
-            .find(|pinned| pinned.source.app_id().as_ref() == Some(app))
+            .find(|pinned| pinned.app == *app)
             .map(|pinned| pinned.launch.clone())
     }
 
@@ -368,7 +364,7 @@ impl TaskbarDock {
     fn source_of(&self, app: &AppId) -> Option<&AppSource> {
         self.pinned
             .iter()
-            .find(|pinned| pinned.source.app_id().as_ref() == Some(app))
+            .find(|pinned| pinned.app == *app)
             .map(|pinned| &pinned.source)
             .or_else(|| self.sources.get(app))
     }
@@ -377,7 +373,7 @@ impl TaskbarDock {
         self.pinned
             .iter()
             .find(|pinned| same_app(&pinned.source, source))
-            .and_then(|pinned| pinned.source.app_id())
+            .map(|pinned| pinned.app.clone())
     }
 }
 
