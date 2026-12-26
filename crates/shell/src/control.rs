@@ -23,6 +23,8 @@ pub(crate) const WM_OPEN_SETTINGS: u32 = WM_APP + 19;
 pub(crate) const WM_PILL_PRESS: u32 = WM_APP + 20;
 pub(crate) const WM_PILL_CAPTURE_LOST: u32 = WM_APP + 21;
 pub(crate) const WM_PANEL_MENU: u32 = WM_APP + 22;
+pub(crate) const WM_ACCESSIBLE_PRESS: u32 = WM_APP + 23;
+pub(crate) const WM_ACCESSIBLE_FOCUS: u32 = WM_APP + 24;
 
 thread_local! {
     static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };

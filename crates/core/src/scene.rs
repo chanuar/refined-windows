@@ -1,3 +1,4 @@
+use crate::accessibility::Label;
 use crate::dock::DockCommand;
 use crate::media::{Artwork, MediaCommand};
 use crate::notifications::NotificationCommand;
@@ -215,6 +216,7 @@ pub struct Scene {
     pub hits: Vec<HitArea>,
     pub hover_layers: Vec<HoverLayer>,
     pub tiles: Vec<Tile>,
+    pub labels: Vec<Label>,
 }
 
 impl Scene {
@@ -225,7 +227,16 @@ impl Scene {
             hits: Vec::new(),
             hover_layers: Vec::new(),
             tiles: Vec::new(),
+            labels: Vec::new(),
         }
+    }
+
+    pub fn label(&mut self, area: Area, text: impl Into<String>) {
+        self.labels.push(Label {
+            area,
+            text: text.into(),
+            checked: None,
+        });
     }
 
     pub fn hit(&self, point: Point) -> Option<&HitArea> {

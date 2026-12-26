@@ -1,3 +1,4 @@
+mod accessibility;
 mod appearance;
 mod autohide;
 mod band_window;

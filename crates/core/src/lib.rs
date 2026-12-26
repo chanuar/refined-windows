@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod accessibility;
 pub mod alerts;
 pub mod autohide;
 pub mod cards;

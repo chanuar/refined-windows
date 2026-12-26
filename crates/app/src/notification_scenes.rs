@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use refined_windows_core::accessibility::Label;
 use refined_windows_core::dock::DockCommand;
 use refined_windows_core::media::Artwork;
 use refined_windows_core::notifications::{Notification, NotificationCommand, newest_by_app};
@@ -142,6 +143,11 @@ fn draw_row(column: &mut Column<'_>, notification: &Notification, when: &str) {
         CLOSE_AREA,
     );
     draw_cross(column, close);
+    column.labels.push(Label {
+        area: close,
+        text: format!("Borrar: {}", notification.title),
+        checked: None,
+    });
     column.hits.push(HitArea {
         area: close,
         action: Action::Notifications(NotificationCommand::Dismiss(notification.id)),

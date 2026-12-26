@@ -65,6 +65,10 @@ pub(crate) struct PreviewWindow {
 }
 
 impl PreviewWindow {
+    pub(crate) const fn window(&self) -> &PillWindow {
+        &self.window
+    }
+
     pub(crate) fn create(instance: HINSTANCE, owner: HWND, glass: &Glass) -> Result<Self> {
         let mut window = PillWindow::create(instance, owner, glass)?;
         window.set_shape(PillShape::Card)?;

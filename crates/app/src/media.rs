@@ -496,7 +496,7 @@ fn fit_within(width: u32, height: u32, side: u32) -> (u32, u32) {
     (scale(width), scale(height))
 }
 
-fn friendly_app_name(app_id: &HSTRING) -> String {
+pub(crate) fn friendly_app_name(app_id: &HSTRING) -> String {
     let raw_id = app_id.to_string_lossy();
     store_display_name(app_id)
         .and_then(|name| presentable_name(&name, &raw_id))

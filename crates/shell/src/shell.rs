@@ -2,6 +2,7 @@ mod autohiding;
 mod cards;
 mod dragging;
 mod keyboard;
+mod screen_reader;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -45,10 +46,11 @@ use crate::autohide::register_edge_trigger;
 use crate::band_window::BandWindow;
 use crate::card_windows::CardWindows;
 use crate::control::{
-    self, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED,
-    WM_OPEN_SETTINGS, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU,
-    WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
-    WM_PILL_PRESS, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
+    self, WM_ACCESSIBLE_FOCUS, WM_ACCESSIBLE_PRESS, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED,
+    WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_OPEN_SETTINGS, WM_PANEL_CLICK, WM_PANEL_CLOSE,
+    WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK,
+    WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_PILL_PRESS, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN,
+    WM_WINDOW_MOVED,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
@@ -1720,7 +1722,7 @@ fn scale_of(dpi: Dpi) -> f32 {
     clippy::cast_possible_truncation,
     reason = "offsets inside the band are a few thousand pixels at most"
 )]
-fn whole_pixels(pixels: f32) -> i32 {
+pub(crate) fn whole_pixels(pixels: f32) -> i32 {
     pixels.round() as i32
 }
 
@@ -1925,6 +1927,19 @@ fn pointer_on_band(message: u32, wparam: WPARAM, lparam: LPARAM) {
     }
 }
 
+fn input_on_panel(message: u32, wparam: WPARAM, lparam: LPARAM) {
+    with_state(|state| match message {
+        WM_PANEL_KEY => state.panel_key(wparam, lparam),
+        WM_PANEL_CLOSE => state.close_panel_from(wparam),
+        WM_PANEL_HOVER => state.hover_panel(wparam, lparam),
+        WM_PANEL_MENU => state.panel_menu(wparam, lparam),
+        WM_PANEL_CLICK => state.click_panel(wparam, lparam),
+        WM_ACCESSIBLE_PRESS => state.pressed_by_screen_reader(wparam),
+        WM_ACCESSIBLE_FOCUS => state.focused_by_screen_reader(wparam),
+        _ => {}
+    });
+}
+
 extern "system" fn control_proc(
     hwnd: HWND,
     message: u32,
@@ -1964,24 +1979,9 @@ extern "system" fn control_proc(
             with_state(State::open_settings_at_band_start);
             LRESULT(0)
         }
-        WM_PANEL_KEY => {
-            with_state(|state| state.panel_key(wparam, lparam));
-            LRESULT(0)
-        }
-        WM_PANEL_CLOSE => {
-            with_state(|state| state.close_panel_from(wparam));
-            LRESULT(0)
-        }
-        WM_PANEL_HOVER => {
-            with_state(|state| state.hover_panel(wparam, lparam));
-            LRESULT(0)
-        }
-        WM_PANEL_MENU => {
-            with_state(|state| state.panel_menu(wparam, lparam));
-            LRESULT(0)
-        }
-        WM_PANEL_CLICK => {
-            with_state(|state| state.click_panel(wparam, lparam));
+        WM_PANEL_KEY | WM_PANEL_CLOSE | WM_PANEL_HOVER | WM_PANEL_MENU | WM_PANEL_CLICK
+        | WM_ACCESSIBLE_PRESS | WM_ACCESSIBLE_FOCUS => {
+            input_on_panel(message, wparam, lparam);
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {

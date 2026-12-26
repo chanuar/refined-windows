@@ -1,3 +1,4 @@
+use refined_windows_core::accessibility::Label;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, TextMetrics, Weight,
@@ -161,6 +162,11 @@ fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Prefer
             palette.text()
         },
     });
+    column.labels.push(Label {
+        area: row_area(column, top),
+        text: label.to_owned(),
+        checked: Some(on),
+    });
     finish_row(column, top, Action::Toggle(preference));
 }
 
@@ -227,14 +233,18 @@ fn row_label(column: &mut Column<'_>, label: &str, top: f32) {
     });
 }
 
+fn row_area(column: &Column<'_>, top: f32) -> Area {
+    Area::new(
+        column.left - ROW_INSET,
+        top,
+        column.width() + 2.0 * ROW_INSET,
+        ROW_HEIGHT,
+    )
+}
+
 fn finish_row(column: &mut Column<'_>, top: f32, action: Action) {
     column.hits.push(HitArea {
-        area: Area::new(
-            column.left - ROW_INSET,
-            top,
-            column.width() + 2.0 * ROW_INSET,
-            ROW_HEIGHT,
-        ),
+        area: row_area(column, top),
         action,
     });
     column.y = top + ROW_HEIGHT;

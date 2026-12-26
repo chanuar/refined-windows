@@ -155,6 +155,10 @@ impl CardWindows {
         }
     }
 
+    pub(crate) fn windows(&self) -> impl Iterator<Item = &PillWindow> {
+        self.cards.iter().map(|card| &card.window)
+    }
+
     pub(crate) fn clear(&mut self) {
         *self = Self {
             last_id: self.last_id,
