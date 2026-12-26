@@ -15,6 +15,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::HSTRING;
 
 use crate::open_windows::AppSource;
+use crate::package_logo;
 
 const ICON_PIXELS: i32 = 48;
 const BYTES_PER_PIXEL: usize = 4;
@@ -34,6 +35,20 @@ impl AppIcons {
 }
 
 fn load(source: &AppSource) -> Option<Artwork> {
+    let pixels = u32::try_from(ICON_PIXELS).unwrap_or(48);
+    let store_logo = source
+        .user_model_id
+        .as_deref()
+        .and_then(|id| package_logo::unplated(id, pixels))
+        .or_else(|| {
+            source
+                .executable
+                .as_deref()
+                .and_then(|path| package_logo::unplated_for_executable(path, pixels))
+        });
+    if store_logo.is_some() {
+        return store_logo;
+    }
     source
         .user_model_id
         .as_deref()
