@@ -22,6 +22,7 @@ mod preview_window;
 mod radial;
 mod saturation;
 mod secondary_band;
+mod settle_timer;
 mod shell;
 mod slide;
 mod taskbar;

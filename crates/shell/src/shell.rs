@@ -29,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
+use refined_windows_core::debounce::Patience;
 use refined_windows_core::dock::{DockCommand, DockPreview, DockSpace, on_right_click};
 use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::layout::{
@@ -64,6 +65,7 @@ use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::{FadeStep, PreviewWindow};
 use crate::secondary_band::{self, BandStyle, DockSpot, SecondaryBand};
+use crate::settle_timer;
 use crate::taskbar::{self, Band, HiddenTaskbar};
 use crate::watched_app::mark_taskbar_replaced;
 use crate::win32::{
@@ -73,17 +75,26 @@ use crate::window_contact::any_window_touches;
 
 pub(crate) const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
-const RELAYOUT_DELAY_MS: u32 = 300;
+const RELAYOUT_PATIENCE: Patience = Patience {
+    quiet: Duration::from_millis(300),
+    longest: Duration::from_millis(1500),
+};
 const TICK_TIMER: usize = 2;
 const DOCK_TIMER: usize = 3;
-const DOCK_DELAY_MS: u32 = 40;
+const DOCK_PATIENCE: Patience = Patience {
+    quiet: Duration::from_millis(40),
+    longest: Duration::from_millis(400),
+};
 const PREVIEW_SHOW_TIMER: usize = 4;
 const PREVIEW_SHOW_MS: u32 = 450;
 const PREVIEW_SWITCH_MS: u32 = 60;
 const PREVIEW_HIDE_TIMER: usize = 5;
 const PREVIEW_HIDE_MS: u32 = 300;
 const ISLANDS_TIMER: usize = 6;
-const ISLANDS_DELAY_MS: u32 = 40;
+const ISLANDS_PATIENCE: Patience = Patience {
+    quiet: Duration::from_millis(40),
+    longest: Duration::from_millis(200),
+};
 const AUTOHIDE_TIMER: usize = 7;
 const SLIDE_TIMER: usize = 8;
 const DISPLAY_SETTLE_TIMER: usize = 9;
@@ -1842,6 +1853,7 @@ fn timer_fired(control: HWND, timer: usize) {
     if timer != TICK_TIMER {
         // SAFETY: `control` is this thread's window; every other timer fires once.
         let _killed = unsafe { KillTimer(Some(control), timer) };
+        settle_timer::finish(timer);
     }
     match timer {
         TICK_TIMER => with_state(State::tick),
@@ -1867,8 +1879,7 @@ fn timer_fired(control: HWND, timer: usize) {
 }
 
 fn schedule_dock_refresh(control: HWND) {
-    // SAFETY: `control` is this thread's window; a repeated call just restarts the timer.
-    unsafe { SetTimer(Some(control), DOCK_TIMER, DOCK_DELAY_MS, None) };
+    settle_timer::request(control, DOCK_TIMER, DOCK_PATIENCE);
 }
 
 fn is_shell_hook(message: u32) -> bool {
@@ -1894,8 +1905,7 @@ fn is_taskbar_created(message: u32) -> bool {
 }
 
 fn schedule_relayout(control: HWND) {
-    // SAFETY: `control` is this thread's window; a repeated call just restarts the timer.
-    unsafe { SetTimer(Some(control), RELAYOUT_TIMER, RELAYOUT_DELAY_MS, None) };
+    settle_timer::request(control, RELAYOUT_TIMER, RELAYOUT_PATIENCE);
 }
 
 fn is_dragging_icon() -> bool {
@@ -1963,8 +1973,7 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_WINDOW_MOVED => {
-            // SAFETY: `hwnd` is the control window; setting the timer again only restarts it.
-            unsafe { SetTimer(Some(hwnd), ISLANDS_TIMER, ISLANDS_DELAY_MS, None) };
+            settle_timer::request(hwnd, ISLANDS_TIMER, ISLANDS_PATIENCE);
             with_state(State::window_moved);
             LRESULT(0)
         }
