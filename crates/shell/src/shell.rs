@@ -186,6 +186,10 @@ impl State {
                 self.refresh_panel();
             }
             Action::RecordHotkey => self.start_recording(),
+            Action::Media(_) => {
+                self.presenter.act(action);
+                self.refresh_panel();
+            }
             Action::Quit => {
                 // SAFETY: `control` is this thread's window; closing it ends the message loop.
                 let _closed =

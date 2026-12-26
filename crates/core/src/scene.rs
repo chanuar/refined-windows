@@ -1,3 +1,4 @@
+use crate::media::{Artwork, MediaCommand};
 use crate::preferences::Preference;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -123,6 +124,11 @@ pub enum Shape {
         radius: f32,
         fill: Color,
     },
+    Image {
+        area: Area,
+        radius: f32,
+        artwork: Artwork,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +137,7 @@ pub enum Action {
     Toggle(Preference),
     RecordHotkey,
     Quit,
+    Media(MediaCommand),
 }
 
 #[derive(Debug, Clone, PartialEq)]
