@@ -39,7 +39,7 @@ use crate::status_scenes::{StatusReading, status_scene};
 use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
 use crate::taskbar_dock::TaskbarDock;
-use crate::taskbar_guard::TaskbarGuard;
+use crate::taskbar_guard::{self, TaskbarGuard};
 use crate::theme::{Palette, TRANSPARENT};
 use crate::toast;
 use crate::usage_alerts;
@@ -328,8 +328,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         (pill == MEDIA_PILL).then_some(Action::Media(MediaCommand::TogglePlayPause))
     }
 
-    fn own_taskbar(&self) -> bool {
-        self.settings.own_taskbar
+    fn own_taskbar(&mut self) -> bool {
+        if !self.settings.own_taskbar {
+            return false;
+        }
+        self.guard.keep_alive();
+        self.guard.is_watching()
     }
 
     fn taskbar_islands(&self) -> bool {
@@ -427,6 +431,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.settings.own_taskbar = !self.settings.own_taskbar;
                 if self.settings.own_taskbar {
                     self.guard.start();
+                    self.guard.wait_until_ready(taskbar_guard::TOGGLE_WAIT);
                 }
             }
             Preference::TaskbarIslands => {
