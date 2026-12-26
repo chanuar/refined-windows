@@ -37,6 +37,7 @@ use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
 use crate::pinned_apps;
 use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
+use crate::settings_store::SaveReport;
 use crate::status_area::StatusArea;
 use crate::status_scenes::{StatusReading, status_scene};
 use crate::system_monitor::SystemMonitor;
@@ -45,7 +46,7 @@ use crate::taskbar_dock::TaskbarDock;
 use crate::taskbar_guard::{self, TaskbarGuard};
 use crate::theme::{Palette, TRANSPARENT};
 use crate::toast;
-use crate::usage_alerts;
+use crate::usage_alerts::AlertSender;
 
 pub(crate) const GITHUB_PILL: usize = 0;
 pub(crate) const LIMITS_PILL: usize = 1;
@@ -88,7 +89,7 @@ pub(crate) struct AppPresenter<C> {
     sampled_at: Option<Instant>,
     media: Option<MediaWatcher>,
     alerts: AlertMemory,
-    alerts_path: Option<PathBuf>,
+    alert_sender: Option<AlertSender>,
     timings_path: Option<PathBuf>,
     demand: Option<Arc<Demand>>,
     guard: TaskbarGuard,
@@ -96,6 +97,8 @@ pub(crate) struct AppPresenter<C> {
     status_area: StatusArea,
     pins_loaded: bool,
     settings_file_broken: bool,
+    save_report: SaveReport,
+    save_reports: Option<Receiver<SaveReport>>,
     palette: Palette,
 }
 
@@ -118,7 +121,7 @@ impl<C: Clock> AppPresenter<C> {
             sampled_at: None,
             media: None,
             alerts: AlertMemory::default(),
-            alerts_path: None,
+            alert_sender: None,
             timings_path: None,
             demand: None,
             guard: TaskbarGuard::default(),
@@ -126,6 +129,11 @@ impl<C: Clock> AppPresenter<C> {
             status_area: StatusArea::default(),
             pins_loaded: false,
             settings_file_broken: false,
+            save_report: SaveReport {
+                saved: true,
+                startup_applied: true,
+            },
+            save_reports: None,
             palette: Palette::default(),
         }
     }
@@ -160,6 +168,26 @@ impl<C: Clock> AppPresenter<C> {
         self
     }
 
+    pub(crate) fn with_save_reports(
+        mut self,
+        first: SaveReport,
+        reports: Receiver<SaveReport>,
+    ) -> Self {
+        self.save_report = first;
+        self.save_reports = Some(reports);
+        self
+    }
+
+    fn take_save_reports(&mut self) {
+        if let Some(latest) = self
+            .save_reports
+            .as_ref()
+            .and_then(|reports| reports.try_iter().last())
+        {
+            self.save_report = latest;
+        }
+    }
+
     pub(crate) fn with_dock_loader(mut self, loader: Option<DockLoader>) -> Self {
         self.dock = std::mem::take(&mut self.dock).with_loader(loader);
         self
@@ -170,9 +198,9 @@ impl<C: Clock> AppPresenter<C> {
         self
     }
 
-    pub(crate) fn with_alerts(mut self, alerts: AlertMemory, path: PathBuf) -> Self {
+    pub(crate) fn with_alerts(mut self, alerts: AlertMemory, sender: Option<AlertSender>) -> Self {
         self.alerts = alerts;
-        self.alerts_path = Some(path);
+        self.alert_sender = sender;
         self
     }
 
@@ -240,13 +268,13 @@ impl<C: Clock> AppPresenter<C> {
                     continue;
                 };
                 if let Some(alert) = self.alerts.check(service, kind, &window, now, freshness)
-                    && let Some(path) = &self.alerts_path
+                    && let Some(sender) = &self.alert_sender
                 {
                     let label = match kind {
                         WindowKind::Short => short_label(&window),
                         WindowKind::Weekly => "Semana",
                     };
-                    usage_alerts::notify(alert, label, now, &self.alerts, path.clone());
+                    sender.notify(alert, label, now, &self.alerts);
                 }
             }
         }
@@ -318,10 +346,16 @@ impl<C: Clock> AppPresenter<C> {
                     pill,
                     label,
                     shown: self.settings.shows_pill(id),
+                    notes: if self.settings.shows_pill(id) {
+                        self.view.missing_data(pill)
+                    } else {
+                        Vec::new()
+                    },
                 })
                 .collect(),
             hotkey: self.settings.hotkey().to_string(),
             hotkey_state: self.hotkey_state.clone(),
+            problems: problems(self.save_report),
         }
     }
 }
@@ -331,6 +365,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         for update in self.inbox.try_iter() {
             self.view.apply(update);
         }
+        self.take_save_reports();
         let now = self.clock.now();
         let limits = self.view.limits_pill(now, &self.palette, pills.metrics());
         let github = self.view.github_pill(now, &self.palette, pills.metrics());
@@ -565,6 +600,13 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 }
 
+fn problems(report: SaveReport) -> Vec<&'static str> {
+    let unsaved = (!report.saved).then_some("No se han podido guardar los ajustes");
+    let startup =
+        (!report.startup_applied).then_some("No se ha podido cambiar el inicio con Windows");
+    unsaved.into_iter().chain(startup).collect()
+}
+
 fn warn_about_hotkey(hotkey: Hotkey) {
     let title = format!("No se pudo usar {hotkey}");
     let body = "Puede que otra aplicación ya lo use. Elige otro en los ajustes: clic derecho en una píldora.".to_owned();
@@ -603,6 +645,24 @@ impl View {
             Update::Failed(Source::Codex, cause) => self.codex_failure = Some(cause),
             Update::Failed(Source::Claude, cause) => self.claude_failure = Some(cause),
             Update::Failed(Source::GitHub, cause) => self.github_failure = Some(cause),
+        }
+    }
+
+    fn missing_data(&self, pill: usize) -> Vec<String> {
+        match pill {
+            GITHUB_PILL if self.github.is_none() => self
+                .github_failure
+                .map(|cause| format!("Sin datos: {}", cause.text(Source::GitHub)))
+                .into_iter()
+                .collect(),
+            LIMITS_PILL if self.codex.is_none() && self.claude.is_none() => [
+                (self.codex_failure, Source::Codex),
+                (self.claude_failure, Source::Claude),
+            ]
+            .into_iter()
+            .filter_map(|(failure, source)| Some(failure?.text(source).to_owned()))
+            .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -1428,6 +1488,56 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![false, true, true, true]
         );
+    }
+
+    #[test]
+    fn settings_explain_why_a_pill_without_data_is_missing() {
+        let (mut presenter, _saved) = presenter();
+        let notes = |presenter: &AppPresenter<FixedClock>, pill: usize| {
+            presenter.settings_panel().pills[pill].notes.clone()
+        };
+        assert_eq!(notes(&presenter, GITHUB_PILL), Vec::<String>::new());
+        for source in [Source::GitHub, Source::Codex, Source::Claude] {
+            presenter
+                .view
+                .apply(Update::Failed(source, Cause::NotInstalled));
+        }
+        assert_eq!(
+            notes(&presenter, GITHUB_PILL),
+            ["Sin datos: falta GitHub CLI (gh)"]
+        );
+        assert_eq!(
+            notes(&presenter, LIMITS_PILL),
+            [
+                "No se ha encontrado Codex",
+                "No se ha encontrado Claude Code"
+            ]
+        );
+        presenter.view.apply(Update::GitHub(github(NOW, &[])));
+        assert_eq!(notes(&presenter, GITHUB_PILL), Vec::<String>::new());
+        presenter.act(&Action::Toggle(Preference::ShowPill(LIMITS_PILL)));
+        assert_eq!(notes(&presenter, LIMITS_PILL), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_failed_save_is_shown_until_one_works() {
+        let (presenter, _saved) = presenter();
+        let (sender, reports) = std::sync::mpsc::channel();
+        let outcome = |saved| SaveReport {
+            saved,
+            startup_applied: true,
+        };
+        let mut presenter = presenter.with_save_reports(outcome(true), reports);
+        assert_eq!(presenter.settings_panel().problems, Vec::<&str>::new());
+        sender.send(outcome(false)).expect("open");
+        presenter.take_save_reports();
+        assert_eq!(
+            presenter.settings_panel().problems,
+            ["No se han podido guardar los ajustes"]
+        );
+        sender.send(outcome(true)).expect("open");
+        presenter.take_save_reports();
+        assert_eq!(presenter.settings_panel().problems, Vec::<&str>::new());
     }
 
     #[test]
