@@ -38,6 +38,7 @@ pub(crate) struct WindowRow {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Note {
     pub(crate) text: String,
+    pub(crate) detail: Option<String>,
     pub(crate) warning: bool,
 }
 
@@ -246,6 +247,11 @@ fn draw_note(column: &mut Column<'_>, note: &Note) {
     let x = column.left + ICON_SIZE + 7.0;
     column.text_at(&note.text, text_style, x, Some(column.right - x));
     column.y += height;
+    if let Some(detail) = &note.detail {
+        column.gap(LINE_GAP / 2.0);
+        column.text_at(detail, text_style, x, Some(column.right - x));
+        column.y += metrics_height(column, detail, text_style);
+    }
 }
 
 pub(crate) fn clock_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
@@ -358,6 +364,7 @@ mod tests {
     fn each_section_shows_its_name_plan_rows_and_note() {
         let note = Note {
             text: "Actualizado a las 19:23 (hace 1 min)".to_owned(),
+            detail: Some("Codex no ha respondido".to_owned()),
             warning: false,
         };
         let scene = limits_panel(
@@ -375,6 +382,7 @@ mod tests {
                 "40%",
                 "Se reinicia a las 20:34, dentro de 1 h 11 min",
                 "Actualizado a las 19:23 (hace 1 min)",
+                "Codex no ha respondido",
             ]
         );
     }

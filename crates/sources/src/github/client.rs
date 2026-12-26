@@ -122,41 +122,25 @@ impl Error for FetchError {
 pub struct GitHubClient<T, S> {
     transport: T,
     tokens: S,
-    cached_token: Option<Token>,
 }
 
 impl<T: Transport, S: TokenSource> GitHubClient<T, S> {
     pub const fn new(transport: T, tokens: S) -> Self {
-        Self {
-            transport,
-            tokens,
-            cached_token: None,
-        }
+        Self { transport, tokens }
     }
 
-    pub fn fetch(&mut self, now: Timestamp) -> Result<Fetched, FetchError> {
+    pub fn fetch(&self, now: Timestamp) -> Result<Fetched, FetchError> {
         let window = QueryWindow::ending_at(now);
         let body = request_body(window);
-        let mut response = self.send(&body)?;
+        let token = self.tokens.token().map_err(FetchError::Token)?;
+        let response = self
+            .transport
+            .post_graphql(&body, &token)
+            .map_err(FetchError::Transport)?;
         if response.status == UNAUTHORIZED {
-            self.cached_token = None;
-            response = self.send(&body)?;
-            if response.status == UNAUTHORIZED {
-                self.cached_token = None;
-                return Err(FetchError::Unauthorized);
-            }
+            return Err(FetchError::Unauthorized);
         }
         interpret(&response, window.runs_from())
-    }
-
-    fn send(&mut self, body: &str) -> Result<HttpResponse, FetchError> {
-        let token = match self.cached_token.take() {
-            Some(token) => token,
-            None => self.tokens.token().map_err(FetchError::Token)?,
-        };
-        let response = self.transport.post_graphql(body, &token);
-        self.cached_token = Some(token);
-        response.map_err(FetchError::Transport)
     }
 }
 
@@ -292,26 +276,13 @@ mod tests {
     }
 
     #[test]
-    fn the_token_is_reused_between_fetches() {
+    fn every_fetch_asks_gh_for_the_token() {
         let transport =
             FakeTransport::answering(vec![response(200, FIXTURE), response(200, FIXTURE)]);
         let tokens = CountingTokens::default();
-        let mut client = GitHubClient::new(&transport, &tokens);
+        let client = GitHubClient::new(&transport, &tokens);
         client.fetch(Timestamp::from_unix_seconds(NOW)).unwrap();
         client.fetch(Timestamp::from_unix_seconds(NOW)).unwrap();
-        assert_eq!(tokens.issued.get(), 1);
-        assert_eq!(
-            *transport.tokens_seen.borrow(),
-            ["invented-token-1", "invented-token-1"]
-        );
-    }
-
-    #[test]
-    fn a_401_fetches_a_new_token_and_retries_once() {
-        let transport = FakeTransport::answering(vec![response(401, ""), response(200, FIXTURE)]);
-        let tokens = CountingTokens::default();
-        let fetched = fetch_with(&transport, &tokens).unwrap();
-        assert_eq!(fetched.snapshot.login, "ana-sample");
         assert_eq!(
             *transport.tokens_seen.borrow(),
             ["invented-token-1", "invented-token-2"]
@@ -319,26 +290,14 @@ mod tests {
     }
 
     #[test]
-    fn two_401s_in_a_row_are_unauthorized() {
-        let transport = FakeTransport::answering(vec![response(401, ""), response(401, "")]);
+    fn a_401_is_unauthorized_and_the_next_fetch_uses_a_new_token() {
+        let transport = FakeTransport::answering(vec![response(401, ""), response(200, FIXTURE)]);
         let tokens = CountingTokens::default();
-        let error = fetch_with(&transport, &tokens).unwrap_err();
+        let client = GitHubClient::new(&transport, &tokens);
+        let error = client.fetch(Timestamp::from_unix_seconds(NOW)).unwrap_err();
         assert!(matches!(error, FetchError::Unauthorized));
-        assert_eq!(transport.tokens_seen.borrow().len(), 2);
-    }
-
-    #[test]
-    fn after_unauthorized_the_next_fetch_asks_for_a_new_token() {
-        let transport = FakeTransport::answering(vec![
-            response(401, ""),
-            response(401, ""),
-            response(200, FIXTURE),
-        ]);
-        let tokens = CountingTokens::default();
-        let mut client = GitHubClient::new(&transport, &tokens);
-        assert!(client.fetch(Timestamp::from_unix_seconds(NOW)).is_err());
         client.fetch(Timestamp::from_unix_seconds(NOW)).unwrap();
-        assert_eq!(tokens.issued.get(), 3);
+        assert_eq!(tokens.issued.get(), 2);
     }
 
     #[test]

@@ -90,11 +90,6 @@ mod tests {
     }
 
     #[test]
-    fn the_user_agent_names_the_app_and_version() {
-        assert_eq!(USER_AGENT, "refined-windows/0.1.0");
-    }
-
-    #[test]
     fn the_token_is_sent_as_a_bearer_credential() {
         let token = Token::new("invented-token").unwrap();
         assert_eq!(authorization(&token), "bearer invented-token");

@@ -79,32 +79,24 @@ pub(crate) fn updated_text(
     }
 }
 
-pub(crate) fn waiting_for_claude_code(now: LocalDateTime, read_at: LocalDateTime) -> String {
-    let time = clock(read_at);
-    match day_before_time(now, read_at) {
-        None => format!(
-            "Sin datos desde las {time}. Llegan desde Claude Code o la app de escritorio de Claude."
-        ),
-        Some(day) => format!(
-            "Sin datos desde {day} a las {time}. Llegan desde Claude Code o la app de escritorio de Claude."
-        ),
-    }
-}
-
 pub(crate) fn last_read_github(
     now: LocalDateTime,
     read_at: LocalDateTime,
     elapsed: Duration,
-    online: bool,
+    failure: Option<&str>,
 ) -> String {
-    if !online {
-        return format!("sin conexión, dato de {}", ago(elapsed));
+    if let Some(failure) = failure {
+        return format!("{failure}, {}", data_age(elapsed));
     }
     let time = clock(read_at);
     match day_before_time(now, read_at) {
         None => format!("actualizado a las {time}"),
         Some(day) => format!("actualizado {day} a las {time}"),
     }
+}
+
+pub(crate) fn data_age(elapsed: Duration) -> String {
+    format!("dato de {}", ago(elapsed))
 }
 
 pub(crate) fn percent(value: f64) -> String {
@@ -440,7 +432,7 @@ mod tests {
     fn github_online_gives_the_read_time() {
         let now = at(2026, 12, 25, 19, 23);
         assert_eq!(
-            last_read_github(now, at(2026, 12, 25, 19, 20), minutes(3), true),
+            last_read_github(now, at(2026, 12, 25, 19, 20), minutes(3), None),
             "actualizado a las 19:20"
         );
         assert_eq!(
@@ -448,26 +440,26 @@ mod tests {
                 now,
                 at(2026, 12, 24, 22, 10),
                 hours_and_minutes(21, 13),
-                true
+                None
             ),
             "actualizado ayer a las 22:10"
         );
         assert_eq!(
-            last_read_github(now, at(2026, 12, 20, 9, 0), Duration::from_hours(130), true),
+            last_read_github(now, at(2026, 12, 20, 9, 0), Duration::from_hours(130), None),
             "actualizado el 20 de diciembre a las 09:00"
         );
     }
 
     #[test]
-    fn github_offline_gives_the_age_of_the_data() {
+    fn a_github_failure_gives_its_cause_and_the_age_of_the_data() {
         let now = at(2026, 12, 25, 19, 23);
         let read_at = at(2026, 12, 25, 17, 23);
         assert_eq!(
-            last_read_github(now, read_at, Duration::from_hours(2), false),
+            last_read_github(now, read_at, Duration::from_hours(2), Some("sin conexión")),
             "sin conexión, dato de hace 2 h"
         );
         assert_eq!(
-            last_read_github(now, read_at, Duration::from_secs(10), false),
+            last_read_github(now, read_at, Duration::from_secs(10), Some("sin conexión")),
             "sin conexión, dato de hace menos de 1 min"
         );
     }

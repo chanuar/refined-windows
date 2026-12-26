@@ -6,6 +6,7 @@ use std::time::Duration;
 #[derive(Debug)]
 pub enum CodexError {
     NotInstalled,
+    NotSignedIn,
     Spawn(io::Error),
     Pipe(io::Error),
     MalformedMessage(serde_json::Error),
@@ -24,6 +25,9 @@ impl fmt::Display for CodexError {
             Self::NotInstalled => formatter.write_str(
                 "Codex was not found. Install the Codex CLI with `npm install -g @openai/codex` and sign in.",
             ),
+            Self::NotSignedIn => {
+                formatter.write_str("Codex is not signed in. Run `codex login`.")
+            }
             Self::Spawn(error) => write!(formatter, "could not start `codex app-server`: {error}"),
             Self::Pipe(error) => {
                 write!(formatter, "lost the connection to `codex app-server`: {error}")
@@ -66,6 +70,7 @@ impl Error for CodexError {
             Self::Spawn(error) | Self::Pipe(error) | Self::SessionRead(error) => Some(error),
             Self::MalformedMessage(error) => Some(error),
             Self::NotInstalled
+            | Self::NotSignedIn
             | Self::Server { .. }
             | Self::MissingResult
             | Self::ClosedEarly

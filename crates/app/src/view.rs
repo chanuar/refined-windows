@@ -17,13 +17,14 @@ use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter};
 use refined_windows_sources::github::{
-    CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList, RunConclusion,
-    WorkflowRun,
+    CalendarDate, CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList,
+    RunConclusion, WorkflowRun,
 };
 
 use crate::data_thread::{Demand, Update};
 use crate::dock_loader::DockLoader;
 use crate::dock_scenes::band_menu_scene;
+use crate::failure::Cause;
 use crate::format;
 use crate::github_panel::{
     GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
@@ -64,6 +65,8 @@ const EPOCH_WEEKDAY_FROM_SUNDAY: i64 = 4;
 const PULLS_URL: &str = "https://github.com/pulls";
 const REVIEWS_URL: &str = "https://github.com/pulls/review-requested";
 const NO_CHECKS_ALPHA: u8 = 89;
+const CLAUDE_ORIGIN: &str = "Llegan desde Claude Code o la app de Claude";
+const NONE_IN_RECENT_REPOSITORIES: &str = "Ninguna en 7 días en tus repos recientes";
 const FIVE_HOURS: std::time::Duration = std::time::Duration::from_hours(5);
 
 const PILL_SWITCHES: [(usize, &str, &str); 4] = [
@@ -92,6 +95,7 @@ pub(crate) struct AppPresenter<C> {
     dock: TaskbarDock,
     status_area: StatusArea,
     pins_loaded: bool,
+    settings_file_broken: bool,
     palette: Palette,
 }
 
@@ -121,6 +125,7 @@ impl<C: Clock> AppPresenter<C> {
             dock: TaskbarDock::default(),
             status_area: StatusArea::default(),
             pins_loaded: false,
+            settings_file_broken: false,
             palette: Palette::default(),
         }
     }
@@ -147,6 +152,11 @@ impl<C: Clock> AppPresenter<C> {
 
     pub(crate) fn with_guard(mut self, guard: TaskbarGuard) -> Self {
         self.guard = guard;
+        self
+    }
+
+    pub(crate) fn with_broken_settings_file(mut self, broken: bool) -> Self {
+        self.settings_file_broken = broken;
         self
     }
 
@@ -283,7 +293,9 @@ impl<C: Clock> AppPresenter<C> {
         self.pins_loaded = true;
         if self.settings.pinned_apps.is_none() {
             self.settings.pinned_apps = Some(pinned_apps::windows_pins());
-            self.save_settings();
+            if !self.settings_file_broken {
+                self.save_settings();
+            }
         }
         self.dock
             .set_pins(self.settings.pinned_apps.as_deref().unwrap_or_default());
@@ -321,10 +333,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
         let now = self.clock.now();
         let limits = self.view.limits_pill(now, &self.palette, pills.metrics());
-        let github = to_local(now).and_then(|local| {
-            self.view
-                .github_pill(now, local, &self.palette, pills.metrics())
-        });
+        let github = self.view.github_pill(now, &self.palette, pills.metrics());
         pills.set(LIMITS_PILL, limits.filter(|_| self.shows(LIMITS_PILL)));
         pills.set(GITHUB_PILL, github.filter(|_| self.shows(GITHUB_PILL)));
         self.check_alerts(now);
@@ -570,21 +579,30 @@ pub(crate) struct View {
     codex_plan: Option<String>,
     claude: Option<Reading<UsageLimits>>,
     github: Option<Reading<GitHubSnapshot>>,
-    github_failed: bool,
+    codex_failure: Option<Cause>,
+    claude_failure: Option<Cause>,
+    github_failure: Option<Cause>,
 }
 
 impl View {
     pub(crate) fn apply(&mut self, update: Update) {
         match update {
-            Update::Codex(reading) => self.codex = Some(reading),
+            Update::Codex(reading) => {
+                self.codex = Some(reading);
+                self.codex_failure = None;
+            }
             Update::CodexPlan(plan) => self.codex_plan = Some(plan),
-            Update::Claude(reading) => self.claude = Some(reading),
+            Update::Claude(reading) => {
+                self.claude = Some(reading);
+                self.claude_failure = None;
+            }
             Update::GitHub(reading) => {
                 self.github = Some(reading);
-                self.github_failed = false;
+                self.github_failure = None;
             }
-            Update::Failed(Source::GitHub, _) => self.github_failed = true,
-            Update::Failed(Source::Codex | Source::Claude, _) => {}
+            Update::Failed(Source::Codex, cause) => self.codex_failure = Some(cause),
+            Update::Failed(Source::Claude, cause) => self.claude_failure = Some(cause),
+            Update::Failed(Source::GitHub, cause) => self.github_failure = Some(cause),
         }
     }
 
@@ -622,13 +640,25 @@ impl View {
                 name: "Codex",
                 plan: self.codex_plan.as_ref().map(|plan| format!("plan {plan}")),
                 windows: window_rows(self.codex.as_ref(), now, local, palette),
-                note: service_note(self.codex.as_ref(), Source::Codex, now, local),
+                note: service_note(
+                    self.codex.as_ref(),
+                    Source::Codex,
+                    self.codex_failure,
+                    now,
+                    local,
+                ),
             },
             ServiceSection {
                 name: "Claude Code",
                 plan: None,
                 windows: window_rows(self.claude.as_ref(), now, local, palette),
-                note: service_note(self.claude.as_ref(), Source::Claude, now, local),
+                note: service_note(
+                    self.claude.as_ref(),
+                    Source::Claude,
+                    self.claude_failure,
+                    now,
+                    local,
+                ),
             },
         ];
         Some(limits_panel(&sections, palette, metrics))
@@ -644,13 +674,16 @@ impl View {
         let reading = self.github.as_ref()?;
         let snapshot = &reading.value;
         let stale = reading.freshness(Source::GitHub, now) == Freshness::Stale;
-        let online = !(self.github_failed && stale);
+        let failure = self.github_failure.map(|cause| cause.text(Source::GitHub));
         let read =
-            format::last_read_github(local, to_local(reading.read_at)?, reading.age(now), online);
+            format::last_read_github(local, to_local(reading.read_at)?, reading.age(now), failure);
+        let partial = !snapshot.warnings.is_empty();
+        let scope = if partial { " · datos incompletos" } else { "" };
+        let month = month_of(reading);
         let profile = format!("https://github.com/{}", snapshot.login);
         let panel = GitHubPanel {
-            status: format!("{} · {read}", snapshot.login),
-            status_warning: stale,
+            status: format!("{}{scope} · {read}", snapshot.login),
+            status_warning: stale || partial,
             tiles: vec![
                 tile(
                     snapshot.calendar.total,
@@ -660,7 +693,7 @@ impl View {
                 ),
                 tile(
                     snapshot.month_commits.total,
-                    format::commits_this_month(local.month()),
+                    format::commits_this_month(month),
                     &profile,
                     false,
                 ),
@@ -699,6 +732,7 @@ impl View {
                 failure_list(snapshot, now, palette),
                 last_run_list(snapshot, now, palette),
             ],
+            month,
             repositories: snapshot
                 .month_commits
                 .top_repositories
@@ -716,22 +750,22 @@ impl View {
     fn github_pill(
         &self,
         now: Timestamp,
-        local: LocalDateTime,
         palette: &Palette,
         metrics: &dyn TextMetrics,
     ) -> Option<PillView> {
         let reading = self.github.as_ref()?;
         let snapshot = &reading.value;
         let stale = reading.freshness(Source::GitHub, now) == Freshness::Stale;
-        let offline = self.github_failed && stale;
+        let failure = self.github_failure.filter(|_| stale);
+        let month = month_of(reading);
         let count = snapshot.month_commits.total.to_string();
-        let caption = if offline {
-            format::last_read_github(local, to_local(reading.read_at)?, reading.age(now), false)
-        } else {
-            format::commits_this_month_short(local.month())
+        let caption = match failure {
+            Some(Cause::Offline) => format!("sin conexión, {}", format::data_age(reading.age(now))),
+            Some(_) => format::data_age(reading.age(now)),
+            None => format::commits_this_month_short(month),
         };
         let pill = ActivityPill {
-            weeks: if offline {
+            weeks: if failure.is_some() {
                 Vec::new()
             } else {
                 last_weeks(snapshot)
@@ -745,7 +779,7 @@ impl View {
             scene: github_pill(&pill, palette, metrics),
             name: format!(
                 "Actividad en GitHub: {count} {}",
-                format::commits_this_month(local.month())
+                format::commits_this_month(month)
             ),
         })
     }
@@ -862,33 +896,33 @@ fn window_row(
     }
 }
 
+fn month_of(reading: &Reading<GitHubSnapshot>) -> u8 {
+    CalendarDate::containing_utc(reading.read_at).month()
+}
+
 fn service_note(
     reading: Option<&Reading<UsageLimits>>,
     source: Source,
+    failure: Option<Cause>,
     now: Timestamp,
     local: LocalDateTime,
 ) -> Option<Note> {
+    let detail = failure
+        .map(|cause| cause.text(source))
+        .or_else(|| (source == Source::Claude).then_some(CLAUDE_ORIGIN))
+        .map(str::to_owned);
     let Some(reading) = reading else {
         return Some(Note {
-            text: match source {
-                Source::Claude => {
-                    "Sin datos todavía. Llegan desde Claude Code o la app de escritorio de Claude."
-                }
-                _ => "Sin datos todavía.",
-            }
-            .to_owned(),
+            text: "Sin datos todavía".to_owned(),
+            detail,
             warning: false,
         });
     };
     let fresh = reading.freshness(source, now) != Freshness::Stale;
     let read_at = to_local(reading.read_at)?;
-    let text = if source == Source::Claude && !fresh {
-        format::waiting_for_claude_code(local, read_at)
-    } else {
-        format::updated_text(local, read_at, reading.age(now), fresh)
-    };
     Some(Note {
-        text,
+        text: format::updated_text(local, read_at, reading.age(now), fresh),
+        detail: detail.filter(|_| !fresh),
         warning: !fresh,
     })
 }
@@ -1023,7 +1057,7 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
     RowList {
         title: "GitHub Actions fallidas",
         rows,
-        empty: "Ningún fallo esta semana",
+        empty: NONE_IN_RECENT_REPOSITORIES,
         more: None,
     }
 }
@@ -1042,7 +1076,7 @@ fn last_run_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) -
                 url: run.url.clone(),
             })
             .collect(),
-        empty: "Ninguna esta semana",
+        empty: NONE_IN_RECENT_REPOSITORIES,
         more: None,
     }
 }
@@ -1104,6 +1138,7 @@ mod tests {
 
     use refined_windows_core::scene::Shape;
     use refined_windows_core::usage::Percent;
+    use refined_windows_sources::github::{ActionsSummary, ContributionCalendar, MonthCommits};
 
     use super::*;
     use crate::pill_scenes::tests::FixedWidthText;
@@ -1214,8 +1249,7 @@ mod tests {
                 .iter()
                 .map(
                     |&(year, month, day)| refined_windows_sources::github::ContributionDay {
-                        date: refined_windows_sources::github::CalendarDate::new(year, month, day)
-                            .expect("valid date"),
+                        date: CalendarDate::new(year, month, day).expect("valid date"),
                         count: u32::from(day),
                     },
                 )
@@ -1262,12 +1296,102 @@ mod tests {
     fn claude_without_data_explains_where_it_comes_from() {
         let mut view = View::default();
         view.apply(Update::Codex(limits(40.0, 600, 30)));
+        assert!(panel(&view).contains(&"Llegan desde Claude Code o la app de Claude".to_owned()));
+    }
+
+    #[test]
+    fn a_failure_is_explained_only_while_the_data_is_old_or_missing() {
+        let signed_out = "Inicia sesión en Codex con codex login".to_owned();
+        let mut view = View::default();
+        view.apply(Update::Codex(limits(40.0, 6000, 30)));
+        view.apply(Update::Failed(Source::Codex, Cause::NotSignedIn));
+        view.apply(Update::Failed(Source::Claude, Cause::NotInstalled));
+        let shown = panel(&view);
+        assert!(!shown.contains(&signed_out));
+        assert!(shown.contains(&"No se ha encontrado Claude Code".to_owned()));
+
+        view.apply(Update::Codex(limits(40.0, 6000, 3 * 60 * 60)));
+        view.apply(Update::Failed(Source::Codex, Cause::NotSignedIn));
+        assert!(panel(&view).contains(&signed_out));
+    }
+
+    const LAST_MINUTE_OF_2026_UTC: i64 = 1_798_761_540;
+
+    fn github(read_at: i64, warnings: &[&str]) -> Reading<GitHubSnapshot> {
+        let nothing = PullRequestList {
+            total: 0,
+            items: Vec::new(),
+        };
+        Reading::new(
+            GitHubSnapshot {
+                login: "ana-sample".to_owned(),
+                calendar: ContributionCalendar {
+                    total: 0,
+                    weeks: Vec::new(),
+                },
+                month_commits: MonthCommits {
+                    total: 7,
+                    top_repositories: Vec::new(),
+                },
+                authored_pull_requests: nothing.clone(),
+                review_requests: nothing,
+                default_branches: Vec::new(),
+                actions: ActionsSummary::default(),
+                warnings: warnings.iter().map(|&text| text.to_owned()).collect(),
+            },
+            Timestamp::from_unix_seconds(read_at),
+        )
+    }
+
+    fn github_texts(view: &View, at: i64) -> (Vec<String>, Vec<String>) {
+        let now = Timestamp::from_unix_seconds(at);
+        let local = to_local(now).expect("local time");
+        let palette = Palette::dark();
+        let pill = view
+            .github_pill(now, &palette, &FixedWidthText)
+            .expect("pill");
+        let panel = view
+            .github_panel(now, local, &palette, &FixedWidthText)
+            .expect("panel");
+        (texts(&pill.scene), texts(&panel))
+    }
+
+    #[test]
+    fn commits_keep_the_month_they_were_read_in() {
+        let mut view = View::default();
+        view.apply(Update::GitHub(github(LAST_MINUTE_OF_2026_UTC, &[])));
+        let two_days_later = LAST_MINUTE_OF_2026_UTC + 2 * SECONDS_PER_DAY;
+        let (pill, panel) = github_texts(&view, two_days_later);
+        assert!(pill.contains(&"commits en dic.".to_owned()));
+        assert!(panel.contains(&"commits en diciembre".to_owned()));
+        assert!(panel.contains(&"Repos con más commits en diciembre".to_owned()));
+    }
+
+    #[test]
+    fn a_partial_github_answer_is_flagged() {
+        let mut view = View::default();
+        view.apply(Update::GitHub(github(NOW, &["protected by SAML"])));
+        let (_, panel) = github_texts(&view, NOW);
         assert!(
-            panel(&view).contains(
-                &"Sin datos todavía. Llegan desde Claude Code o la app de escritorio de Claude."
-                    .to_owned()
-            )
+            panel
+                .iter()
+                .any(|text| text.starts_with("ana-sample · datos incompletos · "))
         );
+    }
+
+    #[test]
+    fn github_says_why_it_failed() {
+        let mut view = View::default();
+        view.apply(Update::GitHub(github(NOW, &[])));
+        view.apply(Update::Failed(Source::GitHub, Cause::NotSignedIn));
+        let (pill, panel) = github_texts(&view, NOW + 7_200);
+        assert!(pill.contains(&"dato de hace 2 h".to_owned()));
+        assert!(panel.contains(
+            &"ana-sample · inicia sesión con gh auth login, dato de hace 2 h".to_owned()
+        ));
+        view.apply(Update::Failed(Source::GitHub, Cause::Offline));
+        let (pill, _) = github_texts(&view, NOW + 7_200);
+        assert!(pill.contains(&"sin conexión, dato de hace 2 h".to_owned()));
     }
 
     fn presenter() -> (AppPresenter<FixedClock>, Receiver<Settings>) {

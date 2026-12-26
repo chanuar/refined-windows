@@ -8,6 +8,7 @@ mod claude_usage;
 mod data_thread;
 mod dock_loader;
 mod dock_scenes;
+mod failure;
 mod format;
 mod github_panel;
 mod kernel;
@@ -50,7 +51,7 @@ use refined_windows_core::time::SystemClock;
 use crate::data_thread::{DataThread, Demand};
 use crate::dock_loader::DockLoader;
 use crate::media::MediaWatcher;
-use crate::settings::Settings;
+use crate::settings::{Loaded, Settings};
 use crate::settings_store::SettingsStore;
 use crate::single_instance::SingleInstance;
 use crate::taskbar_guard::TaskbarGuard;
@@ -108,7 +109,7 @@ fn warn_about_start(reason: &str) {
 fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
     let settings_path = folder.join(Settings::FILE_NAME);
-    let settings = Settings::load_or_create(&settings_path)?;
+    let Loaded { settings, broken } = Settings::load_or_create(&settings_path)?;
     let _applied = autostart::apply(settings.start_with_windows);
     let mut guard = TaskbarGuard::for_this_process();
     if settings.own_taskbar {
@@ -152,7 +153,8 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_alerts(usage_alerts::load(&alerts_path), alerts_path)
                 .with_timings(timings_path)
                 .with_demand(Arc::clone(&demand))
-                .with_guard(guard),
+                .with_guard(guard)
+                .with_broken_settings_file(broken),
         ),
     )?;
     let _set = wake_on_media.set(shell.notifier());

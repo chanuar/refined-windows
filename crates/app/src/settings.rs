@@ -4,6 +4,8 @@ use std::path::Path;
 use refined_windows_core::hotkey::Hotkey;
 use toml::{Table, Value};
 
+const MAX_BROKEN_COPIES: u32 = 100;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -35,20 +37,22 @@ impl Default for Settings {
 
 impl Settings {
     pub(crate) const FILE_NAME: &str = "settings.toml";
-    pub(crate) const BROKEN_COPY_NAME: &str = "settings.invalid.toml";
 
-    pub(crate) fn load_or_create(path: &Path) -> io::Result<Self> {
+    pub(crate) fn load_or_create(path: &Path) -> io::Result<Loaded> {
         match std::fs::read(path) {
             Ok(bytes) => {
-                let parsed = Self::parse_bytes(&bytes);
-                if parsed.broken {
-                    let _kept = std::fs::write(path.with_file_name(Self::BROKEN_COPY_NAME), &bytes);
+                let loaded = Self::parse_bytes(&bytes);
+                if loaded.broken {
+                    keep_broken_copy(path, &bytes);
                 }
-                Ok(parsed.settings)
+                Ok(loaded)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let _created = std::fs::write(path, Self::default().to_toml());
-                Ok(Self::default())
+                Ok(Loaded {
+                    settings: Self::default(),
+                    broken: false,
+                })
             }
             Err(error) => Err(error),
         }
@@ -95,23 +99,23 @@ impl Settings {
         )
     }
 
-    fn parse_bytes(bytes: &[u8]) -> Parsed {
+    fn parse_bytes(bytes: &[u8]) -> Loaded {
         let text = String::from_utf8_lossy(bytes);
         let readable = std::str::from_utf8(bytes).is_ok();
         let parsed = Self::parse(&text);
-        Parsed {
+        Loaded {
             broken: parsed.broken || !readable,
             ..parsed
         }
     }
 
-    fn parse(text: &str) -> Parsed {
+    fn parse(text: &str) -> Loaded {
         match text.parse::<Table>() {
-            Ok(table) => Parsed {
+            Ok(table) => Loaded {
                 settings: Self::from_table(&table),
                 broken: false,
             },
-            Err(_) => Parsed {
+            Err(_) => Loaded {
                 settings: Self::from_table(&readable_lines(text)),
                 broken: true,
             },
@@ -141,9 +145,31 @@ impl Settings {
     }
 }
 
-struct Parsed {
-    settings: Settings,
-    broken: bool,
+#[derive(Debug)]
+pub(crate) struct Loaded {
+    pub(crate) settings: Settings,
+    pub(crate) broken: bool,
+}
+
+fn keep_broken_copy(path: &Path, bytes: &[u8]) {
+    for number in 1..=MAX_BROKEN_COPIES {
+        let copy = path.with_file_name(broken_copy_name(number));
+        match std::fs::read(&copy) {
+            Ok(kept) if kept == bytes => return,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let _kept = std::fs::write(&copy, bytes);
+                return;
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+}
+
+fn broken_copy_name(number: u32) -> String {
+    match number {
+        1 => "settings.invalid.toml".to_owned(),
+        _ => format!("settings.invalid-{number}.toml"),
+    }
 }
 
 fn readable_lines(text: &str) -> Table {
@@ -288,13 +314,35 @@ mod tests {
         let broken = "own_taskbar = false\nhotkey = \"Ctrl+\n";
         std::fs::write(&path, broken).expect("seeded");
 
-        let settings = Settings::load_or_create(&path).expect("read");
+        let settings = Settings::load_or_create(&path).expect("read").settings;
 
         assert!(!settings.own_taskbar);
         assert_eq!(
-            std::fs::read_to_string(folder.join(Settings::BROKEN_COPY_NAME)).expect("copied"),
+            std::fs::read_to_string(folder.join(broken_copy_name(1))).expect("copied"),
             broken
         );
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_second_broken_file_keeps_the_first_copy() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        let path = folder.join(Settings::FILE_NAME);
+        for broken in [
+            "hotkey = \"first\n",
+            "hotkey = \"second\n",
+            "hotkey = \"second\n",
+        ] {
+            std::fs::write(&path, broken).expect("seeded");
+            assert!(Settings::load_or_create(&path).expect("read").broken);
+        }
+
+        let copy = |number| std::fs::read_to_string(folder.join(broken_copy_name(number)));
+        assert_eq!(copy(1).expect("first"), "hotkey = \"first\n");
+        assert_eq!(copy(2).expect("second"), "hotkey = \"second\n");
+        assert!(copy(3).is_err());
         std::fs::remove_dir_all(&folder).expect("cleanup");
     }
 
@@ -307,11 +355,11 @@ mod tests {
         let ansi = b"own_taskbar = false\npinned_apps = ['C:\\Dise\xF1o\\app.exe']\n";
         std::fs::write(&path, ansi).expect("seeded");
 
-        let settings = Settings::load_or_create(&path).expect("read");
+        let settings = Settings::load_or_create(&path).expect("read").settings;
 
         assert!(!settings.own_taskbar);
         assert_eq!(
-            std::fs::read(folder.join(Settings::BROKEN_COPY_NAME)).expect("copy"),
+            std::fs::read(folder.join(broken_copy_name(1))).expect("copy"),
             ansi
         );
         std::fs::remove_dir_all(&folder).expect("cleanup");
@@ -329,10 +377,10 @@ mod tests {
             .collect();
         std::fs::write(&path, &utf16).expect("seeded");
 
-        let settings = Settings::load_or_create(&path).expect("read");
+        let settings = Settings::load_or_create(&path).expect("read").settings;
 
         assert_eq!(settings, Settings::default());
-        assert!(folder.join(Settings::BROKEN_COPY_NAME).exists());
+        assert!(folder.join(broken_copy_name(1)).exists());
         std::fs::remove_dir_all(&folder).expect("cleanup");
     }
 
@@ -344,9 +392,9 @@ mod tests {
         let path = folder.join(Settings::FILE_NAME);
         std::fs::write(&path, "own_taskbar = false\n").expect("seeded");
 
-        let _settings = Settings::load_or_create(&path).expect("read");
+        let _settings = Settings::load_or_create(&path).expect("read").settings;
 
-        assert!(!folder.join(Settings::BROKEN_COPY_NAME).exists());
+        assert!(!folder.join(broken_copy_name(1)).exists());
         std::fs::remove_dir_all(&folder).expect("cleanup");
     }
 
@@ -358,7 +406,7 @@ mod tests {
         let path = folder.join(Settings::FILE_NAME);
         let _ = std::fs::remove_file(&path);
 
-        let settings = Settings::load_or_create(&path).expect("created");
+        let settings = Settings::load_or_create(&path).expect("created").settings;
 
         assert_eq!(settings, Settings::default());
         assert_eq!(
@@ -376,7 +424,7 @@ mod tests {
         let path = folder.join(Settings::FILE_NAME);
         std::fs::write(&path, "start_with_windows = true\n").expect("seeded");
 
-        let settings = Settings::load_or_create(&path).expect("read");
+        let settings = Settings::load_or_create(&path).expect("read").settings;
 
         assert!(settings.start_with_windows);
         assert_eq!(
