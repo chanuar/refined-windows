@@ -14,9 +14,9 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -68,6 +68,14 @@ pub(crate) fn foreground() -> Option<WindowId> {
     // SAFETY: GetForegroundWindow has no preconditions and may return a null handle.
     let window = unsafe { GetForegroundWindow() };
     (!window.is_invalid()).then(|| id_of(window))
+}
+
+pub(crate) fn title(id: WindowId) -> String {
+    let mut title = [0u16; 256];
+    // SAFETY: `title` is a writable buffer whose length is passed through the slice; a closed
+    // window reads as empty.
+    let length = unsafe { GetWindowTextW(window_of(id), &mut title) };
+    String::from_utf16_lossy(&title[..usize::try_from(length).unwrap_or_default()])
 }
 
 pub(crate) fn activate(id: WindowId) {

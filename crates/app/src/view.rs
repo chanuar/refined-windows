@@ -3,13 +3,14 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
+use refined_windows_core::dock::DockPreview;
 use refined_windows_core::media::{MediaCommand, NowPlaying};
 use refined_windows_core::system::SystemUsage;
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::preferences::Preference;
-use refined_windows_core::scene::{Action, Scene, TextMetrics};
+use refined_windows_core::scene::{Action, Point, Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter};
@@ -287,6 +288,13 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             scene,
             name: DOCK_NAME.to_owned(),
         })
+    }
+
+    fn dock_preview(&mut self, point: Point) -> Option<DockPreview> {
+        if !self.settings.own_taskbar {
+            return None;
+        }
+        self.dock.preview(point)
     }
 
     fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {

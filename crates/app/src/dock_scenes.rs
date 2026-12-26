@@ -1,4 +1,4 @@
-use refined_windows_core::dock::{DockItem, WindowId, on_click};
+use refined_windows_core::dock::{DockCommand, DockItem, Thumbnail, WindowId, on_click};
 use refined_windows_core::media::Artwork;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, Weight,
@@ -17,6 +17,13 @@ const INDICATOR_BOTTOM: f32 = 2.0;
 const RUNNING_WIDTH: f32 = 6.0;
 const ACTIVE_WIDTH: f32 = 16.0;
 const RUNNING_COLOR: Color = Color::white(150);
+const CARD_WIDTH: f32 = 208.0;
+const THUMBNAIL_HEIGHT: f32 = 117.0;
+const TITLE_HEIGHT: f32 = 24.0;
+const PREVIEW_PADDING: f32 = 10.0;
+const CARD_GAP: f32 = 8.0;
+const THUMBNAIL_RADIUS: f32 = 6.0;
+pub(crate) const MAX_PREVIEWS: usize = 6;
 
 pub(crate) struct DockSlot<'a> {
     pub(crate) item: &'a DockItem,
@@ -47,6 +54,73 @@ pub(crate) fn dock_scene(
         left += SLOT_WIDTH;
     }
     Some(scene)
+}
+
+pub(crate) fn slot_at(x: f32, count: usize) -> Option<usize> {
+    (0..count).find(|&index| {
+        let area = slot_area(index);
+        x >= area.left && x < area.left + area.width
+    })
+}
+
+pub(crate) fn slot_area(index: usize) -> Area {
+    let index = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
+    Area::new(PADDING_X + SLOT_WIDTH * index, 0.0, SLOT_WIDTH, PILL_HEIGHT)
+}
+
+pub(crate) struct PreviewWindow {
+    pub(crate) id: WindowId,
+    pub(crate) title: String,
+}
+
+pub(crate) fn preview_scene(windows: &[PreviewWindow]) -> Option<(Scene, Vec<Thumbnail>)> {
+    if windows.is_empty() {
+        return None;
+    }
+    let count = f32::from(u16::try_from(windows.len()).unwrap_or(u16::MAX));
+    let mut scene = Scene::new(Size {
+        width: PREVIEW_PADDING * 2.0 + CARD_WIDTH * count + CARD_GAP * (count - 1.0),
+        height: PREVIEW_PADDING * 2.0 + TITLE_HEIGHT + THUMBNAIL_HEIGHT,
+    });
+    let mut thumbnails = Vec::with_capacity(windows.len());
+    let mut left = PREVIEW_PADDING;
+    for window in windows {
+        scene.shapes.push(Shape::Text {
+            origin: Point {
+                x: left + 2.0,
+                y: PREVIEW_PADDING,
+            },
+            text: window.title.clone(),
+            style: style(12.0, Weight::Regular, TEXT),
+            max_width: Some(CARD_WIDTH - 4.0),
+        });
+        let area = Area::new(
+            left,
+            PREVIEW_PADDING + TITLE_HEIGHT,
+            CARD_WIDTH,
+            THUMBNAIL_HEIGHT,
+        );
+        scene.shapes.push(Shape::Box {
+            area,
+            radius: THUMBNAIL_RADIUS,
+            fill: TRACK,
+        });
+        thumbnails.push(Thumbnail {
+            window: window.id,
+            area,
+        });
+        scene.hits.push(HitArea {
+            area: Area::new(
+                left,
+                PREVIEW_PADDING,
+                CARD_WIDTH,
+                TITLE_HEIGHT + THUMBNAIL_HEIGHT,
+            ),
+            action: Action::Dock(DockCommand::Activate(window.id)),
+        });
+        left += CARD_WIDTH + CARD_GAP;
+    }
+    Some((scene, thumbnails))
 }
 
 fn draw_slot(scene: &mut Scene, slot: &DockSlot<'_>, left: f32, metrics: &dyn TextMetrics) {
@@ -114,7 +188,7 @@ fn placeholder(scene: &mut Scene, icon: Area, initial: char, metrics: &dyn TextM
 
 #[cfg(test)]
 mod tests {
-    use refined_windows_core::dock::{AppId, DockCommand};
+    use refined_windows_core::dock::AppId;
 
     use super::*;
     use crate::pill_scenes::tests::FixedWidthText;
@@ -140,6 +214,47 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn points_map_to_the_slot_under_them() {
+        assert_eq!(slot_at(3.0, 3), None);
+        assert_eq!(slot_at(PADDING_X + 1.0, 3), Some(0));
+        assert_eq!(slot_at(PADDING_X + SLOT_WIDTH * 2.5, 3), Some(2));
+        assert_eq!(slot_at(PADDING_X + SLOT_WIDTH * 3.0, 3), None);
+        assert_eq!(slot_area(1).left, PADDING_X + SLOT_WIDTH);
+    }
+
+    #[test]
+    fn previews_place_one_card_per_window_and_activate_it() {
+        let windows = [
+            PreviewWindow {
+                id: WindowId(7),
+                title: "Documento".to_owned(),
+            },
+            PreviewWindow {
+                id: WindowId(9),
+                title: "Otro".to_owned(),
+            },
+        ];
+        let (scene, thumbnails) = preview_scene(&windows).expect("two windows");
+        assert_eq!(
+            scene.size.width,
+            PREVIEW_PADDING * 2.0 + CARD_WIDTH * 2.0 + CARD_GAP
+        );
+        assert_eq!(thumbnails.len(), 2);
+        assert_eq!(
+            thumbnails[1].area.left,
+            PREVIEW_PADDING + CARD_WIDTH + CARD_GAP
+        );
+        let hit = scene
+            .hit(Point {
+                x: thumbnails[1].area.left + 5.0,
+                y: thumbnails[1].area.top + 5.0,
+            })
+            .expect("a card");
+        assert_eq!(hit.action, Action::Dock(DockCommand::Activate(WindowId(9))));
+        assert!(preview_scene(&[]).is_none());
     }
 
     #[test]
