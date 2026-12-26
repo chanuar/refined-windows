@@ -44,7 +44,7 @@ impl Plan {
         }
     }
 
-    fn from_wire_name(name: &str) -> Option<Self> {
+    pub(super) fn from_wire_name(name: &str) -> Option<Self> {
         let plan = match name {
             "unknown" => return None,
             "free" => Self::Free,
