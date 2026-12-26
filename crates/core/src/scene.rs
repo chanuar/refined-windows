@@ -67,10 +67,26 @@ impl Color {
         }
     }
 
+    pub const fn black(alpha: u8) -> Self {
+        Self {
+            red: 0,
+            green: 0,
+            blue: 0,
+            alpha,
+        }
+    }
+
     #[must_use]
     pub const fn with_alpha(self, alpha: u8) -> Self {
         Self { alpha, ..self }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorMode {
+    #[default]
+    Dark,
+    Light,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
