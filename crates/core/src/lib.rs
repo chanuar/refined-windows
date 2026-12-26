@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod alerts;
+pub mod autohide;
 pub mod dock;
 pub mod freshness;
 pub mod fullscreen;
