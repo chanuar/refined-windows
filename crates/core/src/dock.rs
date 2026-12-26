@@ -113,6 +113,11 @@ pub enum DockCommand {
     CloseWindows(AppId),
     Pin(AppId),
     Unpin(AppId),
+    Reorder {
+        dock: usize,
+        moved: AppId,
+        onto: AppId,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -154,7 +159,9 @@ pub fn dock_items(
 ) -> Vec<DockItem> {
     let mut items: Vec<DockItem> = pinned
         .iter()
-        .map(|app| DockItem {
+        .enumerate()
+        .filter(|(index, app)| !pinned[..*index].contains(app))
+        .map(|(_, app)| DockItem {
             app: app.clone(),
             pinned: true,
             windows: Vec::new(),
@@ -348,6 +355,15 @@ mod tests {
         assert!(items[0].pinned && !items[0].running());
         assert!(items[1].pinned && items[1].running());
         assert!(!items[2].pinned && items[2].running());
+    }
+
+    #[test]
+    fn an_app_pinned_twice_gets_one_item() {
+        let editor = AppId::new("editor");
+        let browser = AppId::new("browser");
+        let items = dock_items(&[editor.clone(), browser, editor], &[], None, &[]);
+        let apps: Vec<&str> = items.iter().map(|item| item.app.as_str()).collect();
+        assert_eq!(apps, ["editor", "browser"]);
     }
 
     #[test]
