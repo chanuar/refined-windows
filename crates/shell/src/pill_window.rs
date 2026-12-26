@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, MA_NOACTIVATE,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
-    SetWindowTextW, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_RBUTTONUP, WS_EX_NOACTIVATE,
+    SetWindowTextW, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
@@ -16,10 +16,14 @@ use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Point};
 
 use crate::appearance::Look;
-use crate::control::{self, WM_PILL_CLICK, WM_PILL_MENU};
-use crate::glass::{Glass, PillVisual, STANDARD_DPI, to_f32};
+use crate::control::{self, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU};
+use crate::glass::{Glass, PillShape, PillVisual, STANDARD_DPI, to_f32};
 use crate::presenter::PillView;
-use crate::win32::register_class;
+use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
+
+fn scale_of(dpi: Dpi) -> f32 {
+    f32::from(u16::try_from(dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI
+}
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Pill");
 
@@ -120,10 +124,10 @@ impl PillWindow {
         self.drawn_at = drawn.is_ok().then_some(placement);
     }
 
-    pub(crate) fn set_flat(&mut self, flat: bool) -> Result<()> {
+    pub(crate) fn set_shape(&mut self, shape: PillShape) -> Result<()> {
         self.drawn_at = None;
         self.shown_at = None;
-        self.visual.set_flat(flat)
+        self.visual.set_shape(shape)
     }
 
     pub(crate) fn set_view(&mut self, view: Option<&PillView>) {
@@ -137,18 +141,38 @@ impl PillWindow {
         self.hwnd.0 as usize == wparam.0
     }
 
-    pub(crate) fn action_at(&self, (x, y): (i32, i32)) -> Option<Action> {
+    pub(crate) fn action_at(&self, client: (i32, i32)) -> Option<Action> {
+        let point = self.scene_point(client)?;
+        let scene = self.visual.scene()?;
+        scene.hit(point).map(|hit| hit.action.clone())
+    }
+
+    pub(crate) fn scene_point(&self, (x, y): (i32, i32)) -> Option<Point> {
         let placement = self.shown_at?;
         let scene = self.visual.scene()?;
-        let scale =
-            f32::from(u16::try_from(placement.dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI;
+        let scale = scale_of(placement.dpi);
         let width = to_f32(placement.rect.width()) / scale;
         let height = to_f32(placement.rect.height()) / scale;
-        let point = Point {
+        Some(Point {
             x: to_f32(x) / scale - ((width - scene.size.width) / 2.0).round(),
             y: to_f32(y) / scale - ((height - scene.size.height) / 2.0).round(),
-        };
-        scene.hit(point).map(|hit| hit.action.clone())
+        })
+    }
+
+    pub(crate) fn scene_origin(&self) -> Option<(f32, f32)> {
+        let placement = self.shown_at?;
+        let scene = self.visual.scene()?;
+        let scale = scale_of(placement.dpi);
+        let width = to_f32(placement.rect.width()) / scale;
+        let height = to_f32(placement.rect.height()) / scale;
+        Some((
+            ((width - scene.size.width) / 2.0).round() * scale,
+            ((height - scene.size.height) / 2.0).round() * scale,
+        ))
+    }
+
+    pub(crate) const fn hwnd(&self) -> HWND {
+        self.hwnd
     }
 
     pub(crate) fn shown_rect(&self) -> Option<Rect> {
@@ -217,6 +241,15 @@ extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     }
     if message == WM_RBUTTONUP {
         control::post(WM_PILL_MENU, WPARAM(hwnd.0 as usize), lparam);
+        return LRESULT(0);
+    }
+    if message == WM_MOUSEMOVE {
+        track_leave(hwnd);
+        control::post(WM_PILL_HOVER, WPARAM(hwnd.0 as usize), lparam);
+        return LRESULT(0);
+    }
+    if message == WM_MOUSELEAVE {
+        control::post(WM_PILL_HOVER, WPARAM(hwnd.0 as usize), LPARAM(-1));
         return LRESULT(0);
     }
     if message == WM_LBUTTONUP {

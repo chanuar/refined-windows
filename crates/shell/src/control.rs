@@ -12,6 +12,7 @@ pub(crate) const WM_PANEL_KEY: u32 = WM_APP + 8;
 pub(crate) const WM_PILL_MENU: u32 = WM_APP + 9;
 pub(crate) const WM_TASKBAR_SHOWN: u32 = WM_APP + 10;
 pub(crate) const WM_DOCK_CHANGED: u32 = WM_APP + 11;
+pub(crate) const WM_PILL_HOVER: u32 = WM_APP + 12;
 
 thread_local! {
     static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };

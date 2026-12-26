@@ -10,6 +10,7 @@ mod panel_visual;
 mod panel_window;
 mod pill_window;
 mod presenter;
+mod preview_window;
 mod saturation;
 mod shell;
 mod taskbar;

@@ -1,6 +1,7 @@
 use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowTextW, IDC_ARROW, LoadCursorW,
@@ -51,6 +52,19 @@ pub(crate) fn run_message_loop() -> Result<()> {
         // SAFETY: `message` was just filled in by GetMessageW.
         unsafe { DispatchMessageW(&raw const message) };
     }
+}
+
+pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
+
+pub(crate) fn track_leave(hwnd: HWND) {
+    let mut tracking = TRACKMOUSEEVENT {
+        cbSize: u32::try_from(size_of::<TRACKMOUSEEVENT>()).unwrap_or_default(),
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: `tracking` is fully initialised and `hwnd` is this thread's window.
+    let _tracked = unsafe { TrackMouseEvent(&raw mut tracking) };
 }
 
 pub(crate) fn window_title(window: HWND) -> String {

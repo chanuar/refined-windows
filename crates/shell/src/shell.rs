@@ -24,9 +24,10 @@ use windows::core::{PCWSTR, Result, w};
 
 use refined_windows_core::hotkey::{Hotkey, Modifiers};
 use refined_windows_core::layout::{
-    BandSpacing, Dpi, PillRequest, Rect, centered_in_band, dividers_between, place_pills,
+    BandSpacing, Dpi, PillRequest, Rect, above_band, centered_in_band, dividers_between,
+    place_pills,
 };
-use refined_windows_core::scene::{Action, Scene};
+use refined_windows_core::scene::{Action, Area, Point, Scene};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VIRTUAL_KEY, VK_ESCAPE,
     VK_LEFT, VK_RIGHT, VK_SPACE,
@@ -36,15 +37,16 @@ use crate::appearance::{Look, Material};
 use crate::band_window::BandWindow;
 use crate::control::{
     self, WM_DOCK_CHANGED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER,
-    WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_MENU, WM_TASKBAR_SHOWN,
+    WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_TASKBAR_SHOWN,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
-use crate::glass::Glass;
+use crate::glass::{Glass, PillShape, STANDARD_DPI};
 use crate::notifier::{Notifier, WM_WAKE};
 use crate::panel_window::{Anchor, Click, PanelContent, PanelWindow, client_point};
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
+use crate::preview_window::PreviewWindow;
 use crate::taskbar::{self, HiddenTaskbar};
 use crate::win32::{
     is_foreground, module_instance, open_in_browser, register_class, run_message_loop, window_title,
@@ -56,6 +58,10 @@ const RELAYOUT_DELAY_MS: u32 = 300;
 const TICK_TIMER: usize = 2;
 const DOCK_TIMER: usize = 3;
 const DOCK_DELAY_MS: u32 = 40;
+const PREVIEW_SHOW_TIMER: usize = 4;
+const PREVIEW_SHOW_MS: u32 = 450;
+const PREVIEW_HIDE_TIMER: usize = 5;
+const PREVIEW_HIDE_MS: u32 = 300;
 const SHELL_WINDOW_CREATED: usize = 1;
 const SHELL_WINDOW_DESTROYED: usize = 2;
 const SHELL_WINDOW_ACTIVATED: usize = 4;
@@ -91,6 +97,8 @@ struct State {
     taskbar_show_hook: Option<EventHook>,
     dock: Option<PillWindow>,
     dock_view: Option<PillView>,
+    preview: Option<PreviewWindow>,
+    hover_point: Option<Point>,
     flashing: Vec<u64>,
     titles: HashMap<u64, String>,
     dock_hooks: Vec<EventHook>,
@@ -189,6 +197,114 @@ impl State {
             dock.set_view(self.dock_view.as_ref());
         }
         self.place_dock();
+        if self.preview_anchor().is_some() {
+            self.show_preview();
+        }
+    }
+
+    fn pill_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
+        let left = lparam.0 == -1;
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.sent(sender))
+        {
+            if left {
+                self.schedule(PREVIEW_HIDE_TIMER, PREVIEW_HIDE_MS);
+            } else {
+                self.cancel(PREVIEW_HIDE_TIMER);
+            }
+            return;
+        }
+        let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) else {
+            return;
+        };
+        if left {
+            self.hover_point = None;
+            self.cancel(PREVIEW_SHOW_TIMER);
+            self.schedule(PREVIEW_HIDE_TIMER, PREVIEW_HIDE_MS);
+            return;
+        }
+        self.hover_point = dock.scene_point(client_point(lparam));
+        self.cancel(PREVIEW_HIDE_TIMER);
+        let Some(anchor) = self.preview_anchor() else {
+            if self.hover_point.is_some() {
+                self.schedule(PREVIEW_SHOW_TIMER, PREVIEW_SHOW_MS);
+            }
+            return;
+        };
+        let moved_out = self
+            .hover_point
+            .is_none_or(|point| point.x < anchor.left || point.x >= anchor.left + anchor.width);
+        if moved_out {
+            self.show_preview();
+        }
+    }
+
+    fn preview_anchor(&self) -> Option<Area> {
+        self.preview.as_ref().and_then(PreviewWindow::anchor)
+    }
+
+    fn show_preview(&mut self) {
+        self.cancel(PREVIEW_SHOW_TIMER);
+        let preview = self
+            .hover_point
+            .and_then(|point| self.presenter.dock_preview(point));
+        let placement = self.dock.as_ref().and_then(|dock| {
+            Some((
+                dock.shown_rect()?,
+                dock.scene_origin()?,
+                taskbar::primary_band()?,
+            ))
+        });
+        let (Some(preview), Some((dock_rect, (origin_x, _), band)), false) =
+            (preview, placement, self.fullscreen)
+        else {
+            if self.hover_point.is_none() {
+                self.hide_preview();
+            }
+            return;
+        };
+        let scale = scale_of(band.dpi);
+        let anchor_center = preview.anchor.left + preview.anchor.width / 2.0;
+        let center_x = dock_rect.left + whole_pixels(origin_x + anchor_center * scale);
+        let rect = above_band(
+            band.rect,
+            band.dpi,
+            center_x,
+            dips_to_whole(preview.scene.size.width),
+            dips_to_whole(preview.scene.size.height),
+        );
+        if let Some(window) = self.preview.as_mut() {
+            window.show(&self.glass, preview, rect, band.dpi);
+        }
+    }
+
+    fn hide_preview(&mut self) {
+        self.cancel(PREVIEW_SHOW_TIMER);
+        self.cancel(PREVIEW_HIDE_TIMER);
+        if let Some(preview) = self.preview.as_mut() {
+            preview.hide();
+        }
+    }
+
+    fn preview_timer_fired(&mut self, timer: usize) {
+        self.cancel(timer);
+        if timer == PREVIEW_SHOW_TIMER {
+            self.show_preview();
+        } else {
+            self.hide_preview();
+        }
+    }
+
+    fn schedule(&self, timer: usize, milliseconds: u32) {
+        // SAFETY: `control` is this thread's window; setting a timer again only restarts it.
+        let _set = unsafe { SetTimer(Some(self.control), timer, milliseconds, None) };
+    }
+
+    fn cancel(&self, timer: usize) {
+        // SAFETY: `control` is this thread's window; killing a timer that is not set only fails.
+        let _killed = unsafe { KillTimer(Some(self.control), timer) };
     }
 
     fn place_dock(&mut self) {
@@ -240,6 +356,7 @@ impl State {
     }
 
     fn hide_everything(&mut self) {
+        self.hide_preview();
         if let Some(dock) = self.dock.as_mut() {
             dock.hide();
         }
@@ -315,8 +432,19 @@ impl State {
     }
 
     fn pill_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if let Some(preview) = self.preview.as_ref().filter(|preview| preview.sent(sender)) {
+            let action = preview.action_at(client_point(lparam));
+            self.hover_point = None;
+            self.hide_preview();
+            if let Some(action) = action {
+                self.perform(&action);
+            }
+            return;
+        }
         if let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) {
-            if let Some(action) = dock.action_at(client_point(lparam)) {
+            let action = dock.action_at(client_point(lparam));
+            self.hide_preview();
+            if let Some(action) = action {
                 self.perform(&action);
             }
             return;
@@ -625,6 +753,9 @@ impl State {
         if let Some(panel) = &self.panel {
             let _applied = panel.apply_look(&self.glass, look);
         }
+        if let Some(preview) = &self.preview {
+            let _applied = preview.apply_look(&self.glass, look);
+        }
         self.look = (applied && band_applied).then_some(look);
     }
 
@@ -633,6 +764,8 @@ impl State {
         self.close_panel();
         self.pills.clear();
         self.stop_watching_windows();
+        self.preview = None;
+        self.hover_point = None;
         self.dock = None;
         self.dock_view = None;
         self.taskbar_show_hook = None;
@@ -656,7 +789,11 @@ impl State {
             .collect();
         if let Ok(mut pills) = created {
             for (pill, view) in pills.iter_mut().zip(&self.views) {
-                let _flat = pill.set_flat(flat);
+                let _shaped = pill.set_shape(if flat {
+                    PillShape::Flat
+                } else {
+                    PillShape::Round
+                });
                 pill.set_view(view.as_ref());
             }
             self.pills = pills;
@@ -676,8 +813,12 @@ impl State {
             EventHook::install(EVENT_OBJECT_SHOW, hidden.process(), Some(on_window_shown));
         self.hidden_taskbar = Some(hidden);
         if let Ok(mut dock) = PillWindow::create(self.instance, pill_owner, &self.glass) {
-            let _flat = dock.set_flat(true);
+            let _shaped = dock.set_shape(PillShape::Flat);
             self.dock = Some(dock);
+        }
+        self.preview = PreviewWindow::create(self.instance, pill_owner, &self.glass).ok();
+        if let Some(preview) = &self.preview {
+            let _applied = preview.apply_look(&self.glass, self.material.current_look());
         }
         self.watch_windows();
         self.refresh_dock();
@@ -764,6 +905,8 @@ impl Shell {
             taskbar_show_hook: None,
             dock: None,
             dock_view: None,
+            preview: None,
+            hover_point: None,
             flashing: Vec::new(),
             titles: HashMap::new(),
             dock_hooks: Vec::new(),
@@ -817,6 +960,18 @@ pub fn ask_running_instance_to_quit() -> bool {
 )]
 fn dips_to_whole(dips: f32) -> u32 {
     dips.ceil().max(0.0) as u32
+}
+
+fn scale_of(dpi: Dpi) -> f32 {
+    f32::from(u16::try_from(dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "offsets inside the band are a few thousand pixels at most"
+)]
+fn whole_pixels(pixels: f32) -> i32 {
+    pixels.round() as i32
 }
 
 fn register_hotkey(control: HWND, hotkey: Hotkey) -> Result<()> {
@@ -969,6 +1124,14 @@ extern "system" fn control_proc(
             // SAFETY: the timer was set on this window by `schedule_relayout`.
             let _killed = unsafe { KillTimer(Some(hwnd), RELAYOUT_TIMER) };
             with_state(State::relayout);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == PREVIEW_SHOW_TIMER || wparam.0 == PREVIEW_HIDE_TIMER => {
+            with_state(|state| state.preview_timer_fired(wparam.0));
+            LRESULT(0)
+        }
+        WM_PILL_HOVER => {
+            with_state(|state| state.pill_hovered(wparam, lparam));
             LRESULT(0)
         }
         WM_PILL_CLICK => {
