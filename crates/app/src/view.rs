@@ -28,10 +28,12 @@ use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
+use crate::pinned_apps;
 use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
 use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
+use crate::taskbar_dock::TaskbarDock;
 use crate::taskbar_guard::TaskbarGuard;
 use crate::theme::{AMBER, MINT, RED, TRANSPARENT, level_color};
 use crate::toast;
@@ -45,6 +47,7 @@ pub(crate) const PILL_PRIORITIES: [u8; 4] = [3, 4, 2, 1];
 const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
 const PLAYBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+const DOCK_NAME: &str = "Barra de tareas";
 const MINI_GRID_WEEKS: usize = 8;
 const MIN_WEEKS_FOR_FIRST_MONTH: usize = 3;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -76,6 +79,8 @@ pub(crate) struct AppPresenter<C> {
     alerts_path: Option<PathBuf>,
     timings_path: Option<PathBuf>,
     guard: TaskbarGuard,
+    dock: TaskbarDock,
+    pins_loaded: bool,
 }
 
 impl<C: Clock> AppPresenter<C> {
@@ -100,6 +105,8 @@ impl<C: Clock> AppPresenter<C> {
             alerts_path: None,
             timings_path: None,
             guard: TaskbarGuard::default(),
+            dock: TaskbarDock::default(),
+            pins_loaded: false,
         }
     }
 
@@ -203,6 +210,19 @@ impl<C: Clock> AppPresenter<C> {
             .is_none_or(|(_, id, _)| self.settings.shows_pill(id))
     }
 
+    fn load_pins(&mut self) {
+        if self.pins_loaded {
+            return;
+        }
+        self.pins_loaded = true;
+        if self.settings.pinned_apps.is_none() {
+            self.settings.pinned_apps = Some(pinned_apps::windows_pins());
+            self.save_settings();
+        }
+        self.dock
+            .set_pins(self.settings.pinned_apps.as_deref().unwrap_or_default());
+    }
+
     fn save_settings(&self) {
         let _sent = self.saver.send(self.settings.clone());
     }
@@ -258,11 +278,26 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.settings.own_taskbar
     }
 
+    fn dock(&mut self, metrics: &dyn TextMetrics, flashing: &[u64]) -> Option<PillView> {
+        if !self.settings.own_taskbar {
+            return None;
+        }
+        self.load_pins();
+        self.dock.scene(metrics, flashing).map(|scene| PillView {
+            scene,
+            name: DOCK_NAME.to_owned(),
+        })
+    }
+
     fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
         Some(settings_panel(&self.settings_panel(), metrics))
     }
 
     fn act(&mut self, action: &Action) {
+        if let Action::Dock(command) = action {
+            self.dock.run(command);
+            return;
+        }
         if let Action::Media(command) = action {
             if let Some(media) = &self.media {
                 media.send(*command);
