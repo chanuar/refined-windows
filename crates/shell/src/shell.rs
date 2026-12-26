@@ -54,6 +54,7 @@ use crate::control::{
     WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_PILL_PRESS, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN,
     WM_WINDOW_MOVED,
 };
+use crate::deferred;
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
 use crate::glass::{Glass, PillShape, STANDARD_DPI};
@@ -1850,6 +1851,9 @@ extern "system" fn on_window_moved(
 }
 
 fn timer_fired(control: HWND, timer: usize) {
+    if state_in_use() {
+        return;
+    }
     if timer != TICK_TIMER {
         // SAFETY: `control` is this thread's window; every other timer fires once.
         let _killed = unsafe { KillTimer(Some(control), timer) };
@@ -1896,6 +1900,13 @@ fn with_state(action: impl FnOnce(&mut State)) {
             action(state);
         }
     });
+    if !state_in_use() {
+        deferred::post_again();
+    }
+}
+
+fn state_in_use() -> bool {
+    STATE.with(|cell| cell.try_borrow().is_err())
 }
 
 fn is_taskbar_created(message: u32) -> bool {
@@ -1962,6 +1973,9 @@ extern "system" fn control_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if state_in_use() && deferred::keep(hwnd, message, wparam, lparam) {
+        return LRESULT(0);
+    }
     match message {
         WM_DESTROY => {
             // SAFETY: window procedures run on the thread that owns the message loop.
