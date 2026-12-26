@@ -5,7 +5,9 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{
+    CreateRectRgn, DeleteObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MonitorFromRect, SetWindowRgn,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
@@ -18,14 +20,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use refined_windows_core::hotkey::Modifiers;
-use refined_windows_core::layout::Rect;
+use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene};
 
 use crate::appearance::Look;
 use crate::control::{self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY};
 use crate::glass::Glass;
 use crate::panel_visual::{MARGIN_DIPS, PanelVisual, scale_of};
-use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
+use crate::shell::dips_to_whole;
+use crate::win32::{WM_MOUSELEAVE, monitor_rect, rect_to_win32, register_class, track_leave};
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
 const GAP_ABOVE_BAND_DIPS: f32 = 12.0;
@@ -73,6 +76,7 @@ pub(crate) struct PanelWindow {
     scene: Scene,
     hovered: Option<usize>,
     pub(crate) anchor: Anchor,
+    dpi: u32,
     pub(crate) content: PanelContent,
 }
 
@@ -128,20 +132,22 @@ impl PanelWindow {
         set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
         let visual = PanelVisual::new(glass, hwnd, content.corner_dips())?;
         visual.apply_look(glass, look)?;
-        visual.draw(glass, &scene, None, anchor.dpi)?;
+        let dpi = fitting_dpi(scene.size.height, anchor);
+        visual.draw(glass, &scene, None, dpi)?;
         let panel = Self {
             hwnd,
             visual,
             scene,
             hovered: None,
             anchor: *anchor,
+            dpi,
             content,
         };
         panel.place(anchor)?;
         // SAFETY: the click that opened the panel was input to this process, so it may take the
         // foreground; failing only means Esc will not reach the panel.
         let _focused = unsafe { SetForegroundWindow(hwnd) };
-        panel.visual.animate_open(glass, anchor.dpi)?;
+        panel.visual.animate_open(glass, dpi)?;
         Ok(panel)
     }
 
@@ -149,16 +155,18 @@ impl PanelWindow {
         if scene == self.scene && *anchor == self.anchor {
             return Ok(());
         }
-        let redraw = scene != self.scene || anchor.dpi != self.anchor.dpi;
+        let dpi = fitting_dpi(scene.size.height, anchor);
+        let redraw = scene != self.scene || dpi != self.dpi;
         let hovered = self.hovered_area();
         self.scene = scene;
         self.anchor = *anchor;
+        self.dpi = dpi;
         if redraw {
             if self.hovered_area() != hovered {
                 self.hovered = None;
             }
             self.visual
-                .draw(glass, &self.scene, self.hovered_area(), self.anchor.dpi)?;
+                .draw(glass, &self.scene, self.hovered_area(), self.dpi)?;
         }
         self.place(anchor)
     }
@@ -168,7 +176,7 @@ impl PanelWindow {
     }
 
     pub(crate) fn fade_away(&self, glass: &Glass) -> Result<()> {
-        self.visual.animate_close(glass, self.anchor.dpi)
+        self.visual.animate_close(glass, self.dpi)
     }
 
     pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
@@ -185,7 +193,7 @@ impl PanelWindow {
         }
         self.hovered = hovered;
         let area = self.hovered_area();
-        let _drawn = self.visual.draw(glass, &self.scene, area, self.anchor.dpi);
+        let _drawn = self.visual.draw(glass, &self.scene, area, self.dpi);
     }
 
     fn hovered_area(&self) -> Option<Area> {
@@ -218,7 +226,7 @@ impl PanelWindow {
     }
 
     fn to_scene(&self, (x, y): (i32, i32)) -> Point {
-        let scale = scale_of(self.anchor.dpi);
+        let scale = scale_of(self.dpi);
         let margin = (MARGIN_DIPS * scale).round();
         Point {
             x: (to_f32(x) - margin) / scale,
@@ -227,7 +235,12 @@ impl PanelWindow {
     }
 
     fn place(&self, anchor: &Anchor) -> Result<()> {
-        let rect = window_rect(self.scene.size.width, self.scene.size.height, anchor);
+        let rect = window_rect(
+            self.scene.size.width,
+            self.scene.size.height,
+            anchor,
+            self.dpi,
+        );
         self.keep_inside_band_monitor(rect, anchor.band);
         // SAFETY: `hwnd` is a window owned by this thread.
         unsafe {
@@ -272,12 +285,25 @@ pub(crate) enum Click {
     Outside,
 }
 
+fn fitting_dpi(height: f32, anchor: &Anchor) -> u32 {
+    let band = rect_to_win32(anchor.band);
+    // SAFETY: MonitorFromRect only reads the rectangle and always returns a monitor here.
+    let monitor = unsafe { MonitorFromRect(&raw const band, MONITOR_DEFAULTTONEAREST) };
+    let Some(monitor) = monitor_rect(monitor) else {
+        return anchor.dpi;
+    };
+    let needed = dips_to_whole(height + GAP_ABOVE_BAND_DIPS + EDGE_DIPS);
+    Dpi::new(anchor.dpi)
+        .shrunk_to_fit(needed, anchor.band.top - monitor.top)
+        .value()
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "panel geometry is a few thousand pixels at most"
 )]
-fn window_rect(width: f32, height: f32, anchor: &Anchor) -> Rect {
-    let scale = scale_of(anchor.dpi);
+fn window_rect(width: f32, height: f32, anchor: &Anchor, dpi: u32) -> Rect {
+    let scale = scale_of(dpi);
     let margin = (MARGIN_DIPS * scale).round() as i32;
     let width = (width * scale).ceil() as i32;
     let height = (height * scale).ceil() as i32;

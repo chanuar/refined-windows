@@ -1,8 +1,7 @@
 use std::time::Duration;
 
-use refined_windows_core::dock::{DockMenu, DockPreview};
+use refined_windows_core::dock::{DockMenu, DockPreview, DockSpace};
 use refined_windows_core::hotkey::Hotkey;
-use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Action, ColorMode, Point, Scene, TextMetrics};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,7 +57,7 @@ pub trait Presenter {
         &mut self,
         _metrics: &dyn TextMetrics,
         _flashing: &[u64],
-        _monitors: &[Rect],
+        _spaces: &[DockSpace],
     ) -> Vec<PillView> {
         Vec::new()
     }

@@ -83,6 +83,10 @@ impl SecondaryBand {
         self.monitor
     }
 
+    pub(crate) const fn dpi(&self) -> Dpi {
+        self.dpi
+    }
+
     pub(crate) const fn status(&self) -> &PillWindow {
         &self.status
     }
