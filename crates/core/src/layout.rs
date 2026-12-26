@@ -25,6 +25,13 @@ impl Rect {
             && self.right >= other.right
             && self.bottom >= other.bottom
     }
+
+    pub const fn overlaps(self, other: Self) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +251,26 @@ mod tests {
             bottom: 1437,
         })
         .filter(|rect| rect.width() > 0)
+    }
+
+    #[test]
+    fn rects_overlap_only_when_they_share_area() {
+        let tucked_away = Rect {
+            top: 1438,
+            bottom: 1486,
+            ..BAND_1440P
+        };
+        let next_monitor = Rect {
+            left: 2560,
+            right: 5120,
+            ..BAND_1440P
+        };
+        assert!(BAND_1440P.overlaps(BAND_1440P));
+        assert!(BAND_1440P.overlaps(tucked_away));
+        assert!(tucked_away.overlaps(BAND_1440P));
+        assert!(!BAND_1440P.overlaps(next_monitor));
+        assert!(!next_monitor.overlaps(BAND_1440P));
+        assert!(!BAND_1440P.overlaps(Rect::default()));
     }
 
     #[test]
