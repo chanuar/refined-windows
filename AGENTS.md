@@ -30,6 +30,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - Timestamps from sources are Unix seconds, UTC. Convert to local time only for display.
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
 - Notifications from other apps are read only while the user turns the count on, are kept in memory and are never written or logged.
+- The Windows taskbar always comes back. The `guard` process shows it when the app ends or when its UI thread misses four probes in a row, and asks the app to hide it again once it answers. The app marks its control window (user data 1) only while it replaces the taskbar; without the mark the guard does nothing. `launch-guard` starts the guard and ends, so ending the app's process tree does not reach it.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
 
 ## Hard rule: test before pushing
