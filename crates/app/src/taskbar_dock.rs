@@ -3,8 +3,9 @@ use std::path::Path;
 
 use refined_windows_core::dock::{
     AppId, DockCommand, DockItem, DockMenu, DockPreview, DockWindow, WindowId, WindowOrder,
-    dock_items,
+    dock_items, split_by_monitor,
 };
+use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Point, Scene, TextMetrics};
 
 use crate::app_icons::AppIcons;
@@ -23,7 +24,8 @@ pub(crate) struct TaskbarDock {
     icons: AppIcons,
     pinned: Vec<PinnedApp>,
     sources: HashMap<AppId, AppSource>,
-    shown: Vec<DockItem>,
+    shown: Vec<Vec<DockItem>>,
+    menu_dock: usize,
 }
 
 impl TaskbarDock {
@@ -34,13 +36,15 @@ impl TaskbarDock {
             .collect();
     }
 
-    pub(crate) fn scene(
+    pub(crate) fn scenes(
         &mut self,
         palette: &Palette,
         metrics: &dyn TextMetrics,
         flashing: &[u64],
-    ) -> Scene {
+        monitors: &[Rect],
+    ) -> Vec<Scene> {
         let foreground = open_windows::foreground();
+        let mut monitor_of: HashMap<WindowId, Option<Rect>> = HashMap::new();
         let windows: Vec<DockWindow> = open_windows::open_windows()
             .into_iter()
             .map(|open| {
@@ -51,17 +55,41 @@ impl TaskbarDock {
                 self.sources
                     .entry(window.app.clone())
                     .or_insert(open.source);
+                monitor_of.insert(window.id, open.monitor);
                 window
             })
             .collect();
-        let arranged = self.order.arrange(windows);
+        let placed = self
+            .order
+            .arrange(windows)
+            .into_iter()
+            .map(|window| (monitor_of.get(&window.id).copied().flatten(), window))
+            .collect();
         let pinned: Vec<AppId> = self
             .pinned
             .iter()
             .filter_map(|app| app.source.app_id())
             .collect();
         let flashing: Vec<WindowId> = flashing.iter().copied().map(WindowId).collect();
-        let items = dock_items(&pinned, &arranged, foreground, &flashing);
+        let shown: Vec<Vec<DockItem>> = split_by_monitor(placed, monitors)
+            .iter()
+            .map(|windows| dock_items(&pinned, windows, foreground, &flashing))
+            .collect();
+        let scenes = shown
+            .iter()
+            .map(|items| self.scene_of(items, foreground, palette, metrics))
+            .collect();
+        self.shown = shown;
+        scenes
+    }
+
+    fn scene_of(
+        &mut self,
+        items: &[DockItem],
+        foreground: Option<WindowId>,
+        palette: &Palette,
+        metrics: &dyn TextMetrics,
+    ) -> Scene {
         let slots: Vec<DockSlot<'_>> = items
             .iter()
             .map(|item| {
@@ -75,14 +103,17 @@ impl TaskbarDock {
                 }
             })
             .collect();
-        let scene = dock_scene(&slots, foreground, palette, metrics);
-        self.shown = items;
-        scene
+        dock_scene(&slots, foreground, palette, metrics)
     }
 
-    pub(crate) fn preview(&self, point: Point, palette: &Palette) -> Option<DockPreview> {
-        let index = self.item_at(point)?;
-        let windows: Vec<PreviewWindow> = self.shown[index]
+    pub(crate) fn preview(
+        &self,
+        dock: usize,
+        point: Point,
+        palette: &Palette,
+    ) -> Option<DockPreview> {
+        let (index, item) = self.item_at(dock, point)?;
+        let windows: Vec<PreviewWindow> = item
             .windows
             .iter()
             .take(MAX_PREVIEWS)
@@ -112,7 +143,10 @@ impl TaskbarDock {
                 }
             }
             DockCommand::CloseWindows(app) => {
-                let windows = self.shown.iter().find(|item| item.app == *app);
+                let windows = self
+                    .shown
+                    .get(self.menu_dock)
+                    .and_then(|items| items.iter().find(|item| item.app == *app));
                 for &window in windows.map_or(&[][..], |item| &item.windows) {
                     open_windows::close(window);
                 }
@@ -133,21 +167,30 @@ impl TaskbarDock {
             .map(|pinned| pinned.launch.clone())
     }
 
-    pub(crate) fn menu(&self, point: Point, palette: &Palette) -> Option<DockMenu> {
-        let index = self.item_at(point)?;
-        Some(DockMenu {
+    pub(crate) fn menu(
+        &mut self,
+        dock: usize,
+        point: Point,
+        palette: &Palette,
+    ) -> Option<DockMenu> {
+        let (index, item) = self.item_at(dock, point)?;
+        let menu = DockMenu {
             anchor: slot_area(index + START_SLOTS),
-            scene: menu_scene(&self.shown[index], palette),
-        })
+            scene: menu_scene(item, palette),
+        };
+        self.menu_dock = dock;
+        Some(menu)
     }
 
-    pub(crate) fn new_window_at(&self, point: Point) -> Option<DockCommand> {
-        let index = self.item_at(point)?;
-        Some(DockCommand::Launch(self.shown[index].app.clone()))
+    pub(crate) fn new_window_at(&self, dock: usize, point: Point) -> Option<DockCommand> {
+        let (_, item) = self.item_at(dock, point)?;
+        Some(DockCommand::Launch(item.app.clone()))
     }
 
-    fn item_at(&self, point: Point) -> Option<usize> {
-        slot_at(point.x, self.shown.len() + START_SLOTS)?.checked_sub(START_SLOTS)
+    fn item_at(&self, dock: usize, point: Point) -> Option<(usize, &DockItem)> {
+        let items = self.shown.get(dock)?;
+        let index = slot_at(point.x, items.len() + START_SLOTS)?.checked_sub(START_SLOTS)?;
+        Some((index, items.get(index)?))
     }
 
     fn source_of(&self, app: &AppId) -> Option<&AppSource> {

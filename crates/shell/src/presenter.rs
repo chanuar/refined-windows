@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use refined_windows_core::dock::{DockMenu, DockPreview};
 use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Action, ColorMode, Point, Scene, TextMetrics};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,19 +50,24 @@ pub trait Presenter {
         false
     }
 
-    fn dock(&mut self, _metrics: &dyn TextMetrics, _flashing: &[u64]) -> Option<PillView> {
+    fn docks(
+        &mut self,
+        _metrics: &dyn TextMetrics,
+        _flashing: &[u64],
+        _monitors: &[Rect],
+    ) -> Vec<PillView> {
+        Vec::new()
+    }
+
+    fn dock_preview(&mut self, _dock: usize, _point: Point) -> Option<DockPreview> {
         None
     }
 
-    fn dock_preview(&mut self, _point: Point) -> Option<DockPreview> {
+    fn dock_menu(&mut self, _dock: usize, _point: Point) -> Option<DockMenu> {
         None
     }
 
-    fn dock_menu(&mut self, _point: Point) -> Option<DockMenu> {
-        None
-    }
-
-    fn dock_new_window(&mut self, _point: Point) -> Option<Action> {
+    fn dock_new_window(&mut self, _dock: usize, _point: Point) -> Option<Action> {
         None
     }
 

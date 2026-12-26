@@ -10,6 +10,7 @@ use refined_windows_core::system::SystemUsage;
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::layout::Rect;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{Action, Color, ColorMode, Point, Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
@@ -335,15 +336,24 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.settings.own_taskbar && self.settings.taskbar_islands
     }
 
-    fn dock(&mut self, metrics: &dyn TextMetrics, flashing: &[u64]) -> Option<PillView> {
+    fn docks(
+        &mut self,
+        metrics: &dyn TextMetrics,
+        flashing: &[u64],
+        monitors: &[Rect],
+    ) -> Vec<PillView> {
         if !self.settings.own_taskbar {
-            return None;
+            return Vec::new();
         }
         self.load_pins();
-        Some(PillView {
-            scene: self.dock.scene(&self.palette, metrics, flashing),
-            name: DOCK_NAME.to_owned(),
-        })
+        self.dock
+            .scenes(&self.palette, metrics, flashing, monitors)
+            .into_iter()
+            .map(|scene| PillView {
+                scene,
+                name: DOCK_NAME.to_owned(),
+            })
+            .collect()
     }
 
     fn status(&mut self, metrics: &dyn TextMetrics) -> Option<PillView> {
@@ -361,25 +371,25 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         })
     }
 
-    fn dock_menu(&mut self, point: Point) -> Option<DockMenu> {
+    fn dock_menu(&mut self, dock: usize, point: Point) -> Option<DockMenu> {
         if !self.settings.own_taskbar {
             return None;
         }
-        self.dock.menu(point, &self.palette)
+        self.dock.menu(dock, point, &self.palette)
     }
 
-    fn dock_new_window(&mut self, point: Point) -> Option<Action> {
+    fn dock_new_window(&mut self, dock: usize, point: Point) -> Option<Action> {
         if !self.settings.own_taskbar {
             return None;
         }
-        self.dock.new_window_at(point).map(Action::Dock)
+        self.dock.new_window_at(dock, point).map(Action::Dock)
     }
 
-    fn dock_preview(&mut self, point: Point) -> Option<DockPreview> {
+    fn dock_preview(&mut self, dock: usize, point: Point) -> Option<DockPreview> {
         if !self.settings.own_taskbar {
             return None;
         }
-        self.dock.preview(point, &self.palette)
+        self.dock.preview(dock, point, &self.palette)
     }
 
     fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
