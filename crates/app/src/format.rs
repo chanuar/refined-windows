@@ -33,8 +33,13 @@ pub(crate) fn clock(local: LocalDateTime) -> String {
     format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
-pub(crate) fn numeric_date(local: LocalDateTime) -> String {
-    format!("{:02}/{:02}/{}", local.day(), local.month(), local.year())
+pub(crate) fn short_date(local: LocalDateTime) -> String {
+    format!(
+        "{} {} {}",
+        weekday_short_name(local.weekday()),
+        local.day(),
+        month_label(local.month())
+    )
 }
 
 pub(crate) fn ago(elapsed: Duration) -> String {
@@ -119,6 +124,18 @@ pub(crate) fn month_short(month: u8) -> &'static str {
 
 pub(crate) fn month_label(month: u8) -> &'static str {
     by_month(&MONTH_LABELS, month)
+}
+
+const fn weekday_short_name(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Monday => "lun",
+        Weekday::Tuesday => "mar",
+        Weekday::Wednesday => "mié",
+        Weekday::Thursday => "jue",
+        Weekday::Friday => "vie",
+        Weekday::Saturday => "sáb",
+        Weekday::Sunday => "dom",
+    }
 }
 
 pub(crate) fn weekday_name(weekday: Weekday) -> &'static str {
@@ -504,6 +521,12 @@ mod tests {
             assert_eq!(month_short(month), "");
             assert_eq!(month_label(month), "");
         }
+    }
+
+    #[test]
+    fn short_dates_name_the_weekday_day_and_month() {
+        assert_eq!(short_date(at(2026, 12, 26, 18, 13)), "sáb 26 dic");
+        assert_eq!(short_date(at(2026, 3, 4, 9, 0)), "mié 4 mar");
     }
 
     #[test]
