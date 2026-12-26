@@ -10,6 +10,7 @@ use refined_windows_core::time::{Clock, SystemClock, Timestamp};
 use refined_windows_core::usage::{Level, UsageLimits};
 use refined_windows_net::WinHttpTransport;
 use refined_windows_shell::Notifier;
+use refined_windows_sources::codex::{CodexLimits, LimitsSource, SourcedLimits};
 use refined_windows_sources::github::{GhCli, GitHubClient, GitHubSnapshot};
 use refined_windows_sources::{claude, codex};
 
@@ -156,28 +157,56 @@ impl Worker {
     }
 
     fn refresh_codex(&mut self) {
-        match codex::read_limits() {
-            Ok(read) => {
-                let now = SystemClock.now();
-                let every = if is_high(&read.limits, now) {
-                    CODEX_EVERY_WHEN_HIGH
+        match codex::read_limits_with_fallback(SystemClock.now()) {
+            Ok(SourcedLimits {
+                limits,
+                read_at,
+                source: LimitsSource::AppServer,
+            }) => self.accept_codex(limits, read_at),
+            Ok(SourcedLimits {
+                limits,
+                read_at,
+                source: LimitsSource::SessionFile { app_server_error },
+            }) => {
+                if self.is_newer_than_cached_codex(read_at) {
+                    self.accept_codex(limits, read_at);
                 } else {
-                    CODEX_EVERY
-                };
-                self.scheduler.set_interval(Job::Codex, every, now);
-                let reading = Reading::new(read.limits, now);
-                let plan = read.plan.as_ref().map(|plan| plan.name().to_owned());
-                self.cache.codex = Some(reading.clone());
-                self.cache.codex_plan.clone_from(&plan);
-                self.save_cache();
-                self.outbox.send(Update::Codex(reading));
-                if let Some(plan) = plan {
-                    self.outbox.send(Update::CodexPlan(plan));
+                    self.outbox
+                        .send(Update::Failed(Source::Codex, app_server_error.to_string()));
                 }
             }
             Err(error) => self
                 .outbox
                 .send(Update::Failed(Source::Codex, error.to_string())),
+        }
+    }
+
+    fn is_newer_than_cached_codex(&self, read_at: Timestamp) -> bool {
+        self.cache
+            .codex
+            .as_ref()
+            .is_none_or(|cached| read_at > cached.read_at)
+    }
+
+    fn accept_codex(&mut self, read: CodexLimits, read_at: Timestamp) {
+        let CodexLimits { limits, plan } = read;
+        let now = SystemClock.now();
+        let every = if is_high(&limits, now) {
+            CODEX_EVERY_WHEN_HIGH
+        } else {
+            CODEX_EVERY
+        };
+        self.scheduler.set_interval(Job::Codex, every, now);
+        let reading = Reading::new(limits, read_at);
+        let plan = plan.map(|plan| plan.name().to_owned());
+        self.cache.codex = Some(reading.clone());
+        if plan.is_some() {
+            self.cache.codex_plan.clone_from(&plan);
+        }
+        self.save_cache();
+        self.outbox.send(Update::Codex(reading));
+        if let Some(plan) = plan {
+            self.outbox.send(Update::CodexPlan(plan));
         }
     }
 
