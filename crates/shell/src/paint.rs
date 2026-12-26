@@ -49,7 +49,11 @@ impl<'a> Painter<'a> {
     }
 
     pub(crate) fn paint(&self, scene: &Scene, origin: Point) -> Result<()> {
-        for shape in &scene.shapes {
+        self.paint_shapes(&scene.shapes, origin)
+    }
+
+    pub(crate) fn paint_shapes(&self, shapes: &[Shape], origin: Point) -> Result<()> {
+        for shape in shapes {
             self.paint_shape(shape, origin)?;
         }
         Ok(())

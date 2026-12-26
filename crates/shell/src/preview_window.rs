@@ -26,6 +26,17 @@ const FADE_OUT: Duration = Duration::from_millis(110);
 enum Direction {
     In,
     Out,
+    Away,
+}
+
+impl Direction {
+    const fn leaves(self) -> bool {
+        matches!(self, Self::Out | Self::Away)
+    }
+
+    const fn stops_when_hovered(self) -> bool {
+        matches!(self, Self::Out)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -68,7 +79,7 @@ impl PreviewWindow {
         dpi: Dpi,
         animate: bool,
     ) {
-        self.keep();
+        self.stop_leaving();
         if self
             .shown
             .as_ref()
@@ -105,17 +116,40 @@ impl PreviewWindow {
     }
 
     pub(crate) fn fade_out(&mut self) -> bool {
+        self.start_leaving(Direction::Out)
+    }
+
+    pub(crate) fn fade_away(&mut self) -> bool {
+        self.start_leaving(Direction::Away)
+    }
+
+    fn start_leaving(&mut self, direction: Direction) -> bool {
         if self.shown.is_none() {
             return false;
         }
+        if self
+            .fade
+            .is_some_and(|fade| fade.direction == Direction::Away)
+        {
+            return true;
+        }
         self.fade = Some(Fade {
-            direction: Direction::Out,
+            direction,
             started: Instant::now(),
         });
         true
     }
 
     pub(crate) fn keep(&mut self) {
+        if self
+            .fade
+            .is_some_and(|fade| fade.direction.stops_when_hovered())
+        {
+            self.stop_leaving();
+        }
+    }
+
+    fn stop_leaving(&mut self) {
         if self.fading_out() {
             self.fade = None;
             self.set_opacity(1.0);
@@ -136,19 +170,19 @@ impl PreviewWindow {
         };
         let duration = match fade.direction {
             Direction::In => FADE_IN,
-            Direction::Out => FADE_OUT,
+            Direction::Out | Direction::Away => FADE_OUT,
         };
         let progress = (fade.started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0);
         let opacity = match fade.direction {
             Direction::In => 1.0 - (1.0 - progress).powi(3),
-            Direction::Out => 1.0 - progress,
+            Direction::Out | Direction::Away => 1.0 - progress,
         };
         self.set_opacity(opacity);
         if progress < 1.0 {
             return FadeStep::Running;
         }
         self.fade = None;
-        if fade.direction == Direction::Out {
+        if fade.direction.leaves() {
             self.hide();
             return FadeStep::Hidden;
         }
@@ -156,8 +190,7 @@ impl PreviewWindow {
     }
 
     fn fading_out(&self) -> bool {
-        self.fade
-            .is_some_and(|fade| fade.direction == Direction::Out)
+        self.fade.is_some_and(|fade| fade.direction.leaves())
     }
 
     fn set_opacity(&self, opacity: f32) {
@@ -182,8 +215,14 @@ impl PreviewWindow {
         self.shown.as_ref().map(|(preview, _)| preview.anchor)
     }
 
-    pub(crate) fn hover(&mut self, client: Option<(i32, i32)>) {
-        self.window.hover(client);
+    pub(crate) fn shows_a_window_of(&self, preview: &DockPreview) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|(shown, _)| shown.shares_a_window_with(preview))
+    }
+
+    pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
+        self.window.hover(glass, client);
     }
 
     pub(crate) fn sent(&self, wparam: WPARAM) -> bool {
@@ -302,6 +341,15 @@ mod tests {
         right: 218,
         bottom: 137,
     };
+
+    #[test]
+    fn only_a_fade_started_by_the_pointer_leaving_stops_when_hovered_again() {
+        assert!(Direction::Out.stops_when_hovered());
+        assert!(!Direction::Away.stops_when_hovered());
+        assert!(!Direction::In.stops_when_hovered());
+        assert!(Direction::Out.leaves() && Direction::Away.leaves());
+        assert!(!Direction::In.leaves());
+    }
 
     #[test]
     fn a_wide_window_fills_the_width_and_centers_vertically() {

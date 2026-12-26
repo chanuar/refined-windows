@@ -1,7 +1,8 @@
 use refined_windows_core::dock::{DockCommand, DockItem, Thumbnail, WindowId, on_click};
 use refined_windows_core::media::Artwork;
 use refined_windows_core::scene::{
-    Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
+    Action, Area, Color, HitArea, HoverLayer, Point, Scene, Shape, Size, TextMetrics, TextStyle,
+    Weight,
 };
 
 use crate::pill_scenes::PILL_HEIGHT;
@@ -23,6 +24,13 @@ const TITLE_HEIGHT: f32 = 24.0;
 const PREVIEW_PADDING: f32 = 12.0;
 const CARD_GAP: f32 = 12.0;
 const CARD_HIGHLIGHT_MARGIN: f32 = 6.0;
+const CLOSE_DIAMETER: f32 = 20.0;
+const CLOSE_RAISE: f32 = 2.0;
+const CLOSE_TITLE_GAP: f32 = 6.0;
+const CLOSE_ARM: f32 = 3.5;
+const CLOSE_STROKE: f32 = 1.5;
+const CLOSE_FILL_ALPHA: u8 = 56;
+const CLOSE_HOVER_FILL: Color = Color::rgb(0xC4, 0x2B, 0x1C);
 pub(crate) const MAX_PREVIEWS: usize = 6;
 pub(crate) const START_SLOTS: usize = 1;
 const START_TILE: f32 = 8.0;
@@ -211,8 +219,21 @@ pub(crate) fn preview_scene(
             },
             text: window.title.clone(),
             style: style(12.0, Weight::Regular, palette.text()),
-            max_width: Some(CARD_WIDTH - 4.0),
+            max_width: Some(CARD_WIDTH - CLOSE_DIAMETER - CLOSE_TITLE_GAP - 2.0),
         });
+        let card = Area::new(
+            left - CARD_HIGHLIGHT_MARGIN,
+            PREVIEW_PADDING - CARD_HIGHLIGHT_MARGIN,
+            CARD_WIDTH + CARD_HIGHLIGHT_MARGIN * 2.0,
+            TITLE_HEIGHT + THUMBNAIL_HEIGHT + CARD_HIGHLIGHT_MARGIN * 2.0,
+        );
+        add_close_button(
+            &mut scene,
+            card,
+            close_button_area(left),
+            window.id,
+            palette,
+        );
         let area = Area::new(
             left,
             PREVIEW_PADDING + TITLE_HEIGHT,
@@ -224,17 +245,70 @@ pub(crate) fn preview_scene(
             area,
         });
         scene.hits.push(HitArea {
-            area: Area::new(
-                left - CARD_HIGHLIGHT_MARGIN,
-                PREVIEW_PADDING - CARD_HIGHLIGHT_MARGIN,
-                CARD_WIDTH + CARD_HIGHLIGHT_MARGIN * 2.0,
-                TITLE_HEIGHT + THUMBNAIL_HEIGHT + CARD_HIGHLIGHT_MARGIN * 2.0,
-            ),
+            area: card,
             action: Action::Dock(DockCommand::Activate(window.id)),
         });
         left += CARD_WIDTH + CARD_GAP;
     }
     Some((scene, thumbnails))
+}
+
+fn close_button_area(card_left: f32) -> Area {
+    Area::new(
+        card_left + CARD_WIDTH - CLOSE_DIAMETER,
+        PREVIEW_PADDING - CLOSE_RAISE,
+        CLOSE_DIAMETER,
+        CLOSE_DIAMETER,
+    )
+}
+
+fn add_close_button(
+    scene: &mut Scene,
+    card: Area,
+    button: Area,
+    window: WindowId,
+    palette: &Palette,
+) {
+    scene.hits.push(HitArea {
+        area: button,
+        action: Action::Dock(DockCommand::CloseWindow(window)),
+    });
+    scene.hover_layers.push(HoverLayer {
+        area: card,
+        shapes: close_glyph(button, palette.ink(CLOSE_FILL_ALPHA), palette.text()),
+    });
+    scene.hover_layers.push(HoverLayer {
+        area: button,
+        shapes: close_glyph(button, CLOSE_HOVER_FILL, Color::white(u8::MAX)),
+    });
+}
+
+fn close_glyph(button: Area, fill: Color, cross: Color) -> Vec<Shape> {
+    let center = Point {
+        x: button.left + button.width / 2.0,
+        y: button.top + button.height / 2.0,
+    };
+    let arm = |dx: f32, dy: f32| Shape::Line {
+        from: Point {
+            x: center.x - dx,
+            y: center.y - dy,
+        },
+        to: Point {
+            x: center.x + dx,
+            y: center.y + dy,
+        },
+        stroke: CLOSE_STROKE,
+        color: cross,
+    };
+    vec![
+        Shape::Circle {
+            center,
+            radius: button.width / 2.0,
+            fill,
+        },
+        arm(CLOSE_ARM, CLOSE_ARM),
+        arm(CLOSE_ARM, -CLOSE_ARM),
+    ]
 }
 
 fn draw_slot(
@@ -412,6 +486,114 @@ mod tests {
             .expect("a card");
         assert_eq!(hit.action, Action::Dock(DockCommand::Activate(WindowId(9))));
         assert!(preview_scene(&[], &Palette::dark()).is_none());
+    }
+
+    fn two_window_preview() -> (Scene, Vec<Thumbnail>) {
+        let windows = [
+            PreviewWindow {
+                id: WindowId(7),
+                title: "Documento".to_owned(),
+            },
+            PreviewWindow {
+                id: WindowId(9),
+                title: "Otro".to_owned(),
+            },
+        ];
+        preview_scene(&windows, &Palette::dark()).expect("two windows")
+    }
+
+    fn center_of(area: Area) -> Point {
+        Point {
+            x: area.left + area.width / 2.0,
+            y: area.top + area.height / 2.0,
+        }
+    }
+
+    #[test]
+    fn the_close_button_closes_its_window_and_the_rest_of_the_card_activates_it() {
+        let (scene, thumbnails) = two_window_preview();
+        let button = close_button_area(thumbnails[1].area.left);
+        let action_at = |point: Point| scene.hit(point).map(|hit| hit.action.clone());
+        assert_eq!(
+            action_at(center_of(button)),
+            Some(Action::Dock(DockCommand::CloseWindow(WindowId(9))))
+        );
+        assert_eq!(
+            action_at(Point {
+                x: button.left - 4.0,
+                y: center_of(button).y,
+            }),
+            Some(Action::Dock(DockCommand::Activate(WindowId(9))))
+        );
+        assert_eq!(
+            action_at(center_of(close_button_area(thumbnails[0].area.left))),
+            Some(Action::Dock(DockCommand::CloseWindow(WindowId(7))))
+        );
+        assert_eq!(
+            scene
+                .outermost_hit(center_of(button))
+                .map(|hit| hit.action.clone()),
+            Some(Action::Dock(DockCommand::Activate(WindowId(9))))
+        );
+    }
+
+    #[test]
+    fn the_close_button_sits_in_the_title_row_inside_its_card() {
+        let (scene, thumbnails) = two_window_preview();
+        for thumbnail in &thumbnails {
+            let button = close_button_area(thumbnail.area.left);
+            assert!(button.top + button.height <= thumbnail.area.top);
+            assert!(
+                (button.left + button.width - (thumbnail.area.left + thumbnail.area.width)).abs()
+                    < 0.01
+            );
+            let card = scene.outermost_hit(center_of(button)).expect("a card").area;
+            assert!(card.contains(Point {
+                x: button.left,
+                y: button.top,
+            }));
+            assert!(card.contains(Point {
+                x: button.left + button.width - 0.1,
+                y: button.top + button.height - 0.1,
+            }));
+        }
+    }
+
+    #[test]
+    fn the_close_button_shows_while_its_card_is_hovered_and_turns_red_under_the_pointer() {
+        let (scene, thumbnails) = two_window_preview();
+        let button = close_button_area(thumbnails[1].area.left);
+        let resting = scene.hover_layers_at(center_of(thumbnails[1].area));
+        assert_eq!(resting.len(), 1);
+        let under_pointer = scene.hover_layers_at(center_of(button));
+        assert_eq!(under_pointer.len(), 2);
+        assert_eq!(under_pointer[0], resting[0]);
+        let fills = |layer: usize| -> Vec<Color> {
+            scene.hover_layers[layer]
+                .shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Circle { fill, .. } => Some(*fill),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            fills(resting[0]),
+            vec![Palette::dark().ink(CLOSE_FILL_ALPHA)]
+        );
+        assert_eq!(fills(under_pointer[1]), vec![CLOSE_HOVER_FILL]);
+        assert_eq!(
+            scene.hover_layers_at(Point {
+                x: center_of(thumbnails[0].area).x,
+                y: 1.0,
+            }),
+            Vec::<usize>::new()
+        );
+        assert_ne!(
+            scene.hover_layers_at(center_of(thumbnails[0].area)),
+            resting
+        );
     }
 
     #[test]

@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
+use refined_windows_core::dock::{DockCommand, DockPreview};
 use refined_windows_core::hotkey::{Hotkey, Modifiers};
 use refined_windows_core::layout::{
     BandSpacing, Dpi, PillRequest, Rect, above_band, at_band_end, centered_in_band,
@@ -168,6 +169,7 @@ struct State {
     dock_view: Option<PillView>,
     preview: Option<PreviewWindow>,
     hover_point: Option<Point>,
+    preview_source: Option<(usize, Point)>,
     dock_menu_point: Option<Point>,
     band_click: Option<BandClick>,
     status: Option<PillWindow>,
@@ -337,12 +339,10 @@ impl State {
         }
         .into_iter();
         let view = views.next();
-        let mut changed = false;
         for secondary in &mut self.secondaries {
-            changed |= secondary.set_dock_view(&self.glass, views.next());
+            secondary.set_dock_view(&self.glass, views.next());
         }
         if view != self.dock_view {
-            changed = true;
             self.dock_view = view;
             if let Some(dock) = self.dock.as_mut() {
                 dock.set_view(self.dock_view.as_ref());
@@ -350,8 +350,26 @@ impl State {
             self.place_dock();
             self.refresh_merge();
         }
-        if changed && self.preview_anchor().is_some() {
-            self.show_preview();
+        if self.preview_anchor().is_some() {
+            self.refresh_open_preview();
+        }
+    }
+
+    fn refresh_open_preview(&mut self) {
+        let Some((dock, point)) = self.preview_source else {
+            self.fade_away_preview();
+            return;
+        };
+        let refreshed = self.presenter.dock_preview(dock, point);
+        let same_app = refreshed.as_ref().is_some_and(|refreshed| {
+            self.preview
+                .as_ref()
+                .is_some_and(|window| window.shows_a_window_of(refreshed))
+        });
+        if same_app {
+            self.place_preview(dock, refreshed);
+        } else {
+            self.fade_away_preview();
         }
     }
 
@@ -500,7 +518,7 @@ impl State {
     fn highlight_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
         let client = (lparam.0 != -1).then(|| client_point(lparam));
         if let Some(preview) = self.preview.as_mut().filter(|preview| preview.sent(sender)) {
-            preview.hover(client);
+            preview.hover(&self.glass, client);
             return;
         }
         let window = self
@@ -515,7 +533,7 @@ impl State {
             )
             .find(|window| window.sent(sender));
         if let Some(window) = window {
-            window.hover(client);
+            window.hover(&self.glass, client);
         }
     }
 
@@ -590,11 +608,17 @@ impl State {
     }
 
     fn show_preview(&mut self) {
-        self.cancel(PREVIEW_SHOW_TIMER);
         let dock = self.hover_dock;
-        let preview = self
-            .hover_point
-            .and_then(|point| self.presenter.dock_preview(dock, point));
+        let source = self.hover_point.map(|point| (dock, point));
+        let preview = source.and_then(|(dock, point)| self.presenter.dock_preview(dock, point));
+        if preview.is_some() {
+            self.preview_source = source;
+        }
+        self.place_preview(dock, preview);
+    }
+
+    fn place_preview(&mut self, dock: usize, preview: Option<DockPreview>) {
+        self.cancel(PREVIEW_SHOW_TIMER);
         let placement = self.dock_spot(dock).and_then(|spot| {
             Some((
                 spot.window.shown_rect()?,
@@ -631,10 +655,17 @@ impl State {
     }
 
     fn fade_out_preview(&mut self) {
+        self.end_preview(PreviewWindow::fade_out);
+    }
+
+    fn fade_away_preview(&mut self) {
+        self.end_preview(PreviewWindow::fade_away);
+    }
+
+    fn end_preview(&mut self, start_fade: fn(&mut PreviewWindow) -> bool) {
         self.cancel(PREVIEW_SHOW_TIMER);
         self.cancel(PREVIEW_HIDE_TIMER);
-        let fading =
-            animations_enabled() && self.preview.as_mut().is_some_and(PreviewWindow::fade_out);
+        let fading = animations_enabled() && self.preview.as_mut().is_some_and(start_fade);
         if fading {
             self.schedule(PREVIEW_FADE_TIMER, PREVIEW_FADE_FRAME_MS);
         } else {
@@ -660,6 +691,7 @@ impl State {
         self.cancel(PREVIEW_SHOW_TIMER);
         self.cancel(PREVIEW_HIDE_TIMER);
         self.cancel(PREVIEW_FADE_TIMER);
+        self.preview_source = None;
         let was_open = self.preview.as_ref().is_some_and(PreviewWindow::is_shown);
         if let Some(preview) = self.preview.as_mut() {
             preview.hide();
@@ -873,8 +905,11 @@ impl State {
     fn pill_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
         if let Some(preview) = self.preview.as_ref().filter(|preview| preview.sent(sender)) {
             let action = preview.action_at(client_point(lparam));
-            self.hover_point = None;
-            self.hide_preview();
+            let closes_a_window = matches!(action, Some(Action::Dock(DockCommand::CloseWindow(_))));
+            if !closes_a_window {
+                self.hover_point = None;
+                self.hide_preview();
+            }
             if let Some(action) = action {
                 self.perform(&action);
             }
@@ -1490,6 +1525,7 @@ impl Shell {
             dock_view: None,
             preview: None,
             hover_point: None,
+            preview_source: None,
             dock_menu_point: None,
             band_click: None,
             status: None,

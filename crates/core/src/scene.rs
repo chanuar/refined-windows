@@ -38,6 +38,10 @@ impl Area {
             && point.y >= self.top
             && point.y < self.top + self.height
     }
+
+    pub fn surface(self) -> f32 {
+        self.width * self.height
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,10 +182,17 @@ pub struct HitArea {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct HoverLayer {
+    pub area: Area,
+    pub shapes: Vec<Shape>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub size: Size,
     pub shapes: Vec<Shape>,
     pub hits: Vec<HitArea>,
+    pub hover_layers: Vec<HoverLayer>,
 }
 
 impl Scene {
@@ -190,11 +201,28 @@ impl Scene {
             size,
             shapes: Vec::new(),
             hits: Vec::new(),
+            hover_layers: Vec::new(),
         }
     }
 
     pub fn hit(&self, point: Point) -> Option<&HitArea> {
         self.hits.iter().find(|hit| hit.area.contains(point))
+    }
+
+    pub fn outermost_hit(&self, point: Point) -> Option<&HitArea> {
+        self.hits
+            .iter()
+            .filter(|hit| hit.area.contains(point))
+            .max_by(|first, second| first.area.surface().total_cmp(&second.area.surface()))
+    }
+
+    pub fn hover_layers_at(&self, point: Point) -> Vec<usize> {
+        self.hover_layers
+            .iter()
+            .enumerate()
+            .filter(|(_, layer)| layer.area.contains(point))
+            .map(|(index, _)| index)
+            .collect()
     }
 }
 
@@ -235,6 +263,56 @@ mod tests {
             Some(&Action::OpenUrl("https://example.com/a".to_owned()))
         );
         assert_eq!(scene.hit(Point { x: 150.0, y: 10.0 }), None);
+    }
+
+    #[test]
+    fn outermost_hit_prefers_the_larger_area_under_the_point() {
+        let mut scene = Scene::new(Size {
+            width: 100.0,
+            height: 100.0,
+        });
+        scene.hits.push(HitArea {
+            area: Area::new(0.0, 0.0, 20.0, 20.0),
+            action: Action::OpenUrl("https://example.com/small".to_owned()),
+        });
+        scene.hits.push(HitArea {
+            area: Area::new(0.0, 0.0, 100.0, 100.0),
+            action: Action::OpenUrl("https://example.com/large".to_owned()),
+        });
+        let outermost = |x: f32| {
+            scene
+                .outermost_hit(Point { x, y: 10.0 })
+                .map(|hit| hit.action.clone())
+        };
+        let large = Some(Action::OpenUrl("https://example.com/large".to_owned()));
+        assert_eq!(outermost(10.0), large);
+        assert_eq!(outermost(50.0), large);
+        assert_eq!(outermost(150.0), None);
+    }
+
+    #[test]
+    fn hover_layers_at_lists_every_layer_under_the_point() {
+        let mut scene = Scene::new(Size {
+            width: 100.0,
+            height: 100.0,
+        });
+        scene.hover_layers.push(HoverLayer {
+            area: Area::new(0.0, 0.0, 100.0, 100.0),
+            shapes: Vec::new(),
+        });
+        scene.hover_layers.push(HoverLayer {
+            area: Area::new(80.0, 0.0, 20.0, 20.0),
+            shapes: Vec::new(),
+        });
+        assert_eq!(scene.hover_layers_at(Point { x: 10.0, y: 10.0 }), vec![0]);
+        assert_eq!(
+            scene.hover_layers_at(Point { x: 90.0, y: 10.0 }),
+            vec![0, 1]
+        );
+        assert_eq!(
+            scene.hover_layers_at(Point { x: 110.0, y: 10.0 }),
+            Vec::<usize>::new()
+        );
     }
 
     #[test]

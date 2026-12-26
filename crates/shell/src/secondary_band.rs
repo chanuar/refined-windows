@@ -143,14 +143,13 @@ impl SecondaryBand {
         self.status.shown_rect().is_some()
     }
 
-    pub(crate) fn set_dock_view(&mut self, glass: &Glass, view: Option<PillView>) -> bool {
+    pub(crate) fn set_dock_view(&mut self, glass: &Glass, view: Option<PillView>) {
         if view == self.dock_view {
-            return false;
+            return;
         }
         self.dock_view = view;
         self.dock.set_view(self.dock_view.as_ref());
         self.place_dock(glass);
-        true
     }
 
     pub(crate) fn set_status_view(&mut self, glass: &Glass, view: Option<&PillView>) {
