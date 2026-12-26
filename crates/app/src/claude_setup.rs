@@ -1,0 +1,634 @@
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::paths;
+
+const SETTINGS_FILE_NAME: &str = "settings.json";
+const BACKUP_SUFFIX: &str = ".refined-windows-backup";
+const PREVIOUS_FILE_NAME: &str = "statusline-previous.json";
+const PREVIOUS_VERSION: u32 = 1;
+const STATUS_LINE_KEY: &str = "statusLine";
+const OUR_EXECUTABLE_NAME: &str = "refined-windows.exe";
+const OUR_SUBCOMMAND: &str = "statusline";
+const UTF8_BOM: &str = "\u{feff}";
+
+pub(crate) fn install_command() -> ExitCode {
+    let outcome = locations()
+        .and_then(|locations| Ok((locations, our_command()?)))
+        .and_then(|(locations, command)| install(&locations, &command));
+    report(outcome.map(InstallOutcome::message))
+}
+
+pub(crate) fn uninstall_command() -> ExitCode {
+    report(
+        locations()
+            .and_then(|locations| uninstall(&locations))
+            .map(UninstallOutcome::message),
+    )
+}
+
+pub(crate) fn previous_command(data_folder: &Path) -> Option<String> {
+    let previous = read_previous(&data_folder.join(PREVIOUS_FILE_NAME))
+        .ok()??
+        .status_line?;
+    command_of(&previous).map(str::to_owned)
+}
+
+struct Locations {
+    settings: PathBuf,
+    previous: PathBuf,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InstallOutcome {
+    Installed { kept_previous: bool },
+    AlreadyInstalled,
+}
+
+impl InstallOutcome {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Installed {
+                kept_previous: false,
+            } => "Listo: Claude Code enviará sus límites a Refined Windows.",
+            Self::Installed {
+                kept_previous: true,
+            } => {
+                "Listo: Claude Code enviará sus límites a Refined Windows y seguirá mostrando tu línea de estado anterior."
+            }
+            Self::AlreadyInstalled => {
+                "Ya estaba instalado: Claude Code envía sus límites a Refined Windows."
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UninstallOutcome {
+    Restored,
+    Removed,
+    NotInstalled,
+}
+
+impl UninstallOutcome {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Restored => "Listo: se ha restaurado tu línea de estado anterior.",
+            Self::Removed => "Listo: Claude Code ya no envía sus límites a Refined Windows.",
+            Self::NotInstalled => {
+                "No había nada que quitar: la línea de estado de Claude Code no es la de Refined Windows."
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+enum SetupError {
+    NoConfigFolder,
+    NoDataFolder(io::Error),
+    NoExecutablePath(io::Error),
+    ReadSettings(io::Error),
+    InvalidSettings,
+    WriteSettings(io::Error),
+    Backup(io::Error),
+    Previous(io::Error),
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoConfigFolder => write!(
+                formatter,
+                "no se encontró la carpeta de Claude Code porque USERPROFILE no está definido"
+            ),
+            Self::NoDataFolder(error) => write!(
+                formatter,
+                "no se pudo abrir la carpeta de datos de Refined Windows ({error})"
+            ),
+            Self::NoExecutablePath(error) => write!(
+                formatter,
+                "no se pudo saber dónde está refined-windows.exe ({error})"
+            ),
+            Self::ReadSettings(error) => {
+                write!(formatter, "no se pudo leer settings.json ({error})")
+            }
+            Self::InvalidSettings => write!(
+                formatter,
+                "settings.json no es un objeto JSON válido; corrígelo y vuelve a intentarlo"
+            ),
+            Self::WriteSettings(error) => {
+                write!(formatter, "no se pudo guardar settings.json ({error})")
+            }
+            Self::Backup(error) => write!(
+                formatter,
+                "no se pudo crear la copia de seguridad de settings.json ({error})"
+            ),
+            Self::Previous(error) => write!(
+                formatter,
+                "no se pudo guardar o leer la línea de estado anterior ({error})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SetupError {}
+
+#[derive(Serialize, Deserialize)]
+struct PreviousRecord {
+    version: u32,
+    status_line: Option<Value>,
+}
+
+fn report(outcome: Result<&str, SetupError>) -> ExitCode {
+    match outcome {
+        Ok(message) => {
+            let _ = writeln!(io::stdout().lock(), "{message}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "No se pudo cambiar la configuración de Claude Code: {error}."
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn locations() -> Result<Locations, SetupError> {
+    let data_folder = paths::data_folder().map_err(SetupError::NoDataFolder)?;
+    Ok(Locations {
+        settings: claude_config_folder()?.join(SETTINGS_FILE_NAME),
+        previous: data_folder.join(PREVIOUS_FILE_NAME),
+    })
+}
+
+fn claude_config_folder() -> Result<PathBuf, SetupError> {
+    if let Some(folder) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(folder));
+    }
+    std::env::var_os("USERPROFILE")
+        .map(|profile| PathBuf::from(profile).join(".claude"))
+        .ok_or(SetupError::NoConfigFolder)
+}
+
+fn our_command() -> Result<String, SetupError> {
+    let executable = std::env::current_exe().map_err(SetupError::NoExecutablePath)?;
+    Ok(command_for(&executable))
+}
+
+fn command_for(executable: &Path) -> String {
+    let text = executable.to_string_lossy();
+    let path = text
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&text)
+        .replace('\\', "/");
+    format!("{} {OUR_SUBCOMMAND}", shell_word(&path))
+}
+
+fn shell_word(path: &str) -> String {
+    let is_plain = path
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || "/:._-".contains(character));
+    if is_plain {
+        return path.to_owned();
+    }
+    let escaped: String = path
+        .chars()
+        .flat_map(|character| {
+            let escape = matches!(character, '"' | '$' | '`' | '\\').then_some('\\');
+            escape.into_iter().chain([character])
+        })
+        .collect();
+    format!("\"{escaped}\"")
+}
+
+fn our_status_line(command: &str) -> Value {
+    let mut status_line = Map::new();
+    status_line.insert("type".to_owned(), Value::from("command"));
+    status_line.insert("command".to_owned(), Value::from(command));
+    Value::Object(status_line)
+}
+
+fn command_of(status_line: &Value) -> Option<&str> {
+    (status_line.get("type")?.as_str()? == "command")
+        .then(|| status_line.get("command")?.as_str())
+        .flatten()
+}
+
+fn is_ours(status_line: &Value) -> bool {
+    command_of(status_line).is_some_and(is_our_command)
+}
+
+fn is_our_command(command: &str) -> bool {
+    let command = command.trim();
+    let (program, arguments) = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+        None => command.split_once(' ').unwrap_or((command, "")),
+    };
+    let file_name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    file_name.eq_ignore_ascii_case(OUR_EXECUTABLE_NAME) && arguments.trim() == OUR_SUBCOMMAND
+}
+
+fn install(locations: &Locations, command: &str) -> Result<InstallOutcome, SetupError> {
+    let existing = read_settings(&locations.settings)?;
+    let mut settings = existing.clone().unwrap_or_default();
+    let wanted = our_status_line(command);
+    let current = settings.get(STATUS_LINE_KEY).cloned();
+    if current.as_ref() == Some(&wanted) {
+        return Ok(InstallOutcome::AlreadyInstalled);
+    }
+    let kept_previous = match current.filter(|status_line| !is_ours(status_line)) {
+        Some(previous) => {
+            write_previous(&locations.previous, Some(previous))?;
+            true
+        }
+        None if settings.contains_key(STATUS_LINE_KEY) => {
+            read_previous(&locations.previous)?.is_some_and(|record| record.status_line.is_some())
+        }
+        None => {
+            write_previous(&locations.previous, None)?;
+            false
+        }
+    };
+    if existing.is_some() {
+        back_up(&locations.settings)?;
+    }
+    settings.insert(STATUS_LINE_KEY.to_owned(), wanted);
+    write_settings(&locations.settings, &settings)?;
+    Ok(InstallOutcome::Installed { kept_previous })
+}
+
+fn uninstall(locations: &Locations) -> Result<UninstallOutcome, SetupError> {
+    let Some(mut settings) = read_settings(&locations.settings)? else {
+        return Ok(UninstallOutcome::NotInstalled);
+    };
+    let installed = settings.get(STATUS_LINE_KEY).is_some_and(is_ours);
+    if !installed {
+        return Ok(UninstallOutcome::NotInstalled);
+    }
+    let previous = read_previous(&locations.previous)?.and_then(|record| record.status_line);
+    let outcome = if let Some(previous) = previous {
+        settings.insert(STATUS_LINE_KEY.to_owned(), previous);
+        UninstallOutcome::Restored
+    } else {
+        settings.remove(STATUS_LINE_KEY);
+        UninstallOutcome::Removed
+    };
+    write_settings(&locations.settings, &settings)?;
+    remove_previous(&locations.previous)?;
+    Ok(outcome)
+}
+
+fn read_settings(path: &Path) -> Result<Option<Map<String, Value>>, SetupError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(SetupError::ReadSettings(error)),
+    };
+    let text = text.strip_prefix(UTF8_BOM).unwrap_or(&text);
+    if text.trim().is_empty() {
+        return Ok(Some(Map::new()));
+    }
+    match serde_json::from_str(text) {
+        Ok(Value::Object(settings)) => Ok(Some(settings)),
+        _ => Err(SetupError::InvalidSettings),
+    }
+}
+
+fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<(), SetupError> {
+    let mut bytes = serde_json::to_vec_pretty(settings).map_err(io::Error::other);
+    if let Ok(bytes) = &mut bytes {
+        bytes.push(b'\n');
+    }
+    bytes
+        .and_then(|bytes| write_atomically(path, &bytes))
+        .map_err(SetupError::WriteSettings)
+}
+
+fn back_up(settings: &Path) -> Result<(), SetupError> {
+    let mut name = settings.as_os_str().to_os_string();
+    name.push(BACKUP_SUFFIX);
+    let created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(PathBuf::from(name));
+    let mut backup = match created {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(SetupError::Backup(error)),
+    };
+    fs::read(settings)
+        .and_then(|bytes| backup.write_all(&bytes))
+        .and_then(|()| backup.sync_all())
+        .map_err(SetupError::Backup)
+}
+
+fn read_previous(path: &Path) -> Result<Option<PreviousRecord>, SetupError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(SetupError::Previous(error)),
+    };
+    let record: PreviousRecord = serde_json::from_slice(&bytes)
+        .map_err(|error| SetupError::Previous(io::Error::other(error)))?;
+    Ok((record.version == PREVIOUS_VERSION).then_some(record))
+}
+
+fn write_previous(path: &Path, status_line: Option<Value>) -> Result<(), SetupError> {
+    let record = PreviousRecord {
+        version: PREVIOUS_VERSION,
+        status_line,
+    };
+    serde_json::to_vec_pretty(&record)
+        .map_err(io::Error::other)
+        .and_then(|bytes| write_atomically(path, &bytes))
+        .map_err(SetupError::Previous)
+}
+
+fn remove_previous(path: &Path) -> Result<(), SetupError> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(SetupError::Previous(error)),
+        _ => Ok(()),
+    }
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temporary = PathBuf::from(name);
+    let written = fs::File::create(&temporary)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+        .and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const COMMAND: &str = "C:/Fixture/refined-windows.exe statusline";
+
+    struct Sandbox {
+        root: PathBuf,
+        locations: Locations,
+    }
+
+    impl Sandbox {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "refined-windows-claude-setup-{name}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("claude")).unwrap();
+            fs::create_dir_all(root.join("data")).unwrap();
+            let locations = Locations {
+                settings: root.join("claude").join(SETTINGS_FILE_NAME),
+                previous: root.join("data").join(PREVIOUS_FILE_NAME),
+            };
+            Self { root, locations }
+        }
+
+        fn with_settings(name: &str, settings: &Value) -> Self {
+            let sandbox = Self::new(name);
+            fs::write(
+                &sandbox.locations.settings,
+                serde_json::to_vec_pretty(settings).unwrap(),
+            )
+            .unwrap();
+            sandbox
+        }
+
+        fn settings(&self) -> Value {
+            serde_json::from_slice(&fs::read(&self.locations.settings).unwrap()).unwrap()
+        }
+
+        fn remembered(&self) -> Option<Value> {
+            read_previous(&self.locations.previous)
+                .unwrap()
+                .expect("a remembered record")
+                .status_line
+        }
+
+        fn backup(&self) -> PathBuf {
+            self.root
+                .join("claude")
+                .join("settings.json.refined-windows-backup")
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn previous_line() -> Value {
+        json!({"type": "command", "command": "bash ~/fixture-status.sh", "padding": 1})
+    }
+
+    #[test]
+    fn install_without_a_previous_status_line_adds_ours_and_keeps_other_keys() {
+        let sandbox = Sandbox::with_settings("fresh", &json!({"theme": "dark", "model": "x"}));
+        let outcome = install(&sandbox.locations, COMMAND).unwrap();
+        assert_eq!(
+            outcome,
+            InstallOutcome::Installed {
+                kept_previous: false
+            }
+        );
+        assert_eq!(
+            sandbox.settings(),
+            json!({
+                "theme": "dark",
+                "model": "x",
+                "statusLine": {"type": "command", "command": COMMAND}
+            })
+        );
+        assert_eq!(sandbox.remembered(), None);
+    }
+
+    #[test]
+    fn install_with_a_previous_status_line_remembers_it() {
+        let sandbox = Sandbox::with_settings(
+            "previous",
+            &json!({"theme": "dark", "statusLine": previous_line()}),
+        );
+        let outcome = install(&sandbox.locations, COMMAND).unwrap();
+        assert_eq!(
+            outcome,
+            InstallOutcome::Installed {
+                kept_previous: true
+            }
+        );
+        assert_eq!(
+            sandbox.settings()["statusLine"],
+            json!({"type": "command", "command": COMMAND})
+        );
+        assert_eq!(sandbox.remembered(), Some(previous_line()));
+        assert_eq!(
+            previous_command(sandbox.locations.previous.parent().unwrap()).as_deref(),
+            Some("bash ~/fixture-status.sh")
+        );
+    }
+
+    #[test]
+    fn there_is_no_previous_command_without_a_previous_line() {
+        let sandbox = Sandbox::with_settings("no-command", &json!({}));
+        let data_folder = sandbox.locations.previous.parent().unwrap();
+        assert_eq!(previous_command(data_folder), None);
+        install(&sandbox.locations, COMMAND).unwrap();
+        assert_eq!(previous_command(data_folder), None);
+    }
+
+    #[test]
+    fn install_creates_the_settings_file_when_missing() {
+        let sandbox = Sandbox::new("missing");
+        install(&sandbox.locations, COMMAND).unwrap();
+        assert_eq!(
+            sandbox.settings(),
+            json!({"statusLine": {"type": "command", "command": COMMAND}})
+        );
+        assert!(!sandbox.backup().exists());
+    }
+
+    #[test]
+    fn install_twice_changes_nothing_the_second_time() {
+        let sandbox = Sandbox::with_settings("twice", &json!({"statusLine": previous_line()}));
+        install(&sandbox.locations, COMMAND).unwrap();
+        let after_first = fs::read(&sandbox.locations.settings).unwrap();
+        let outcome = install(&sandbox.locations, COMMAND).unwrap();
+        assert_eq!(outcome, InstallOutcome::AlreadyInstalled);
+        assert_eq!(fs::read(&sandbox.locations.settings).unwrap(), after_first);
+        assert_eq!(sandbox.remembered(), Some(previous_line()));
+    }
+
+    #[test]
+    fn install_from_a_moved_executable_keeps_the_original_previous_line() {
+        let sandbox = Sandbox::with_settings("moved", &json!({"statusLine": previous_line()}));
+        install(&sandbox.locations, COMMAND).unwrap();
+        let moved = "\"C:/New Place/refined-windows.exe\" statusline";
+        let outcome = install(&sandbox.locations, moved).unwrap();
+        assert_eq!(
+            outcome,
+            InstallOutcome::Installed {
+                kept_previous: true
+            }
+        );
+        assert_eq!(sandbox.settings()["statusLine"]["command"], json!(moved));
+        assert_eq!(sandbox.remembered(), Some(previous_line()));
+    }
+
+    #[test]
+    fn uninstall_restores_the_previous_status_line() {
+        let original = json!({"theme": "dark", "statusLine": previous_line()});
+        let sandbox = Sandbox::with_settings("restore", &original);
+        install(&sandbox.locations, COMMAND).unwrap();
+        let outcome = uninstall(&sandbox.locations).unwrap();
+        assert_eq!(outcome, UninstallOutcome::Restored);
+        assert_eq!(sandbox.settings(), original);
+        assert!(!sandbox.locations.previous.exists());
+    }
+
+    #[test]
+    fn uninstall_removes_the_key_when_there_was_no_previous_line() {
+        let original = json!({"theme": "dark"});
+        let sandbox = Sandbox::with_settings("remove", &original);
+        install(&sandbox.locations, COMMAND).unwrap();
+        let outcome = uninstall(&sandbox.locations).unwrap();
+        assert_eq!(outcome, UninstallOutcome::Removed);
+        assert_eq!(sandbox.settings(), original);
+    }
+
+    #[test]
+    fn uninstall_leaves_a_status_line_that_is_not_ours() {
+        let original = json!({"statusLine": previous_line()});
+        let sandbox = Sandbox::with_settings("foreign", &original);
+        let before = fs::read(&sandbox.locations.settings).unwrap();
+        let outcome = uninstall(&sandbox.locations).unwrap();
+        assert_eq!(outcome, UninstallOutcome::NotInstalled);
+        assert_eq!(fs::read(&sandbox.locations.settings).unwrap(), before);
+    }
+
+    #[test]
+    fn the_backup_holds_the_original_file_and_is_never_overwritten() {
+        let sandbox = Sandbox::with_settings("backup", &json!({"statusLine": previous_line()}));
+        let original = fs::read(&sandbox.locations.settings).unwrap();
+        install(&sandbox.locations, COMMAND).unwrap();
+        assert_eq!(fs::read(sandbox.backup()).unwrap(), original);
+        uninstall(&sandbox.locations).unwrap();
+        fs::write(&sandbox.locations.settings, br#"{"theme":"light"}"#).unwrap();
+        install(&sandbox.locations, COMMAND).unwrap();
+        assert_eq!(fs::read(sandbox.backup()).unwrap(), original);
+    }
+
+    #[test]
+    fn invalid_settings_are_left_untouched() {
+        let sandbox = Sandbox::new("invalid");
+        fs::write(&sandbox.locations.settings, b"{ not json").unwrap();
+        assert!(matches!(
+            install(&sandbox.locations, COMMAND),
+            Err(SetupError::InvalidSettings)
+        ));
+        assert_eq!(
+            fs::read(&sandbox.locations.settings).unwrap(),
+            b"{ not json"
+        );
+        assert!(!sandbox.backup().exists());
+        assert!(!sandbox.locations.previous.exists());
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_stop_the_install() {
+        let sandbox = Sandbox::new("bom");
+        fs::write(&sandbox.locations.settings, "\u{feff}{\"theme\":\"dark\"}").unwrap();
+        install(&sandbox.locations, COMMAND).unwrap();
+        assert_eq!(sandbox.settings()["theme"], json!("dark"));
+    }
+
+    #[test]
+    fn our_command_uses_forward_slashes_and_quotes_only_when_needed() {
+        assert_eq!(
+            command_for(Path::new(r"C:\Tools\refined-windows.exe")),
+            "C:/Tools/refined-windows.exe statusline"
+        );
+        assert_eq!(
+            command_for(Path::new(r"C:\Program Files (x86)\RW\refined-windows.exe")),
+            "\"C:/Program Files (x86)/RW/refined-windows.exe\" statusline"
+        );
+        assert_eq!(
+            command_for(Path::new(r"\\?\C:\Tools\refined-windows.exe")),
+            "C:/Tools/refined-windows.exe statusline"
+        );
+        assert_eq!(
+            command_for(Path::new(r"C:\Odd$Name\refined-windows.exe")),
+            "\"C:/Odd\\$Name/refined-windows.exe\" statusline"
+        );
+    }
+
+    #[test]
+    fn our_commands_are_recognised_wherever_the_executable_lives() {
+        assert!(is_our_command("C:/Tools/refined-windows.exe statusline"));
+        assert!(is_our_command(
+            "\"C:\\Program Files\\RW\\Refined-Windows.EXE\" statusline"
+        ));
+        assert!(!is_our_command("C:/Tools/refined-windows.exe"));
+        assert!(!is_our_command("bash ~/statusline"));
+        assert!(!is_our_command("C:/Tools/other.exe statusline"));
+    }
+}

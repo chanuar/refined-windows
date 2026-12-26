@@ -2,6 +2,7 @@
 
 mod autostart;
 mod cache;
+mod claude_setup;
 mod data_thread;
 mod format;
 mod github_panel;
@@ -35,11 +36,14 @@ use crate::view::{AppPresenter, PILL_PRIORITIES};
 const SOLID_PILLS_VARIABLE: &str = "REFINED_WINDOWS_SOLID_PILLS";
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
-        None => run(),
-        Some("quit") => quit(),
-        Some("statusline") => statusline::run(),
-        Some(_) => ExitCode::from(2),
+    let mut arguments = std::env::args().skip(1);
+    match (arguments.next().as_deref(), arguments.next().as_deref()) {
+        (None, _) => run(),
+        (Some("quit"), None) => quit(),
+        (Some("statusline"), None) => statusline::run(),
+        (Some("statusline"), Some("install")) => claude_setup::install_command(),
+        (Some("statusline"), Some("uninstall")) => claude_setup::uninstall_command(),
+        _ => ExitCode::from(2),
     }
 }
 
