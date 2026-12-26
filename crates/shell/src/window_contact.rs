@@ -2,9 +2,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
 };
-use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
 };
@@ -12,7 +11,7 @@ use windows::core::BOOL;
 
 use refined_windows_core::layout::{Rect, touches_band};
 
-use crate::win32::rect_from_win32;
+use crate::win32::{class_of, rect_from_win32};
 
 const SHELL_CLASSES: [&str; 4] = [
     "Progman",
@@ -23,15 +22,12 @@ const SHELL_CLASSES: [&str; 4] = [
 
 struct Search {
     band: Rect,
-    own_process: u32,
     touching: bool,
 }
 
 pub(crate) fn any_window_touches(band: Rect) -> bool {
     let mut search = Search {
         band,
-        // SAFETY: GetCurrentProcessId has no preconditions.
-        own_process: unsafe { GetCurrentProcessId() },
         touching: false,
     };
     // SAFETY: `search` outlives the enumeration, which calls `visit` synchronously on this thread.
@@ -42,7 +38,7 @@ pub(crate) fn any_window_touches(band: Rect) -> bool {
 extern "system" fn visit(window: HWND, state: LPARAM) -> BOOL {
     // SAFETY: `state` is the `Search` passed by `any_window_touches`, alive for the whole call.
     let search = unsafe { &mut *(state.0 as *mut Search) };
-    if counts(window, search.own_process)
+    if is_app_window(window)
         && frame_of(window).is_some_and(|frame| touches_band(frame, search.band))
     {
         search.touching = true;
@@ -51,7 +47,7 @@ extern "system" fn visit(window: HWND, state: LPARAM) -> BOOL {
     BOOL::from(true)
 }
 
-fn counts(window: HWND, own_process: u32) -> bool {
+pub(crate) fn is_app_window(window: HWND) -> bool {
     // SAFETY: the handle comes from EnumWindows; a closed window makes these calls fail.
     let visible = unsafe { IsWindowVisible(window) }.as_bool();
     // SAFETY: as above.
@@ -61,7 +57,7 @@ fn counts(window: HWND, own_process: u32) -> bool {
     let mut process = 0;
     // SAFETY: `process` is a valid out pointer for the call.
     unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
-    if process == own_process || is_shell_class(window) {
+    if process == std::process::id() || is_shell_class(window) {
         return false;
     }
     // SAFETY: reading the extended style only queries the window.
@@ -98,9 +94,5 @@ fn dwm_attribute<T>(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: &mut T) 
 }
 
 fn is_shell_class(window: HWND) -> bool {
-    let mut class = [0u16; 64];
-    // SAFETY: `class` is a writable buffer whose length is passed through the slice.
-    let length = unsafe { GetClassNameW(window, &mut class) };
-    let name = String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or_default()]);
-    SHELL_CLASSES.contains(&name.as_str())
+    SHELL_CLASSES.contains(&class_of(window).as_str())
 }

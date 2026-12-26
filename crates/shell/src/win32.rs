@@ -1,11 +1,11 @@
 use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
-use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HBRUSH, HMONITOR, MONITORINFO};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowTextW, IDC_ARROW, LoadCursorW,
-    MSG, RegisterClassW, SW_SHOWNORMAL, WNDCLASSW, WNDPROC,
+    DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextW, IDC_ARROW,
+    LoadCursorW, MSG, RegisterClassW, SW_SHOWNORMAL, WNDCLASSW, WNDPROC,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
@@ -79,6 +79,25 @@ pub(crate) fn is_foreground(window: HWND) -> bool {
     // SAFETY: GetForegroundWindow has no preconditions.
     let foreground = unsafe { GetForegroundWindow() };
     foreground == window
+}
+
+pub(crate) fn class_of(window: HWND) -> String {
+    let mut class = [0u16; 64];
+    // SAFETY: `class` is a writable buffer whose length is passed through the slice.
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or_default()])
+}
+
+pub(crate) fn monitor_rect(monitor: HMONITOR) -> Option<Rect> {
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
+        ..MONITORINFO::default()
+    };
+    // SAFETY: `info` has its size set and a stale monitor handle only makes the call fail.
+    unsafe { GetMonitorInfoW(monitor, &raw mut info) }
+        .ok()
+        .ok()?;
+    Some(rect_from_win32(info.rcMonitor))
 }
 
 pub(crate) const fn rect_from_win32(rect: RECT) -> Rect {
