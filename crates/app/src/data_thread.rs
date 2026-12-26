@@ -11,17 +11,22 @@ use refined_windows_core::time::{Clock, SystemClock, Timestamp};
 use refined_windows_core::usage::{Level, UsageLimits};
 use refined_windows_net::WinHttpTransport;
 use refined_windows_shell::Notifier;
+use refined_windows_sources::claude::ClaudeError;
 use refined_windows_sources::codex::{CodexLimits, LimitsSource, SourcedLimits};
 use refined_windows_sources::github::{GhCli, GitHubClient, GitHubSnapshot};
 use refined_windows_sources::{claude, codex};
 
 use crate::cache::{self, Cache};
+use crate::claude_usage;
 use crate::kernel::{self, FolderWatch, OwnedHandle};
 
 const CODEX_EVERY: Duration = Duration::from_mins(5);
 const CODEX_EVERY_WHEN_HIGH: Duration = Duration::from_mins(1);
 const GITHUB_EVERY: Duration = Duration::from_mins(15);
 const CLAUDE_EVERY: Duration = Duration::from_mins(1);
+const CLAUDE_USAGE_EVERY: Duration = Duration::from_mins(5);
+const CLAUDE_USAGE_EVERY_WITH_PANEL: Duration = Duration::from_mins(1);
+const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
 const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(2);
 
 const WOKEN_BY_TIMER: usize = 1;
@@ -42,6 +47,7 @@ enum Job {
     Codex,
     GitHub,
     Claude,
+    ClaudeUsage,
 }
 
 pub(crate) struct LimitsPanel {
@@ -118,6 +124,7 @@ struct Worker {
     scheduler: Scheduler<Job>,
     github: Option<GitHubClient<WinHttpTransport, GhCli>>,
     claude_read_at: Option<Timestamp>,
+    claude_usage_read_at: Option<Timestamp>,
     session_read_at: Option<Instant>,
     limits_panel: Arc<LimitsPanel>,
 }
@@ -162,6 +169,7 @@ impl Worker {
             scheduler: Scheduler::new(),
             github: None,
             claude_read_at: None,
+            claude_usage_read_at: None,
             session_read_at: None,
             limits_panel,
         }
@@ -255,6 +263,8 @@ impl Worker {
         self.scheduler.add(Job::Codex, CODEX_EVERY, codex_at);
         self.scheduler.add(Job::GitHub, GITHUB_EVERY, github_at);
         self.scheduler.add(Job::Claude, CLAUDE_EVERY, now);
+        self.scheduler
+            .add(Job::ClaudeUsage, self.claude_usage_every(), now);
     }
 
     fn run_job(&mut self, job: Job) {
@@ -262,6 +272,7 @@ impl Worker {
             Job::Codex => self.refresh_codex(),
             Job::GitHub => self.refresh_github(),
             Job::Claude => self.refresh_claude(),
+            Job::ClaudeUsage => self.refresh_claude_usage(),
         }
     }
 
@@ -313,6 +324,26 @@ impl Worker {
             .is_none_or(|cached| cached.age(now) >= CODEX_EVERY_WHEN_HIGH);
         if self.limits_panel.is_open() && older_than_a_refresh {
             self.scheduler.run_soon(Job::Codex, now);
+        }
+        self.claude_usage_panel_changed(now);
+    }
+
+    fn claude_usage_panel_changed(&mut self, now: Timestamp) {
+        self.scheduler
+            .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
+        let older_than_a_refresh = self
+            .claude_usage_read_at
+            .is_none_or(|read_at| now.elapsed_since(read_at) >= CLAUDE_USAGE_EVERY_WITH_PANEL);
+        if self.limits_panel.is_open() && older_than_a_refresh {
+            self.scheduler.run_soon(Job::ClaudeUsage, now);
+        }
+    }
+
+    fn claude_usage_every(&self) -> Duration {
+        if self.limits_panel.is_open() {
+            CLAUDE_USAGE_EVERY_WITH_PANEL
+        } else {
+            CLAUDE_USAGE_EVERY
         }
     }
 
@@ -370,10 +401,37 @@ impl Worker {
     }
 
     fn refresh_claude(&mut self) {
-        let Some(reading) = claude::read_record(&self.folder.join(claude::RECORD_FILE_NAME)) else {
+        if let Some(reading) = claude::read_record(&self.folder.join(claude::RECORD_FILE_NAME)) {
+            self.offer_claude(reading);
+        }
+    }
+
+    fn refresh_claude_usage(&mut self) {
+        let Some(executable) = claude::locate_cli() else {
             return;
         };
-        if self.claude_read_at != Some(reading.read_at) {
+        let working_folder = self.folder.join(CLAUDE_USAGE_FOLDER);
+        match claude::read_usage(&executable, &working_folder, claude::USAGE_TIMEOUT) {
+            Ok(report) => {
+                let now = SystemClock.now();
+                self.claude_usage_read_at = Some(now);
+                let limits = claude_usage::usage_limits(&report, now);
+                if !limits.is_empty() {
+                    self.offer_claude(Reading::new(limits, now));
+                }
+            }
+            Err(error) => {
+                if matches!(error, ClaudeError::UsageNotLocal) {
+                    self.scheduler.remove(Job::ClaudeUsage);
+                }
+                self.outbox
+                    .send(Update::Failed(Source::Claude, error.to_string()));
+            }
+        }
+    }
+
+    fn offer_claude(&mut self, reading: Reading<UsageLimits>) {
+        if is_newer(reading.read_at, self.claude_read_at) {
             self.claude_read_at = Some(reading.read_at);
             self.outbox.send(Update::Claude(reading));
         }
@@ -400,6 +458,10 @@ fn first_run<T>(
         }
         _ => now,
     }
+}
+
+fn is_newer(read_at: Timestamp, shown_at: Option<Timestamp>) -> bool {
+    shown_at.is_none_or(|shown_at| read_at > shown_at)
 }
 
 fn is_high(limits: &UsageLimits, now: Timestamp) -> bool {
@@ -491,6 +553,14 @@ mod tests {
             next_wake(at(NOW + 60), at(NOW), None),
             NextWake::At(at(NOW + 60))
         );
+    }
+
+    #[test]
+    fn only_a_reading_newer_than_the_shown_one_replaces_it() {
+        assert!(is_newer(at(NOW), None));
+        assert!(is_newer(at(NOW + 1), Some(at(NOW))));
+        assert!(!is_newer(at(NOW), Some(at(NOW))));
+        assert!(!is_newer(at(NOW - 300), Some(at(NOW))));
     }
 
     #[test]
