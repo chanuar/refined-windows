@@ -4,6 +4,8 @@ use std::path::Path;
 use refined_windows_core::hotkey::Hotkey;
 use toml::{Table, Value};
 
+use crate::durable_file;
+
 const MAX_BROKEN_COPIES: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +52,7 @@ impl Settings {
                 Ok(loaded)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let _created = std::fs::write(path, Self::default().to_toml());
+                let _created = Self::default().save(path);
                 Ok(Loaded {
                     settings: Self::default(),
                     broken: false,
@@ -62,9 +64,7 @@ impl Settings {
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
         keep_a_copy_if_broken(path)?;
-        let draft = path.with_extension("toml.new");
-        std::fs::write(&draft, self.to_toml())?;
-        std::fs::rename(&draft, path)
+        durable_file::replace(path, self.to_toml().as_bytes())
     }
 
     pub(crate) fn hotkey(&self) -> Hotkey {
@@ -108,7 +108,7 @@ impl Settings {
         let readable = std::str::from_utf8(bytes).is_ok();
         let parsed = Self::parse(&text);
         Loaded {
-            broken: parsed.broken || !readable,
+            broken: parsed.broken || !readable || is_blank(bytes),
             ..parsed
         }
     }
@@ -160,6 +160,10 @@ pub(crate) struct Loaded {
     pub(crate) broken: bool,
 }
 
+fn is_blank(bytes: &[u8]) -> bool {
+    bytes.trim_ascii().is_empty()
+}
+
 fn keep_a_copy_if_broken(path: &Path) -> io::Result<()> {
     match std::fs::read(path) {
         Ok(bytes) if Settings::parse_bytes(&bytes).broken => keep_broken_copy(path, &bytes),
@@ -170,6 +174,9 @@ fn keep_a_copy_if_broken(path: &Path) -> io::Result<()> {
 }
 
 fn keep_broken_copy(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if is_blank(bytes) {
+        return Ok(());
+    }
     for number in 1..=MAX_BROKEN_COPIES {
         let copy = path.with_file_name(broken_copy_name(number));
         match std::fs::read(&copy) {
@@ -483,6 +490,34 @@ mod tests {
 
         assert!(!folder.join(broken_copy_name(1)).exists());
         std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn an_empty_file_counts_as_broken_and_leaves_no_copy() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        let path = folder.join(Settings::FILE_NAME);
+        for empty in ["", " \r\n"] {
+            std::fs::write(&path, empty).expect("seeded");
+
+            let loaded = Settings::load_or_create(&path).expect("read");
+
+            assert!(loaded.broken);
+            assert_eq!(loaded.settings, Settings::default());
+            assert_eq!(std::fs::read_to_string(&path).expect("kept"), empty);
+        }
+        assert!(!folder.join(broken_copy_name(1)).exists());
+        Settings::default().save(&path).expect("saved");
+        assert!(!Settings::load_or_create(&path).expect("read").broken);
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_break_the_file() {
+        let loaded = Settings::parse_bytes("\u{FEFF}own_taskbar = false\n".as_bytes());
+        assert!(!loaded.broken);
+        assert!(!loaded.settings.own_taskbar);
     }
 
     #[test]
