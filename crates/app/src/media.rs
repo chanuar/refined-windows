@@ -505,7 +505,7 @@ fn friendly_app_name(app_id: &HSTRING) -> String {
         .unwrap_or_default()
 }
 
-fn store_display_name(app_id: &HSTRING) -> Option<String> {
+pub(crate) fn store_display_name(app_id: &HSTRING) -> Option<String> {
     AppInfo::GetFromAppUserModelId(app_id)
         .and_then(|info| info.DisplayInfo())
         .and_then(|display| display.DisplayName())
