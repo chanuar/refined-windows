@@ -5,23 +5,30 @@ use windows::Win32::Graphics::Dwm::{
     DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, MA_NOACTIVATE,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
-    SetWindowTextW, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowTextW, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
+use refined_windows_core::dock_drag::Arrangement;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point};
+use refined_windows_core::tile::Tile;
 
 use crate::appearance::Look;
-use crate::control::{self, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE};
+use crate::control::{
+    self, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
+    WM_PILL_PRESS,
+};
 use crate::glass::{Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, to_f32};
 use crate::presenter::PillView;
 use crate::slide::Slide;
-use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
+use crate::win32::{WM_MOUSELEAVE, register_class, release_capture, track_leave};
 
 fn scale_of(dpi: Dpi) -> f32 {
     f32::from(u16::try_from(dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI
@@ -128,6 +135,27 @@ impl PillWindow {
     pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
         self.pointer = client;
         self.show_hover(glass);
+    }
+
+    pub(crate) fn tiles(&self) -> &[Tile] {
+        self.visual.scene().map_or(&[], |scene| &scene.tiles)
+    }
+
+    pub(crate) fn arrange_tiles(&mut self, glass: &Glass, arrangement: &Arrangement) {
+        self.visual.arrange_tiles(glass, arrangement);
+    }
+
+    pub(crate) fn return_tiles(&mut self, glass: &Glass) {
+        self.visual.return_tiles(glass);
+    }
+
+    pub(crate) fn pointer_inside(&self) -> Option<(i32, i32)> {
+        self.pointer.filter(|&client| self.contains(client))
+    }
+
+    pub(crate) fn contains(&self, (x, y): (i32, i32)) -> bool {
+        self.shown_rect()
+            .is_some_and(|rect| (0..rect.width()).contains(&x) && (0..rect.height()).contains(&y))
     }
 
     fn show_hover(&mut self, glass: &Glass) {
@@ -356,7 +384,18 @@ extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         control::post(WM_PILL_MENU, WPARAM(hwnd.0 as usize), lparam);
         return LRESULT(0);
     }
+    if message == WM_LBUTTONDOWN {
+        control::post(WM_PILL_PRESS, WPARAM(hwnd.0 as usize), lparam);
+        return LRESULT(0);
+    }
+    if message == WM_CAPTURECHANGED {
+        control::post(WM_PILL_CAPTURE_LOST, WPARAM(hwnd.0 as usize), LPARAM(0));
+        return LRESULT(0);
+    }
     if message == WM_MOUSEMOVE {
+        if !left_button_down(wparam) {
+            release_capture(hwnd);
+        }
         track_leave(hwnd);
         control::post(WM_PILL_HOVER, WPARAM(hwnd.0 as usize), lparam);
         return LRESULT(0);
@@ -371,6 +410,10 @@ extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     }
     // SAFETY: the arguments are passed through unchanged from the system.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+fn left_button_down(keys: WPARAM) -> bool {
+    u32::try_from(keys.0).is_ok_and(|keys| keys & MK_LBUTTON.0 != 0)
 }
 
 fn highlight_radius(area: Area) -> f32 {

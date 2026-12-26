@@ -8,6 +8,7 @@ use windows::UI::Composition::{
 };
 use windows::core::{Interface, Result};
 
+use refined_windows_core::dock_drag::Arrangement;
 use refined_windows_core::scene::{Color as SceneColor, Point, Shape};
 use refined_windows_core::tile::{Mark, Pose, Tile};
 
@@ -18,6 +19,7 @@ use crate::shell::dips_to_whole;
 
 const ENTER: Duration = Duration::from_millis(160);
 const RETURN: Duration = Duration::from_millis(220);
+const MAKE_ROOM: Duration = Duration::from_millis(180);
 const OVERSAMPLING: f32 = 2.0;
 const SAME_SCALE: f32 = 0.001;
 
@@ -25,11 +27,16 @@ pub(crate) struct TileLayer {
     visual: ContainerVisual,
     tiles: Vec<TileVisual>,
     hovered: Option<String>,
+    held: Option<String>,
+    origin: Point,
+    scale: f32,
 }
 
 struct TileVisual {
     id: String,
     slot: ContainerVisual,
+    place: Option<Vector3>,
+    detour: Option<f32>,
     icon: SpriteVisual,
     surface: CompositionDrawingSurface,
     mark: SpriteVisual,
@@ -49,6 +56,9 @@ impl TileLayer {
             visual: glass.compositor.CreateContainerVisual()?,
             tiles: Vec::new(),
             hovered: None,
+            held: None,
+            origin: Point { x: 0.0, y: 0.0 },
+            scale: 1.0,
         })
     }
 
@@ -63,6 +73,8 @@ impl TileLayer {
         origin: Point,
         scale: f32,
     ) -> Result<()> {
+        self.origin = origin;
+        self.scale = scale;
         self.remove_missing(tiles)?;
         for tile in tiles {
             let index = self.position_of(glass, tile)?;
@@ -73,6 +85,8 @@ impl TileLayer {
     }
 
     pub(crate) fn hover(&mut self, glass: &Glass, id: Option<&str>) -> Result<()> {
+        let held = self.held.clone();
+        let id = held.as_deref().or(id);
         if id == self.hovered.as_deref() {
             return Ok(());
         }
@@ -81,6 +95,62 @@ impl TileLayer {
             tile.pose(glass, id == Some(tile.id.as_str()))?;
         }
         Ok(())
+    }
+
+    pub(crate) fn arrange(
+        &mut self,
+        glass: &Glass,
+        tiles: &[Tile],
+        arrangement: &Arrangement,
+    ) -> Result<()> {
+        let Some(held) = tiles.get(arrangement.held) else {
+            return Ok(());
+        };
+        if self.held.as_ref() != Some(&held.id) {
+            self.held = Some(held.id.clone());
+            self.bring_to_front(&held.id)?;
+            self.hover(glass, None)?;
+        }
+        let (origin, scale) = (self.origin, self.scale);
+        for (tile, &left) in tiles.iter().zip(&arrangement.lefts) {
+            let place = slot_offset(left, tile.area.top, origin, scale);
+            let Some(shown) = self.shown(&tile.id) else {
+                continue;
+            };
+            shown.detour = Some(left);
+            if tile.id == held.id {
+                shown.put(place)?;
+            } else {
+                shown.glide_to(glass, place)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn return_home(&mut self, glass: &Glass, tiles: &[Tile]) -> Result<()> {
+        self.held = None;
+        let (origin, scale) = (self.origin, self.scale);
+        for tile in tiles {
+            if let Some(shown) = self.shown(&tile.id) {
+                shown.detour = None;
+                let home = slot_offset(tile.area.left, tile.area.top, origin, scale);
+                shown.glide_to(glass, home)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn shown(&mut self, id: &str) -> Option<&mut TileVisual> {
+        self.tiles.iter_mut().find(|shown| shown.id == id)
+    }
+
+    fn bring_to_front(&self, id: &str) -> Result<()> {
+        let Some(shown) = self.tiles.iter().find(|shown| shown.id == id) else {
+            return Ok(());
+        };
+        let children = self.visual.Children()?;
+        children.Remove(&shown.slot)?;
+        children.InsertAtTop(&shown.slot)
     }
 
     pub(crate) fn rest(&mut self) -> Result<()> {
@@ -138,6 +208,8 @@ impl TileVisual {
         Ok(Self {
             id,
             slot,
+            place: None,
+            detour: None,
             icon,
             surface,
             mark,
@@ -160,11 +232,8 @@ impl TileVisual {
         scale: f32,
         hovered: bool,
     ) -> Result<()> {
-        self.slot.SetOffset(Vector3::new(
-            ((origin.x + tile.area.left) * scale).round(),
-            ((origin.y + tile.area.top) * scale).round(),
-            0.0,
-        ))?;
+        let left = self.detour.unwrap_or(tile.area.left);
+        self.put(slot_offset(left, tile.area.top, origin, scale))?;
         self.active = tile.active;
         let resized = (self.scale - scale).abs() > SAME_SCALE;
         if resized {
@@ -173,6 +242,25 @@ impl TileVisual {
         self.draw(glass, tile)?;
         self.pose(glass, hovered)?;
         self.show_mark(glass, tile, resized)
+    }
+
+    fn put(&mut self, place: Vector3) -> Result<()> {
+        if self.place == Some(place) {
+            return Ok(());
+        }
+        self.slot.StopAnimation(&"Offset".into())?;
+        self.slot.SetOffset(place)?;
+        self.place = Some(place);
+        Ok(())
+    }
+
+    fn glide_to(&mut self, glass: &Glass, place: Vector3) -> Result<()> {
+        if self.place == Some(place) {
+            return Ok(());
+        }
+        Glide::over(&glass.compositor, MAKE_ROOM)?.vector(&self.slot.cast()?, "Offset", place)?;
+        self.place = Some(place);
+        Ok(())
     }
 
     fn resize(&mut self, tile: &Tile, scale: f32) -> Result<()> {
@@ -282,6 +370,14 @@ impl TileVisual {
     }
 }
 
+fn slot_offset(left: f32, top: f32, origin: Point, scale: f32) -> Vector3 {
+    Vector3::new(
+        ((origin.x + left) * scale).round(),
+        ((origin.y + top) * scale).round(),
+        0.0,
+    )
+}
+
 fn surface_side(pixels: f32) -> i32 {
     i32::try_from(dips_to_whole(pixels * OVERSAMPLING)).unwrap_or(1)
 }
@@ -292,5 +388,84 @@ const fn mark_color(color: SceneColor) -> Color {
         R: color.red,
         G: color.green,
         B: color.blue,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use refined_windows_core::scene::Area;
+    use refined_windows_core::tile::Lane;
+
+    use super::*;
+
+    const ORIGIN: Point = Point { x: 0.0, y: 0.0 };
+
+    fn row(ids: &str) -> Vec<Tile> {
+        let mut left = 6.0;
+        ids.chars()
+            .map(|id| {
+                let area = Area::new(left, 0.0, 40.0, 36.0);
+                left += 40.0;
+                Tile {
+                    id: id.to_string(),
+                    area,
+                    icon: Area::new(area.left + 7.0, 4.0, 26.0, 26.0),
+                    shapes: Vec::new(),
+                    active: false,
+                    mark: None,
+                    lane: Lane::Pinned,
+                }
+            })
+            .collect()
+    }
+
+    fn lefts(layer: &TileLayer, ids: &str) -> Vec<i32> {
+        ids.chars()
+            .filter_map(|id| layer.tiles.iter().find(|tile| tile.id == id.to_string()))
+            .filter_map(|tile| tile.place)
+            .map(|place| i32::try_from(dips_to_whole(place.x)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "needs a desktop session with composition"]
+    fn dropped_tiles_stay_put_when_the_dock_takes_the_new_order() {
+        let glass = Glass::new().unwrap();
+        let mut layer = TileLayer::new(&glass).unwrap();
+        let before = row("abc");
+        layer.update(&glass, &before, ORIGIN, 1.5).unwrap();
+        assert_eq!(lefts(&layer, "abc"), [9, 69, 129]);
+        let held = Arrangement {
+            held: 0,
+            lefts: vec![50.0, 6.0, 86.0],
+        };
+        layer.arrange(&glass, &before, &held).unwrap();
+        assert_eq!(lefts(&layer, "abc"), [75, 9, 129]);
+        layer.hover(&glass, Some("c")).unwrap();
+        assert_eq!(layer.hovered.as_deref(), Some("a"));
+        let after = row("bac");
+        layer.update(&glass, &after, ORIGIN, 1.5).unwrap();
+        assert_eq!(lefts(&layer, "abc"), [75, 9, 129]);
+        layer.return_home(&glass, &after).unwrap();
+        assert_eq!(lefts(&layer, "bac"), [9, 69, 129]);
+        layer.hover(&glass, Some("c")).unwrap();
+        assert_eq!(layer.hovered.as_deref(), Some("c"));
+    }
+
+    #[test]
+    #[ignore = "needs a desktop session with composition"]
+    fn cancelled_tiles_return_to_their_slots() {
+        let glass = Glass::new().unwrap();
+        let mut layer = TileLayer::new(&glass).unwrap();
+        let tiles = row("abc");
+        layer.update(&glass, &tiles, ORIGIN, 1.0).unwrap();
+        let held = Arrangement {
+            held: 2,
+            lefts: vec![46.0, 86.0, 6.0],
+        };
+        layer.arrange(&glass, &tiles, &held).unwrap();
+        assert_eq!(lefts(&layer, "abc"), [46, 86, 6]);
+        layer.return_home(&glass, &tiles).unwrap();
+        assert_eq!(lefts(&layer, "abc"), [6, 46, 86]);
     }
 }

@@ -27,6 +27,7 @@ use windows::Win32::System::WinRT::{
 };
 use windows::core::{Error, Interface, Result};
 
+use refined_windows_core::dock_drag::Arrangement;
 use refined_windows_core::scene::{ColorMode, Point, Scene};
 
 use crate::appearance::Look;
@@ -324,6 +325,18 @@ impl PillVisual {
             .map(|tile| tile.id.as_str());
         if let Some(tiles) = self.tiles.as_mut() {
             let _hovered = tiles.hover(glass, id);
+        }
+    }
+
+    pub(crate) fn arrange_tiles(&mut self, glass: &Glass, arrangement: &Arrangement) {
+        if let (Some(scene), Some(layer)) = (&self.scene, self.tiles.as_mut()) {
+            let _arranged = layer.arrange(glass, &scene.tiles, arrangement);
+        }
+    }
+
+    pub(crate) fn return_tiles(&mut self, glass: &Glass) {
+        if let (Some(scene), Some(layer)) = (&self.scene, self.tiles.as_mut()) {
+            let _returned = layer.return_home(glass, &scene.tiles);
         }
     }
 

@@ -150,7 +150,8 @@ impl State {
     }
 
     pub(super) fn hide_check_due(&mut self) {
-        let popup_open = self.panel.is_some() || self.preview_anchor().is_some();
+        let popup_open =
+            self.panel.is_some() || self.preview_anchor().is_some() || self.is_dragging_icon();
         let pointer_on_band = self.band().is_some_and(|band| pointer_inside(band.rect));
         let Some(own) = self.own_band_mut() else {
             self.relayout();
@@ -189,6 +190,7 @@ impl State {
         }
         if finished {
             self.lay_out_pills();
+            self.keep_drag_in_step();
         }
     }
 
