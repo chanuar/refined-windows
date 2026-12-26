@@ -108,6 +108,10 @@ impl SecondaryBand {
         &self.dock
     }
 
+    pub(crate) const fn dock_mut(&mut self) -> &mut PillWindow {
+        &mut self.dock
+    }
+
     pub(crate) fn pills_mut(&mut self) -> [&mut PillWindow; 2] {
         [&mut self.dock, &mut self.status]
     }

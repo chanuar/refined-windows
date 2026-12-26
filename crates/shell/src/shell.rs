@@ -1,5 +1,6 @@
 mod autohiding;
 mod cards;
+mod dragging;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -45,9 +46,9 @@ use crate::band_window::BandWindow;
 use crate::card_windows::CardWindows;
 use crate::control::{
     self, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED,
-    WM_OPEN_SETTINGS, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK,
-    WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN,
-    WM_WINDOW_MOVED,
+    WM_OPEN_SETTINGS, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY,
+    WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
+    WM_PILL_PRESS, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
@@ -202,12 +203,14 @@ struct State {
     autohide: Option<autohiding::AutoHiding>,
     cards: CardWindows,
     clicked_status: Option<HWND>,
+    icon_drag: dragging::IconDrag,
 }
 
 impl State {
     fn relayout(&mut self) {
         self.refresh_color_mode();
         self.lay_out_pills();
+        self.keep_drag_in_step();
         self.schedule_tick();
     }
 
@@ -373,6 +376,7 @@ impl State {
         if self.preview_anchor().is_some() {
             self.refresh_open_preview();
         }
+        self.keep_drag_in_step();
     }
 
     fn refresh_open_preview(&mut self) {
@@ -1696,6 +1700,7 @@ impl Shell {
             autohide: None,
             cards: CardWindows::default(),
             clicked_status: None,
+            icon_drag: dragging::IconDrag::default(),
         };
         state.relayout();
         STATE.with(|cell| cell.replace(Some(state)));
@@ -1939,6 +1944,12 @@ fn schedule_relayout(control: HWND) {
     unsafe { SetTimer(Some(control), RELAYOUT_TIMER, RELAYOUT_DELAY_MS, None) };
 }
 
+fn is_dragging_icon() -> bool {
+    let mut dragging = false;
+    with_state(|state| dragging = state.is_dragging_icon());
+    dragging
+}
+
 fn taskbar_notified(control: HWND, message: u32, wparam: WPARAM) {
     let appbar_notification = u32::try_from(wparam.0).unwrap_or(u32::MAX);
     match message {
@@ -1955,8 +1966,11 @@ fn taskbar_notified(control: HWND, message: u32, wparam: WPARAM) {
 
 fn pointer_on_band(message: u32, wparam: WPARAM, lparam: LPARAM) {
     match message {
-        WM_PILL_HOVER => with_state(|state| state.pill_hovered(wparam, lparam)),
-        WM_PILL_CLICK => with_state(|state| state.pill_clicked(wparam, lparam)),
+        WM_PILL_HOVER => with_state(|state| state.pointer_moved(wparam, lparam)),
+        WM_PILL_PRESS => with_state(|state| state.button_pressed(wparam, lparam)),
+        WM_PILL_CLICK => with_state(|state| state.button_released(wparam, lparam)),
+        WM_PILL_CAPTURE_LOST => with_state(|state| state.capture_lost(wparam)),
+        WM_PILL_MENU | WM_PILL_MIDDLE if is_dragging_icon() => {}
         WM_PILL_MENU => with_state(|state| state.pill_menu(wparam, lparam)),
         WM_PILL_MIDDLE => with_state(|state| state.pill_middle_clicked(wparam, lparam)),
         WM_BAND_CLICK => with_state(State::close_panel),
@@ -1987,13 +2001,17 @@ extern "system" fn control_proc(
             with_state(State::window_moved);
             LRESULT(0)
         }
-        WM_PILL_HOVER | WM_PILL_CLICK | WM_PILL_MENU | WM_PILL_MIDDLE | WM_BAND_CLICK
-        | WM_BAND_MENU => {
+        WM_PILL_HOVER | WM_PILL_PRESS | WM_PILL_CLICK | WM_PILL_CAPTURE_LOST | WM_PILL_MENU
+        | WM_PILL_MIDDLE | WM_BAND_CLICK | WM_BAND_MENU => {
             pointer_on_band(message, wparam, lparam);
             LRESULT(0)
         }
         WM_HOTKEY if wparam.0 == HOTKEY_ID => {
             with_state(State::hotkey_pressed);
+            LRESULT(0)
+        }
+        WM_HOTKEY if wparam.0 == dragging::ESCAPE_HOTKEY => {
+            with_state(State::cancel_icon_drag);
             LRESULT(0)
         }
         WM_OPEN_SETTINGS => {

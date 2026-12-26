@@ -1,7 +1,9 @@
 use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HBRUSH, HMONITOR, MONITORINFO};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, ReleaseCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextW, IDC_ARROW,
@@ -65,6 +67,19 @@ pub(crate) fn track_leave(hwnd: HWND) {
     };
     // SAFETY: `tracking` is fully initialised and `hwnd` is this thread's window.
     let _tracked = unsafe { TrackMouseEvent(&raw mut tracking) };
+}
+
+pub(crate) fn has_capture(window: HWND) -> bool {
+    // SAFETY: GetCapture has no preconditions and may return a null handle.
+    let captured = unsafe { GetCapture() };
+    captured == window
+}
+
+pub(crate) fn release_capture(window: HWND) {
+    if has_capture(window) {
+        // SAFETY: the capture belongs to a window of this thread, checked above.
+        let _released = unsafe { ReleaseCapture() };
+    }
 }
 
 pub(crate) fn window_title(window: HWND) -> String {
