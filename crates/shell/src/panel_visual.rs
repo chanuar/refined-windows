@@ -23,21 +23,14 @@ use windows::core::{BOOL, Interface, Result};
 use refined_windows_core::scene::{Area, Point, Scene};
 
 use crate::appearance::Look;
-use crate::glass::{BORDER, Glass, STANDARD_DPI, filling_sprite};
+use crate::glass::{Glass, STANDARD_DPI, filling_sprite};
 use crate::paint::Painter;
 
 pub(crate) const MARGIN_DIPS: f32 = 56.0;
 const CORNER_RADIUS_DIPS: f32 = 22.0;
 const HOVER_RADIUS_DIPS: f32 = 10.0;
-const HOVER: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 1.0,
-    g: 1.0,
-    b: 1.0,
-    a: 0.08,
-};
 const SHADOW_BLUR_DIPS: f32 = 40.0;
 const SHADOW_OFFSET_DIPS: f32 = 14.0;
-const SHADOW_OPACITY: f32 = 0.45;
 const RISE_DIPS: f32 = 8.0;
 const OPEN_DURATION: TimeSpan = TimeSpan {
     duration: 2_200_000,
@@ -73,7 +66,7 @@ impl PanelVisual {
         let mask = new_surface(glass)?;
         let shadow = compositor.CreateDropShadow()?;
         shadow.SetColor(Colors::Black()?)?;
-        shadow.SetOpacity(SHADOW_OPACITY)?;
+        shadow.SetOpacity(glass.chrome().shadow_opacity)?;
         shadow.SetMask(&compositor.CreateSurfaceBrushWithSurface(&mask)?)?;
         let shadow_caster = compositor.CreateSpriteVisual()?;
         shadow_caster.SetShadow(&shadow)?;
@@ -143,6 +136,7 @@ impl PanelVisual {
         self.clip.SetBottomLeftRadius(radius)?;
         self.shadow_caster.SetOffset(offset)?;
         self.shadow_caster.SetSize(size)?;
+        self.shadow.SetOpacity(glass.chrome().shadow_opacity)?;
         self.shadow.SetBlurRadius(SHADOW_BLUR_DIPS * scale)?;
         self.shadow
             .SetOffset(Vector3::new(0.0, SHADOW_OFFSET_DIPS * scale, 0.0))?;
@@ -170,10 +164,16 @@ impl PanelVisual {
         draw_on(&self.content, |context, origin| {
             prepare(context, origin, dpi);
             if let Some(area) = hover {
-                fill_area(context, area, HOVER_RADIUS_DIPS, HOVER)?;
+                fill_area(context, area, HOVER_RADIUS_DIPS, glass.chrome().hover)?;
             }
             Painter::new(context, glass.text())?.paint(scene, Point { x: 0.0, y: 0.0 })?;
-            outline(context, scene.size.width, scene.size.height, scale)
+            outline(
+                context,
+                scene.size.width,
+                scene.size.height,
+                scale,
+                glass.chrome().border,
+            )
         })
     }
 
@@ -290,7 +290,13 @@ fn fill_area(
     Ok(())
 }
 
-fn outline(context: &ID2D1DeviceContext, width: f32, height: f32, scale: f32) -> Result<()> {
+fn outline(
+    context: &ID2D1DeviceContext,
+    width: f32,
+    height: f32,
+    scale: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
     let stroke = scale.round().max(1.0) / scale;
     let inset = stroke / 2.0;
     let rounded = D2D1_ROUNDED_RECT {
@@ -303,7 +309,6 @@ fn outline(context: &ID2D1DeviceContext, width: f32, height: f32, scale: f32) ->
         radiusX: CORNER_RADIUS_DIPS - inset,
         radiusY: CORNER_RADIUS_DIPS - inset,
     };
-    let color = BORDER;
     // SAFETY: `context` is drawing and the color is a local that outlives the call.
     let brush = unsafe { context.CreateSolidColorBrush(&raw const color, None) }?;
     // SAFETY: `context` is drawing and `rounded` outlives the call.

@@ -1,8 +1,7 @@
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::Foundation::TimeSpan;
-use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{CompositionColorBrush, ContainerVisual, SpriteVisual};
+use windows::UI::Composition::{ContainerVisual, SpriteVisual};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
@@ -26,18 +25,6 @@ use crate::pill_window::set_window_attribute;
 use crate::win32::register_class;
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Band");
-const EDGE: Color = Color {
-    A: 26,
-    R: 255,
-    G: 255,
-    B: 255,
-};
-const DIVIDER: Color = Color {
-    A: 46,
-    R: 255,
-    G: 255,
-    B: 255,
-};
 const DIVIDER_HEIGHT: f32 = 24.0;
 const MERGE_DURATION: TimeSpan = TimeSpan {
     duration: 2_000_000,
@@ -58,7 +45,6 @@ pub(crate) struct BandWindow {
     tint: SpriteVisual,
     edge: SpriteVisual,
     dividers: ContainerVisual,
-    divider_brush: CompositionColorBrush,
     shown: Option<Layout>,
 }
 
@@ -110,7 +96,7 @@ impl BandWindow {
         tint.SetBrush(&glass.tint)?;
         let edge = compositor.CreateSpriteVisual()?;
         edge.SetRelativeSizeAdjustment(Vector2::new(1.0, 0.0))?;
-        edge.SetBrush(&compositor.CreateColorBrushWithColor(EDGE)?)?;
+        edge.SetBrush(&glass.edge)?;
         let dividers = compositor.CreateContainerVisual()?;
         dividers.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
 
@@ -127,7 +113,6 @@ impl BandWindow {
             tint,
             edge,
             dividers,
-            divider_brush: compositor.CreateColorBrushWithColor(DIVIDER)?,
             shown: None,
         })
     }
@@ -194,7 +179,7 @@ impl BandWindow {
         children.RemoveAll()?;
         for &x in &layout.dividers {
             let divider = glass.compositor.CreateSpriteVisual()?;
-            divider.SetBrush(&self.divider_brush)?;
+            divider.SetBrush(&glass.divider)?;
             divider.SetSize(Vector2::new(line, divider_height))?;
             divider.SetOffset(Vector3::new(to_f32(x - layout.rect.left), top, 0.0))?;
             children.InsertAtTop(&divider)?;

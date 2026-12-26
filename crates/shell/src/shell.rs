@@ -27,13 +27,13 @@ use refined_windows_core::layout::{
     BandSpacing, Dpi, PillRequest, Rect, above_band, at_band_end, centered_in_band,
     dividers_between, place_pills,
 };
-use refined_windows_core::scene::{Action, Area, Point, Scene};
+use refined_windows_core::scene::{Action, Area, ColorMode, Point, Scene};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VIRTUAL_KEY, VK_ESCAPE,
     VK_LEFT, VK_RIGHT, VK_SPACE,
 };
 
-use crate::appearance::{Look, Material};
+use crate::appearance::{self, Look, Material};
 use crate::band_window::BandWindow;
 use crate::control::{
     self, WM_BAND_CLICK, WM_DOCK_CHANGED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE,
@@ -108,6 +108,7 @@ struct State {
     views: Vec<Option<PillView>>,
     material: Material,
     look: Option<Look>,
+    color_mode: Option<ColorMode>,
     owner: Option<HWND>,
     taskbar_created: u32,
     control: HWND,
@@ -140,6 +141,7 @@ struct State {
 
 impl State {
     fn relayout(&mut self) {
+        self.refresh_color_mode();
         self.lay_out_pills();
         self.schedule_tick();
     }
@@ -544,18 +546,50 @@ impl State {
     }
 
     fn wake(&mut self) {
+        if self.refresh_views() {
+            self.relayout();
+            self.refresh_panel();
+        }
+    }
+
+    fn refresh_views(&mut self) -> bool {
         let mut pills = Pills::new(&mut self.views, self.glass.text());
         self.presenter.refresh(&mut pills);
         let changed = pills.into_changed();
-        if changed.is_empty() {
-            return;
-        }
-        for index in changed {
+        for &index in &changed {
             if let (Some(pill), Some(view)) = (self.pills.get_mut(index), self.views.get(index)) {
                 pill.set_view(view.as_ref());
             }
         }
-        self.relayout();
+        !changed.is_empty()
+    }
+
+    fn refresh_color_mode(&mut self) {
+        let mode = appearance::color_mode();
+        let previous = self.color_mode.replace(mode);
+        if previous == Some(mode) {
+            return;
+        }
+        let _applied = self.glass.set_mode(mode);
+        self.presenter.color_mode_changed(mode);
+        if previous.is_some() {
+            self.repaint_in_new_colors();
+        }
+    }
+
+    fn repaint_in_new_colors(&mut self) {
+        self.hide_preview();
+        for pill in self
+            .pills
+            .iter_mut()
+            .chain(self.dock.as_mut())
+            .chain(self.status.as_mut())
+        {
+            pill.invalidate();
+        }
+        self.refresh_views();
+        self.refresh_dock();
+        self.refresh_status();
         self.refresh_panel();
     }
 
@@ -1083,6 +1117,7 @@ impl Shell {
             views,
             material,
             look: None,
+            color_mode: None,
             owner: None,
             taskbar_created,
             control,
