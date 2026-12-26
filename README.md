@@ -2,18 +2,65 @@
 
 Glass pills on the Windows 11 taskbar for the numbers you check all day: GitHub activity, Codex and Claude usage limits, system usage and what is playing. Click a pill to open its panel.
 
-Native Rust, no WebView. Target: under 20 MB of memory and no work at all while a fullscreen game runs.
+It can also replace the Windows taskbar with its own: a centered dock with pinned apps and open windows, live previews on hover, and network, volume and the clock at the end. It follows light and dark mode, auto-hide and every monitor.
 
-Status: design phase. Nothing to install yet.
+Native Rust, no WebView. Idle, it uses under 30 MB of memory and close to no CPU, and it gets out of the way while a fullscreen game runs.
+
+Status: early development. Expect rough edges.
+
+## Install
+
+1. Download `refined-windows-<version>-x64.zip` from [Releases](https://github.com/chanuar/refined-windows/releases).
+2. Unzip it to a folder that will stay put, for example `%LOCALAPPDATA%\Programs\Refined Windows`.
+3. Run `refined-windows.exe`.
+
+The executable is not signed yet, so Windows SmartScreen may warn the first time. Choose **More info**, then **Run anyway**.
+
+It needs Windows 11 and no administrator rights.
+
+## Use
+
+- Click a pill to open its panel. `Ctrl+Alt+B` opens the panels from the keyboard; the arrow keys move between them and `Esc` closes them.
+- Right click a pill for settings: start with Windows, usage alerts at 80 %, the own taskbar, which pills to show, the keyboard shortcut and **Salir de Refined Windows**.
+- With the own taskbar, right click an app in the dock to open, pin, unpin or close it. Middle click opens a new window.
+
+The app is in Spanish for now.
+
+## Where the numbers come from
+
+- **GitHub**: the GitHub API, with the token of the [GitHub CLI](https://cli.github.com) (`gh auth login`). The token stays in memory.
+- **Codex**: the Codex CLI's own `codex app-server`, or its session files when that is not available.
+- **Claude**: see below.
+- **System and media**: Windows itself.
+
+Refined Windows itself only talks to the GitHub API; the Codex and Claude tools use their own connections. Settings and a cache of the last readings are kept in `%LOCALAPPDATA%\Refined Windows`.
 
 ## Claude usage limits
 
 The Claude pill shows the newest of two readings:
 
 - Every 5 minutes, and every minute while the limits panel is open, Refined Windows runs Claude Code's own `/usage` command in the background. Claude Code answers it locally with its own sign-in; Refined Windows never reads your credentials. This works with the Claude Code CLI or with the Claude desktop app, which bundles Claude Code. It needs a Claude subscription: with an API key, `/usage` shows no limits.
-- Run `refined-windows statusline install` once and the pill also updates each time Claude Code redraws its status line in a terminal. Any status line you already had keeps working: its output is shown as before.
+- Run `refined-windows statusline install` once and the pill also updates each time Claude Code redraws its status line in a terminal. Any status line you already had keeps working: its output is shown as before. If you move the app folder, run the command again.
 
 If a Claude Code version ever sends `/usage` to a model instead of answering it locally, Refined Windows stops asking until it restarts, so polling never spends your usage.
+
+## Uninstall
+
+1. If you ran `refined-windows statusline install`, run `refined-windows statusline uninstall`.
+2. Right click a pill, turn off **Iniciar con Windows** and choose **Salir de Refined Windows**.
+3. Delete the app folder and `%LOCALAPPDATA%\Refined Windows`.
+
+If the Windows taskbar ever stays hidden after the app closes, run `refined-windows restore-taskbar`.
+
+## Build from source
+
+Install Rust with [rustup](https://rustup.rs); the toolchain version is pinned in `rust-toolchain.toml`. Then:
+
+```sh
+cargo build --release
+```
+
+The executable is `target/release/refined-windows.exe`. See [CONTRIBUTING.md](CONTRIBUTING.md) before sending changes.
 
 ## License
 
