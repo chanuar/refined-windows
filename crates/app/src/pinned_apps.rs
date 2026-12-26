@@ -4,7 +4,10 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    FOLDERID_AppsFolder, IShellItem, IShellLinkW, KF_FLAG_DEFAULT, SHCreateItemInKnownFolder,
+    ShellLink,
+};
 use windows::core::{HSTRING, Interface};
 
 use crate::open_windows::{self, AppSource};
@@ -72,12 +75,28 @@ fn resolve(launch: &str) -> Option<PinnedApp> {
     })
 }
 
-pub(crate) fn launch_for(source: &AppSource) -> Option<String> {
-    match (&source.user_model_id, &source.executable) {
-        (_, Some(executable)) if !is_app_host(executable) => executable.to_str().map(str::to_owned),
-        (Some(user_model_id), _) => Some(format!("{APPS_FOLDER_PREFIX}{user_model_id}")),
-        _ => None,
+pub(crate) fn launch_for(
+    source: &AppSource,
+    is_in_apps_folder: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let executable = source
+        .executable
+        .as_deref()
+        .filter(|executable| !is_app_host(executable));
+    match (source.user_model_id.as_deref(), executable) {
+        (Some(id), executable) if executable.is_none() || is_in_apps_folder(id) => {
+            Some(format!("{APPS_FOLDER_PREFIX}{id}"))
+        }
+        (_, executable) => executable?.to_str().map(str::to_owned),
     }
+}
+
+pub(crate) fn is_in_apps_folder(user_model_id: &str) -> bool {
+    let id = HSTRING::from(user_model_id);
+    // SAFETY: the folder id is a static GUID and `id` outlives the call.
+    let item: windows::core::Result<IShellItem> =
+        unsafe { SHCreateItemInKnownFolder(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, &id) };
+    item.is_ok()
 }
 
 fn is_app_host(executable: &Path) -> bool {
@@ -143,7 +162,39 @@ mod tests {
             user_model_id: Some("Example.Editor".to_owned()),
             executable: Some(PathBuf::from(r"C:\Apps\editor.exe")),
         };
-        assert_eq!(launch_for(&source).as_deref(), Some(r"C:\Apps\editor.exe"));
+        assert_eq!(
+            launch_for(&source, |_| false).as_deref(),
+            Some(r"C:\Apps\editor.exe")
+        );
+    }
+
+    #[test]
+    fn a_web_app_relaunches_as_itself_and_not_as_its_browser() {
+        let source = AppSource {
+            user_model_id: Some("Browser.WebApp.Mail".to_owned()),
+            executable: Some(PathBuf::from(r"C:\Apps\browser.exe")),
+        };
+        assert_eq!(
+            launch_for(&source, |id| id == "Browser.WebApp.Mail").as_deref(),
+            Some("shell:AppsFolder\\Browser.WebApp.Mail")
+        );
+    }
+
+    #[test]
+    fn a_window_without_an_app_id_relaunches_its_executable() {
+        let source = AppSource {
+            user_model_id: None,
+            executable: Some(PathBuf::from(r"C:\Apps\tool.exe")),
+        };
+        assert_eq!(
+            launch_for(&source, |_| true).as_deref(),
+            Some(r"C:\Apps\tool.exe")
+        );
+    }
+
+    #[test]
+    fn an_app_that_does_not_exist_is_not_in_the_apps_folder() {
+        assert!(!is_in_apps_folder("Refined.Windows.Test.Missing!App"));
     }
 
     #[test]
@@ -155,7 +206,7 @@ mod tests {
             )),
         };
         assert_eq!(
-            launch_for(&source).as_deref(),
+            launch_for(&source, |_| false).as_deref(),
             Some("shell:AppsFolder\\Example.App_abc!Main")
         );
     }

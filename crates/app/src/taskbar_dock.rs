@@ -244,8 +244,10 @@ impl TaskbarDock {
     }
 
     pub(crate) fn launch_target(&self, app: &AppId) -> Option<String> {
-        self.pinned_launch(app)
-            .or_else(|| self.sources.get(app).and_then(pinned_apps::launch_for))
+        self.pinned_launch(app).or_else(|| {
+            let source = self.sources.get(app)?;
+            pinned_apps::launch_for(source, pinned_apps::is_in_apps_folder)
+        })
     }
 
     pub(crate) fn pinned_launch(&self, app: &AppId) -> Option<String> {
