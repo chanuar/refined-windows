@@ -40,6 +40,7 @@ struct Grip {
 enum Phase {
     #[default]
     Idle,
+    PressedElsewhere,
     Pressed {
         grip: Grip,
         screen_x: i32,
@@ -65,7 +66,7 @@ impl DockDrag {
         let pressed = tiles
             .iter()
             .find(|tile| tile.lane != Lane::Fixed && tile.area.contains(point));
-        self.phase = pressed.map_or(Phase::Idle, |tile| Phase::Pressed {
+        self.phase = pressed.map_or(Phase::PressedElsewhere, |tile| Phase::Pressed {
             grip: Grip {
                 id: tile.id.clone(),
                 offset: point.x - tile.area.left,
@@ -76,7 +77,7 @@ impl DockDrag {
     }
 
     pub fn press_elsewhere(&mut self) {
-        self.phase = Phase::Idle;
+        self.phase = Phase::PressedElsewhere;
     }
 
     pub fn pointer_moved(
@@ -131,8 +132,8 @@ impl DockDrag {
 
     pub fn release(&mut self) -> Release {
         match std::mem::take(&mut self.phase) {
-            Phase::Idle | Phase::Pressed { .. } => Release::Click,
-            Phase::Cancelled => Release::Swallowed,
+            Phase::PressedElsewhere | Phase::Pressed { .. } => Release::Click,
+            Phase::Idle | Phase::Cancelled => Release::Swallowed,
             Phase::Dragging { grip, onto } => {
                 Release::Dropped((grip.id != onto).then_some(DropSpot {
                     moved: grip.id,
@@ -144,7 +145,8 @@ impl DockDrag {
 
     pub fn cancel(&mut self) {
         self.phase = match self.phase {
-            Phase::Idle | Phase::Pressed { .. } => Phase::Idle,
+            Phase::Idle => Phase::Idle,
+            Phase::PressedElsewhere | Phase::Pressed { .. } => Phase::PressedElsewhere,
             Phase::Dragging { .. } | Phase::Cancelled => Phase::Cancelled,
         };
     }
@@ -277,7 +279,18 @@ mod tests {
         let step = drag.pointer_moved(&tiles, center(&tiles, 1), 0, THRESHOLD);
         assert!(matches!(step, Step::Moved(_)));
         assert_eq!(drag.release(), Release::Dropped(None));
+    }
+
+    #[test]
+    fn a_release_without_a_press_is_not_a_click() {
+        let tiles = dock("SABC", 44.0);
+        let mut drag = DockDrag::default();
+        assert_eq!(drag.release(), Release::Swallowed);
+        drag.cancel();
+        assert_eq!(drag.release(), Release::Swallowed);
+        assert!(drag.press(&tiles, point(center(&tiles, 1)), 0));
         assert_eq!(drag.release(), Release::Click);
+        assert_eq!(drag.release(), Release::Swallowed);
     }
 
     #[test]
@@ -379,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_drag_swallows_only_its_own_release() {
+    fn a_cancelled_drag_swallows_its_release() {
         let tiles = dock("SAB", 44.0);
         let (mut drag, _) = dragged(&tiles, 1, 900.0);
         drag.cancel();
@@ -388,7 +401,6 @@ mod tests {
         let step = drag.pointer_moved(&tiles, 10.0, 0, THRESHOLD);
         assert_eq!(step, Step::NotDragging);
         assert_eq!(drag.release(), Release::Swallowed);
-        assert_eq!(drag.release(), Release::Click);
     }
 
     #[test]
