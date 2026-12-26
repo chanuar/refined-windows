@@ -111,6 +111,7 @@ pub(crate) fn status_scene(
         });
         left += size.width + ICON_GAP;
     }
+    let spoken_time = lines.join(", ");
     let column_right = width - PADDING_X;
     let block = line_sizes[0].height + LINE_GAP + line_sizes[1].height;
     let mut top = (PILL_HEIGHT - block) / 2.0;
@@ -138,11 +139,17 @@ pub(crate) fn status_scene(
         });
         badge.draw(&mut scene, palette);
     }
+    push_clock_hit(&mut scene, quick_end, width, spoken_time);
+    scene
+}
+
+fn push_clock_hit(scene: &mut Scene, left: f32, right: f32, spoken_time: String) {
+    let area = Area::new(left, 0.0, right - left, PILL_HEIGHT);
+    scene.label(area, spoken_time);
     scene.hits.push(HitArea {
-        area: Area::new(quick_end, 0.0, width - quick_end, PILL_HEIGHT),
+        area,
         action: Action::Dock(DockCommand::OpenNotifications),
     });
-    scene
 }
 
 fn push_icon_hits(scene: &mut Scene, chevron_width: Option<f32>, end: f32) {
