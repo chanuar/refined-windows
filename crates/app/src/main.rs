@@ -13,6 +13,11 @@ mod pill_scenes;
 mod settings;
 mod single_instance;
 mod statusline;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the system pill is not wired yet")
+)]
+mod system_monitor;
 mod theme;
 mod view;
 
