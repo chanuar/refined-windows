@@ -262,7 +262,8 @@ impl TaskbarDock {
                 title: open_windows::title(id),
             })
             .collect();
-        let (scene, thumbnails) = preview_scene(&windows, palette)?;
+        let left_out = item.windows.len() - windows.len();
+        let (scene, thumbnails) = preview_scene(&windows, left_out, palette)?;
         Some(DockPreview {
             anchor,
             scene,
