@@ -78,6 +78,8 @@ const DISPLAY_SETTLE_TIMER: usize = 9;
 const DISPLAY_SETTLE_MS: u32 = 2000;
 const PREVIEW_FADE_TIMER: usize = 10;
 const PREVIEW_FADE_FRAME_MS: u32 = 15;
+const PANEL_CLOSE_TIMER: usize = 11;
+const PANEL_CLOSE_MS: u32 = 120;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandMode {
@@ -148,6 +150,7 @@ struct State {
     fullscreen: bool,
     presenter: Box<dyn Presenter>,
     panel: Option<PanelWindow>,
+    closing_panel: Option<PanelWindow>,
     panel_closed: Option<(PanelContent, Instant)>,
     hotkey: Option<Hotkey>,
     recording_hotkey: bool,
@@ -1089,6 +1092,7 @@ impl State {
 
     fn open_panel(&mut self, content: PanelContent) {
         let started = Instant::now();
+        self.closing_panel = None;
         let Some(taskbar) = self.owner else {
             return;
         };
@@ -1145,6 +1149,14 @@ impl State {
             self.presenter.panel_closed();
             self.panel_closed = Some((panel.content, Instant::now()));
             self.arm_hide_check();
+            self.let_panel_fade(panel);
+        }
+    }
+
+    fn let_panel_fade(&mut self, panel: PanelWindow) {
+        if animations_enabled() && panel.fade_away(&self.glass).is_ok() {
+            self.closing_panel = Some(panel);
+            self.schedule(PANEL_CLOSE_TIMER, PANEL_CLOSE_MS);
         }
     }
 
@@ -1391,6 +1403,7 @@ impl Shell {
             fullscreen: false,
             presenter,
             panel: None,
+            closing_panel: None,
             panel_closed: None,
             hotkey: None,
             recording_hotkey: false,
@@ -1577,6 +1590,7 @@ fn timer_fired(control: HWND, timer: usize) {
         }
         ISLANDS_TIMER => with_state(State::refresh_merge),
         PREVIEW_FADE_TIMER => with_state(State::step_preview_fade),
+        PANEL_CLOSE_TIMER => with_state(|state| state.closing_panel = None),
         _ => {}
     }
 }

@@ -141,6 +141,10 @@ impl PanelWindow {
         self.visual.apply_look(glass, look)
     }
 
+    pub(crate) fn fade_away(&self, glass: &Glass) -> Result<()> {
+        self.visual.animate_close(glass, self.dpi)
+    }
+
     pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
         let hovered = client.and_then(|client| {
             let point = self.to_scene(client);

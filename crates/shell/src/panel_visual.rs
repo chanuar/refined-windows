@@ -35,6 +35,9 @@ const RISE_DIPS: f32 = 8.0;
 const OPEN_DURATION: TimeSpan = TimeSpan {
     duration: 2_200_000,
 };
+const CLOSE_DURATION: TimeSpan = TimeSpan {
+    duration: 1_000_000,
+};
 
 pub(crate) struct PanelVisual {
     _target: DesktopWindowTarget,
@@ -196,6 +199,26 @@ impl PanelVisual {
         rise.SetDuration(duration)?;
         self.root.StartAnimation(&"Opacity".into(), &fade)?;
         self.moving.StartAnimation(&"Offset".into(), &rise)
+    }
+
+    pub(crate) fn animate_close(&self, glass: &Glass, dpi: u32) -> Result<()> {
+        let compositor = &glass.compositor;
+        let easing = compositor
+            .CreateCubicBezierEasingFunction(Vector2::new(0.4, 0.0), Vector2::new(1.0, 1.0))?;
+        let fade = compositor.CreateScalarKeyFrameAnimation()?;
+        fade.InsertKeyFrame(0.0, 1.0)?;
+        fade.InsertKeyFrameWithEasingFunction(1.0, 0.0, &easing)?;
+        fade.SetDuration(CLOSE_DURATION)?;
+        let sink = compositor.CreateVector3KeyFrameAnimation()?;
+        sink.InsertKeyFrame(0.0, Vector3::new(0.0, 0.0, 0.0))?;
+        sink.InsertKeyFrameWithEasingFunction(
+            1.0,
+            Vector3::new(0.0, RISE_DIPS / 2.0 * scale_of(dpi), 0.0),
+            &easing,
+        )?;
+        sink.SetDuration(CLOSE_DURATION)?;
+        self.root.StartAnimation(&"Opacity".into(), &fade)?;
+        self.moving.StartAnimation(&"Offset".into(), &sink)
     }
 }
 
