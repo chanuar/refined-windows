@@ -1,4 +1,4 @@
-use std::io::{BufRead, Write};
+use std::io::{self, BufRead, Write};
 
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -42,7 +42,10 @@ fn initialize_request() -> Value {
 fn send(writer: &mut impl Write, message: &Value) -> Result<(), CodexError> {
     writeln!(writer, "{message}")
         .and_then(|()| writer.flush())
-        .map_err(CodexError::Pipe)
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::BrokenPipe => CodexError::ClosedEarly,
+            _ => CodexError::Pipe(error),
+        })
 }
 
 #[derive(Deserialize)]
@@ -193,18 +196,28 @@ mod tests {
         assert!(matches!(outcome, Err(CodexError::MalformedMessage(_))));
     }
 
+    struct FailingWriter(io::ErrorKind);
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn a_failing_writer_is_a_pipe_error() {
-        struct BrokenPipe;
-        impl Write for BrokenPipe {
-            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::ErrorKind::BrokenPipe.into())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let outcome = request_limits(script(&[INITIALIZE_RESPONSE]), BrokenPipe);
+        let writer = FailingWriter(io::ErrorKind::PermissionDenied);
+        let outcome = request_limits(script(&[INITIALIZE_RESPONSE]), writer);
         assert!(matches!(outcome, Err(CodexError::Pipe(_))));
+    }
+
+    #[test]
+    fn a_pipe_closed_by_the_server_means_it_closed_early() {
+        let writer = FailingWriter(io::ErrorKind::BrokenPipe);
+        let outcome = request_limits(script(&[INITIALIZE_RESPONSE]), writer);
+        assert!(matches!(outcome, Err(CodexError::ClosedEarly)));
     }
 }
