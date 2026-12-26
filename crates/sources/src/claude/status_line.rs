@@ -50,7 +50,7 @@ impl RateLimitWindow {
         Some(UsageWindow {
             used: Percent::new(self.used_percentage?)?,
             length,
-            resets_at: timestamp_from_seconds(self.resets_at?)?,
+            resets_at: self.resets_at.and_then(timestamp_from_seconds),
         })
     }
 }
@@ -87,7 +87,7 @@ mod tests {
         UsageWindow {
             used: Percent::new(used).expect("finite test value"),
             length,
-            resets_at: Timestamp::from_unix_seconds(resets_at),
+            resets_at: Some(Timestamp::from_unix_seconds(resets_at)),
         }
     }
 
@@ -146,14 +146,21 @@ mod tests {
     }
 
     #[test]
-    fn a_window_without_percentage_or_reset_time_is_absent() {
+    fn a_window_needs_a_percentage_but_not_a_reset_time() {
         let limits = parse(
             r#"{"rate_limits":{
                 "five_hour": { "resets_at": 1900003600 },
                 "seven_day": { "used_percentage": 41, "resets_at": null }
             }}"#,
         );
-        assert!(limits.is_empty());
+        assert_eq!(limits.short, None);
+        assert_eq!(
+            limits.weekly,
+            Some(UsageWindow {
+                resets_at: None,
+                ..window(41.0, WEEKLY_WINDOW, 0)
+            })
+        );
     }
 
     #[test]
@@ -162,16 +169,16 @@ mod tests {
             r#"{"rate_limits":{"five_hour":{"used_percentage":1,"resets_at":1900003600.75}}}"#,
         );
         assert_eq!(
-            limits.short.map(|window| window.resets_at),
+            limits.short.and_then(|window| window.resets_at),
             Some(Timestamp::from_unix_seconds(1_900_003_600))
         );
     }
 
     #[test]
-    fn a_reset_time_beyond_exact_seconds_is_absent() {
+    fn a_reset_time_beyond_exact_seconds_is_left_out() {
         let limits =
             parse(r#"{"rate_limits":{"five_hour":{"used_percentage":1,"resets_at":1e300}}}"#);
-        assert_eq!(limits.short, None);
+        assert_eq!(limits.short.map(|window| window.resets_at), Some(None));
     }
 
     #[test]

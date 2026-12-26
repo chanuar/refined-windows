@@ -41,7 +41,7 @@ struct StoredLimits {
 struct StoredWindow {
     used: f64,
     length_seconds: u64,
-    resets_at: i64,
+    resets_at: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -127,7 +127,7 @@ impl From<UsageWindow> for StoredWindow {
         Self {
             used: window.used.value(),
             length_seconds: window.length.as_secs(),
-            resets_at: window.resets_at.unix_seconds(),
+            resets_at: window.resets_at.map(Timestamp::unix_seconds),
         }
     }
 }
@@ -137,7 +137,7 @@ impl StoredWindow {
         Ok(UsageWindow {
             used: Percent::new(self.used).ok_or(InvalidPercent)?,
             length: Duration::from_secs(self.length_seconds),
-            resets_at: Timestamp::from_unix_seconds(self.resets_at),
+            resets_at: self.resets_at.map(Timestamp::from_unix_seconds),
         })
     }
 }
@@ -154,12 +154,15 @@ mod tests {
         let window = UsageWindow {
             used: Percent::new(42.5).expect("finite"),
             length: Duration::from_hours(5),
-            resets_at: Timestamp::from_unix_seconds(1_900_003_600),
+            resets_at: Some(Timestamp::from_unix_seconds(1_900_003_600)),
         };
         Reading::new(
             UsageLimits {
                 short: Some(window),
-                weekly: None,
+                weekly: Some(UsageWindow {
+                    resets_at: None,
+                    ..window
+                }),
             },
             Timestamp::from_unix_seconds(1_900_000_000),
         )

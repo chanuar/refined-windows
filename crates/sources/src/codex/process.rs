@@ -112,8 +112,9 @@ mod tests {
         for window in windows.into_iter().flatten() {
             assert!((0.0..=100.0).contains(&window.used.value()));
             assert!(window.length > Duration::ZERO);
-            assert!(window.resets_at.elapsed_since(now) <= Duration::from_hours(24 * 8));
-            assert!(now.elapsed_since(window.resets_at) <= Duration::from_hours(24));
+            let resets_at = window.resets_at.unwrap_or(now);
+            assert!(resets_at.elapsed_since(now) <= Duration::from_hours(24 * 8));
+            assert!(now.elapsed_since(resets_at) <= Duration::from_hours(24));
         }
         println!(
             "read Codex limits in {} ms (short window present: {}, weekly window present: {})",

@@ -14,7 +14,7 @@ use refined_windows_core::notifications::NotificationCommand;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{Action, Color, ColorMode, Point, Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
-use refined_windows_core::usage::{UsageLimits, UsageWindow, WindowState};
+use refined_windows_core::usage::{Percent, UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter};
 use refined_windows_sources::github::{
     CalendarDate, CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList,
@@ -1136,11 +1136,13 @@ fn window_row(
 ) -> WindowRow {
     let state = window.state_at(now);
     let shown = state.shown_percent().value();
-    let reset = match (state, to_local(window.resets_at)) {
+    let reset = match (state, window.resets_at.and_then(to_local)) {
         (WindowState::Active { time_left, .. }, Some(reset)) => {
             format::reset_text(local, reset, time_left)
         }
         (WindowState::Active { .. }, None) => String::new(),
+        (WindowState::Undated { used }, _) if used == Percent::ZERO => "Sin uso todavía".to_owned(),
+        (WindowState::Undated { .. }, _) => "Sin hora de reinicio".to_owned(),
         (WindowState::Expired, _) => "Reiniciada, pendiente de confirmar".to_owned(),
     };
     WindowRow {
@@ -1402,7 +1404,6 @@ mod tests {
     use std::time::Duration;
 
     use refined_windows_core::scene::Shape;
-    use refined_windows_core::usage::Percent;
     use refined_windows_sources::github::{ActionsSummary, ContributionCalendar, MonthCommits};
 
     use super::*;
@@ -1418,7 +1419,7 @@ mod tests {
         let window = UsageWindow {
             used: Percent::new(used).expect("finite"),
             length: Duration::from_hours(5),
-            resets_at: Timestamp::from_unix_seconds(NOW + resets_in),
+            resets_at: Some(Timestamp::from_unix_seconds(NOW + resets_in)),
         };
         Reading::new(
             UsageLimits {
@@ -1483,6 +1484,29 @@ mod tests {
         let shown = panel(&view);
         assert!(shown.contains(&"0%".to_owned()));
         assert!(shown.contains(&"Reiniciada, pendiente de confirmar".to_owned()));
+    }
+
+    #[test]
+    fn a_window_without_a_reset_time_is_not_replaced_by_the_weekly_one() {
+        let mut reading = limits(0.0, 600, 30);
+        reading.value.weekly = reading.value.short.map(|window| UsageWindow {
+            used: Percent::new(60.0).expect("finite"),
+            ..window
+        });
+        reading.value.short = reading.value.short.map(|window| UsageWindow {
+            resets_at: None,
+            ..window
+        });
+        let mut view = View::default();
+        view.apply(Update::Claude(reading));
+        let pill = view
+            .limits_pill(now(), &Palette::dark(), &FixedWidthText)
+            .expect("pill");
+        assert_eq!(
+            pill.name,
+            "Límites de uso: Codex sin datos, Claude 0 por ciento"
+        );
+        assert!(panel(&view).contains(&"Sin uso todavía".to_owned()));
     }
 
     #[test]

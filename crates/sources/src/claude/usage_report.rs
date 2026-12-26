@@ -27,7 +27,7 @@ pub struct LocalReset {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReportedWindow {
     pub used: Percent,
-    pub resets: LocalReset,
+    pub resets: Option<LocalReset>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -95,10 +95,10 @@ impl CommandOutput {
 fn parse_window(details: &str) -> Option<ReportedWindow> {
     let mut parts = details.split(MIDDLE_DOT).map(str::trim);
     let used = parse_used(parts.next()?)?;
-    let resets = parts.find_map(|part| strip_prefix_ignoring_case(part, "resets "))?;
+    let resets = parts.find_map(|part| strip_prefix_ignoring_case(part, "resets "));
     Some(ReportedWindow {
         used,
-        resets: parse_reset(resets)?,
+        resets: resets.and_then(parse_reset),
     })
 }
 
@@ -193,7 +193,7 @@ mod tests {
     fn window(used: f64, month: u8, day: u8, hour: u8, minute: u8) -> ReportedWindow {
         ReportedWindow {
             used: Percent::new(used).expect("finite test value"),
-            resets: LocalReset {
+            resets: Some(LocalReset {
                 date: Some(MonthDay {
                     month,
                     day,
@@ -201,7 +201,7 @@ mod tests {
                 }),
                 hour,
                 minute,
-            },
+            }),
         }
     }
 
@@ -212,7 +212,7 @@ mod tests {
     fn session_reset(reset: &str) -> Option<LocalReset> {
         parse_usage_text(&session_line(reset))
             .session
-            .map(|window| window.resets)
+            .and_then(|window| window.resets)
     }
 
     fn output(num_turns: &str, cost: &str, result: &str) -> Vec<u8> {
@@ -304,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn impossible_times_and_dates_leave_the_window_absent() {
+    fn impossible_times_and_dates_leave_the_window_without_a_reset() {
         for reset in [
             "Dec 26, 13pm",
             "Dec 26, 0am",
@@ -328,10 +328,16 @@ mod tests {
     }
 
     #[test]
-    fn a_line_without_a_reset_is_absent() {
+    fn a_line_without_a_reset_keeps_its_percentage() {
         let report =
             parse_usage_text("Current session: 0% used\nCurrent week (all models): 4% used");
-        assert!(report.is_empty());
+        let undated = |used| {
+            Some(ReportedWindow {
+                used: Percent::new(used).expect("finite test value"),
+                resets: None,
+            })
+        };
+        assert_eq!((report.session, report.week), (undated(0.0), undated(4.0)));
     }
 
     #[test]

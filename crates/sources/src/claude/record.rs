@@ -71,7 +71,7 @@ struct StoredRecord {
 #[derive(Serialize, Deserialize)]
 struct StoredWindow {
     used_percentage: f64,
-    resets_at: i64,
+    resets_at: Option<i64>,
 }
 
 struct InvalidStoredWindow;
@@ -80,7 +80,7 @@ impl From<UsageWindow> for StoredWindow {
     fn from(window: UsageWindow) -> Self {
         Self {
             used_percentage: window.used.value(),
-            resets_at: window.resets_at.unix_seconds(),
+            resets_at: window.resets_at.map(Timestamp::unix_seconds),
         }
     }
 }
@@ -99,7 +99,7 @@ impl StoredWindow {
         Ok(UsageWindow {
             used: Percent::new(self.used_percentage).ok_or(InvalidStoredWindow)?,
             length,
-            resets_at: Timestamp::from_unix_seconds(self.resets_at),
+            resets_at: self.resets_at.map(Timestamp::from_unix_seconds),
         })
     }
 }
@@ -114,7 +114,7 @@ mod tests {
         UsageWindow {
             used: Percent::new(used).expect("finite test value"),
             length,
-            resets_at: Timestamp::from_unix_seconds(resets_at),
+            resets_at: Some(Timestamp::from_unix_seconds(resets_at)),
         }
     }
 
