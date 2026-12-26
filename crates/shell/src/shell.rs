@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
-use refined_windows_core::dock::{DockCommand, DockPreview, DockSpace};
+use refined_windows_core::dock::{DockCommand, DockPreview, DockSpace, on_right_click};
 use refined_windows_core::hotkey::{Hotkey, Modifiers};
 use refined_windows_core::layout::{
     BandSpacing, Dpi, PillRequest, Rect, above_band, at_band_end, centered_in_band,
@@ -1010,14 +1010,23 @@ impl State {
 
     fn pill_menu(&mut self, sender: WPARAM, lparam: LPARAM) {
         if let Some(dock) = self.dock_sent(sender) {
+            let client = client_point(lparam);
+            let window = self.dock_window(dock);
+            let point = window.and_then(|window| window.scene_point(client));
+            let command = match window.and_then(|window| window.action_at(client)) {
+                Some(Action::Dock(command)) => on_right_click(&command),
+                _ => None,
+            };
             self.menu_dock = dock;
-            self.dock_menu_point = self
-                .dock_window(dock)
-                .and_then(|window| window.scene_point(client_point(lparam)));
+            self.dock_menu_point = point;
             self.hover_point = None;
             self.cancel(PREVIEW_SHOW_TIMER);
             self.hide_preview();
             self.close_panel();
+            if let Some(command) = command {
+                self.perform(&Action::Dock(command));
+                return;
+            }
             self.open_panel(PanelContent::DockMenu);
             return;
         }

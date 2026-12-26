@@ -1,10 +1,14 @@
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-    VIRTUAL_KEY, VK_A, VK_LWIN, VK_N,
+    VIRTUAL_KEY, VK_A, VK_LWIN, VK_N, VK_X,
 };
 
 pub(crate) fn open_start() {
     press(&[VK_LWIN]);
+}
+
+pub(crate) fn open_start_tools() {
+    press(&[VK_LWIN, VK_X]);
 }
 
 pub(crate) fn open_quick_settings() {

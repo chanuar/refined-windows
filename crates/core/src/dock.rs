@@ -104,6 +104,7 @@ pub enum DockCommand {
     Activate(WindowId),
     Minimize(WindowId),
     OpenStart,
+    OpenStartTools,
     OpenQuickSettings,
     OpenNotifications,
     OpenTaskManager,
@@ -195,6 +196,13 @@ pub fn keep_what_fits(items: &mut Vec<DockItem>, limit: usize) {
             })
             .unwrap_or(items.len() - 1);
         items.remove(dropped);
+    }
+}
+
+pub const fn on_right_click(command: &DockCommand) -> Option<DockCommand> {
+    match command {
+        DockCommand::OpenStart => Some(DockCommand::OpenStartTools),
+        _ => None,
     }
 }
 
@@ -497,6 +505,19 @@ mod tests {
         assert_eq!(
             on_click(&item(&[4, 5, 6]), Some(WindowId(6))),
             DockCommand::Activate(WindowId(4))
+        );
+    }
+
+    #[test]
+    fn a_right_click_on_start_opens_its_tools_and_apps_keep_their_menu() {
+        assert_eq!(
+            on_right_click(&DockCommand::OpenStart),
+            Some(DockCommand::OpenStartTools)
+        );
+        assert_eq!(on_right_click(&DockCommand::Activate(WindowId(1))), None);
+        assert_eq!(
+            on_right_click(&DockCommand::Launch(AppId::new("editor"))),
+            None
         );
     }
 
