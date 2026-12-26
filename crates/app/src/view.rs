@@ -21,7 +21,7 @@ use refined_windows_sources::github::{
     WorkflowRun,
 };
 
-use crate::data_thread::{LimitsPanel, Update};
+use crate::data_thread::{Demand, Update};
 use crate::format;
 use crate::github_panel::{
     GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
@@ -85,7 +85,7 @@ pub(crate) struct AppPresenter<C> {
     alerts: AlertMemory,
     alerts_path: Option<PathBuf>,
     timings_path: Option<PathBuf>,
-    limits_panel: Option<Arc<LimitsPanel>>,
+    demand: Option<Arc<Demand>>,
     guard: TaskbarGuard,
     dock: TaskbarDock,
     status_area: StatusArea,
@@ -114,7 +114,7 @@ impl<C: Clock> AppPresenter<C> {
             alerts: AlertMemory::default(),
             alerts_path: None,
             timings_path: None,
-            limits_panel: None,
+            demand: None,
             guard: TaskbarGuard::default(),
             dock: TaskbarDock::default(),
             status_area: StatusArea::default(),
@@ -128,9 +128,19 @@ impl<C: Clock> AppPresenter<C> {
         self
     }
 
-    pub(crate) fn with_limits_panel(mut self, limits_panel: Arc<LimitsPanel>) -> Self {
-        self.limits_panel = Some(limits_panel);
+    pub(crate) fn with_demand(mut self, demand: Arc<Demand>) -> Self {
+        self.demand = Some(demand);
+        self.share_demand();
         self
+    }
+
+    fn share_demand(&self) {
+        if let Some(demand) = &self.demand {
+            demand.set_shown(
+                self.shows(LIMITS_PILL) || self.settings.usage_alerts,
+                self.shows(GITHUB_PILL),
+            );
+        }
     }
 
     pub(crate) fn with_guard(mut self, guard: TaskbarGuard) -> Self {
@@ -274,6 +284,7 @@ impl<C: Clock> AppPresenter<C> {
 
     fn save_settings(&self) {
         let _sent = self.saver.send(self.settings.clone());
+        self.share_demand();
     }
 
     fn settings_panel(&self) -> SettingsPanel {
@@ -456,14 +467,14 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn panel_closed(&mut self) {
-        if let Some(limits_panel) = &self.limits_panel {
-            limits_panel.set_open(false);
+        if let Some(demand) = &self.demand {
+            demand.set_limits_panel_open(false);
         }
     }
 
     fn panel_opened(&mut self, pill: Option<usize>, elapsed: std::time::Duration) {
-        if let Some(limits_panel) = &self.limits_panel {
-            limits_panel.set_open(pill == Some(LIMITS_PILL));
+        if let Some(demand) = &self.demand {
+            demand.set_limits_panel_open(pill == Some(LIMITS_PILL));
         }
         let Some(path) = self.timings_path.clone() else {
             return;
