@@ -27,8 +27,9 @@ fn scale_of(dpi: Dpi) -> f32 {
 }
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Pill");
-const HIGHLIGHT_INSET_DIPS: f32 = 2.0;
+const HIGHLIGHT_INSET_DIPS: f32 = 3.0;
 const HIGHLIGHT_RADIUS_DIPS: f32 = 6.0;
+const CAPSULE_MAX_HEIGHT_DIPS: f32 = 48.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Placement {
@@ -143,7 +144,8 @@ impl PillWindow {
             let corner = self.visual.shape().corner_dips(scene.size.height);
             (inside.then_some(whole)?, corner.max(HIGHLIGHT_RADIUS_DIPS))
         } else {
-            (scene.hit(point)?.area, HIGHLIGHT_RADIUS_DIPS)
+            let area = scene.hit(point)?.area;
+            (area, highlight_radius(area))
         };
         let (origin_x, origin_y) = self.scene_origin()?;
         let scale = scale_of(placement.dpi);
@@ -322,4 +324,29 @@ extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     }
     // SAFETY: the arguments are passed through unchanged from the system.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+fn highlight_radius(area: Area) -> f32 {
+    if area.height <= CAPSULE_MAX_HEIGHT_DIPS {
+        area.height.min(area.width) / 2.0
+    } else {
+        HIGHLIGHT_RADIUS_DIPS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_sized_areas_get_a_capsule() {
+        let icon = Area::new(0.0, 0.0, 44.0, 40.0);
+        assert!((highlight_radius(icon) - 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn larger_areas_keep_small_corners() {
+        let card = Area::new(0.0, 0.0, 208.0, 150.0);
+        assert!((highlight_radius(card) - HIGHLIGHT_RADIUS_DIPS).abs() < 0.01);
+    }
 }
