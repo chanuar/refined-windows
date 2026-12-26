@@ -128,6 +128,15 @@ pub fn at_band_end(band: Rect, dpi: Dpi, spacing: BandSpacing, width: u32) -> Re
     }
 }
 
+pub fn touches_band(window: Rect, band: Rect) -> bool {
+    window.width() > 0
+        && window.height() > 0
+        && window.left < band.right
+        && window.right > band.left
+        && window.top < band.top
+        && window.bottom >= band.top
+}
+
 const POPUP_GAP: u32 = 8;
 const POPUP_MARGIN: u32 = 8;
 
@@ -224,6 +233,22 @@ mod tests {
         let dock = centered_in_band(BAND_1440P, Dpi::new(120), BandSpacing::DEFAULT, 400);
         assert_eq!(dock.width(), 500);
         assert_eq!(dock.left, 1030);
+    }
+
+    #[test]
+    fn a_window_touches_the_band_when_its_bottom_reaches_it() {
+        let window = |left, top, right, bottom| Rect {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        assert!(touches_band(window(0, 0, 2560, 1392), BAND_1440P));
+        assert!(touches_band(window(300, 900, 900, 1430), BAND_1440P));
+        assert!(!touches_band(window(300, 200, 900, 1391), BAND_1440P));
+        assert!(!touches_band(window(-1920, 0, 0, 1440), BAND_1440P));
+        assert!(!touches_band(window(300, 1400, 900, 1440), BAND_1440P));
+        assert!(!touches_band(window(300, 1000, 300, 1440), BAND_1440P));
     }
 
     #[test]

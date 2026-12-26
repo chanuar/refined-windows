@@ -14,11 +14,11 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DeregisterShellHookWindow,
-    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, FindWindowW, KillTimer, OBJID_WINDOW,
-    PostMessageW, PostQuitMessage, RegisterShellHookWindow, RegisterWindowMessageW, SetTimer,
-    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST,
-    WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, FindWindowW,
+    KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterShellHookWindow,
+    RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -37,12 +37,13 @@ use crate::appearance::{Look, Material};
 use crate::band_window::BandWindow;
 use crate::control::{
     self, WM_DOCK_CHANGED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER,
-    WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_TASKBAR_SHOWN,
+    WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
 use crate::glass::{Glass, PillShape, STANDARD_DPI};
 use crate::notifier::{Notifier, WM_WAKE};
+use crate::panel_visual::animations_enabled;
 use crate::panel_window::{Anchor, Click, PanelContent, PanelWindow, client_point};
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
@@ -51,6 +52,7 @@ use crate::taskbar::{self, HiddenTaskbar};
 use crate::win32::{
     is_foreground, module_instance, open_in_browser, register_class, run_message_loop, window_title,
 };
+use crate::window_contact::any_window_touches;
 
 const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
@@ -62,6 +64,24 @@ const PREVIEW_SHOW_TIMER: usize = 4;
 const PREVIEW_SHOW_MS: u32 = 450;
 const PREVIEW_HIDE_TIMER: usize = 5;
 const PREVIEW_HIDE_MS: u32 = 300;
+const ISLANDS_TIMER: usize = 6;
+const ISLANDS_DELAY_MS: u32 = 40;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BandMode {
+    Merged,
+    Islands,
+}
+
+impl BandMode {
+    const fn from_merged(merged: bool) -> Self {
+        if merged { Self::Merged } else { Self::Islands }
+    }
+
+    const fn merged(self) -> bool {
+        matches!(self, Self::Merged)
+    }
+}
 const SHELL_WINDOW_CREATED: usize = 1;
 const SHELL_WINDOW_DESTROYED: usize = 2;
 const SHELL_WINDOW_ACTIVATED: usize = 4;
@@ -101,6 +121,8 @@ struct State {
     hover_point: Option<Point>,
     status: Option<PillWindow>,
     status_view: Option<PillView>,
+    band_mode: BandMode,
+    islands_hook: Option<EventHook>,
     flashing: Vec<u64>,
     titles: HashMap<u64, String>,
     dock_hooks: Vec<EventHook>,
@@ -180,6 +202,7 @@ impl State {
                 None => pill.hide(),
             }
         }
+        self.sync_islands();
         self.place_dock();
         self.place_status();
         if let Some(content) = reopen {
@@ -201,9 +224,63 @@ impl State {
             dock.set_view(self.dock_view.as_ref());
         }
         self.place_dock();
+        self.refresh_merge();
         if self.preview_anchor().is_some() {
             self.show_preview();
         }
+    }
+
+    fn band_shape(&self) -> PillShape {
+        if self.band_mode.merged() {
+            PillShape::Flat
+        } else {
+            PillShape::Round
+        }
+    }
+
+    fn wants_merged(&self) -> bool {
+        !self.presenter.taskbar_islands()
+            || taskbar::primary_band().is_none_or(|band| any_window_touches(band.rect))
+    }
+
+    fn sync_islands(&mut self) {
+        let islands = self.band_window.is_some() && self.presenter.taskbar_islands();
+        if islands && self.islands_hook.is_none() {
+            self.islands_hook =
+                EventHook::install(EVENT_OBJECT_LOCATIONCHANGE, 0, Some(on_window_moved));
+        } else if !islands {
+            self.islands_hook = None;
+        }
+        self.refresh_merge();
+    }
+
+    fn refresh_merge(&mut self) {
+        if self.band_window.is_none() {
+            return;
+        }
+        let merged = self.wants_merged();
+        if merged == self.band_mode.merged() {
+            return;
+        }
+        self.band_mode = BandMode::from_merged(merged);
+        if let Some(band_window) = &self.band_window {
+            let _faded = band_window.fade(&self.glass, merged, animations_enabled());
+        }
+        let shape = self.band_shape();
+        for pill in self
+            .pills
+            .iter_mut()
+            .chain(self.dock.as_mut())
+            .chain(self.status.as_mut())
+        {
+            let _shaped = pill.set_shape(shape);
+        }
+        if let Some(look) = self.look {
+            for pill in self.pills.iter().chain(&self.dock).chain(&self.status) {
+                let _applied = pill.apply_look(&self.glass, look);
+            }
+        }
+        self.lay_out_pills();
     }
 
     fn refresh_status(&mut self) {
@@ -326,7 +403,6 @@ impl State {
     }
 
     fn preview_timer_fired(&mut self, timer: usize) {
-        self.cancel(timer);
         if timer == PREVIEW_SHOW_TIMER {
             self.show_preview();
         } else {
@@ -814,6 +890,8 @@ impl State {
         self.hover_point = None;
         self.status = None;
         self.status_view = None;
+        self.islands_hook = None;
+        self.band_mode = BandMode::Merged;
         self.dock = None;
         self.dock_view = None;
         self.taskbar_show_hook = None;
@@ -829,7 +907,7 @@ impl State {
         } else {
             taskbar
         };
-        let flat = self.band_window.is_some();
+        let flat = self.band_window.is_some() && self.band_mode.merged();
         let created: Result<Vec<_>> = self
             .views
             .iter()
@@ -855,17 +933,19 @@ impl State {
             return taskbar;
         };
         let pill_owner = band_window.hwnd();
+        self.band_mode = BandMode::from_merged(self.wants_merged());
+        let _faded = band_window.fade(&self.glass, self.band_mode.merged(), false);
         self.band_window = Some(band_window);
         let hidden = HiddenTaskbar::hide(taskbar);
         self.taskbar_show_hook =
             EventHook::install(EVENT_OBJECT_SHOW, hidden.process(), Some(on_window_shown));
         self.hidden_taskbar = Some(hidden);
         if let Ok(mut dock) = PillWindow::create(self.instance, pill_owner, &self.glass) {
-            let _shaped = dock.set_shape(PillShape::Flat);
+            let _shaped = dock.set_shape(self.band_shape());
             self.dock = Some(dock);
         }
         if let Ok(mut status) = PillWindow::create(self.instance, pill_owner, &self.glass) {
-            let _shaped = status.set_shape(PillShape::Flat);
+            let _shaped = status.set_shape(self.band_shape());
             self.status = Some(status);
         }
         self.preview = PreviewWindow::create(self.instance, pill_owner, &self.glass).ok();
@@ -962,6 +1042,8 @@ impl Shell {
             hover_point: None,
             status: None,
             status_view: None,
+            band_mode: BandMode::Merged,
+            islands_hook: None,
             flashing: Vec::new(),
             titles: HashMap::new(),
             dock_hooks: Vec::new(),
@@ -1121,6 +1203,37 @@ extern "system" fn on_dock_event(
     }
 }
 
+extern "system" fn on_window_moved(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _window: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object == OBJID_WINDOW.0 && child == 0 {
+        control::post(WM_WINDOW_MOVED, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn timer_fired(control: HWND, timer: usize) {
+    if timer != TICK_TIMER {
+        // SAFETY: `control` is this thread's window; every other timer fires once.
+        let _killed = unsafe { KillTimer(Some(control), timer) };
+    }
+    match timer {
+        TICK_TIMER => with_state(State::tick),
+        DOCK_TIMER => with_state(State::refresh_dock),
+        RELAYOUT_TIMER => with_state(State::relayout),
+        PREVIEW_SHOW_TIMER | PREVIEW_HIDE_TIMER => {
+            with_state(|state| state.preview_timer_fired(timer));
+        }
+        ISLANDS_TIMER => with_state(State::refresh_merge),
+        _ => {}
+    }
+}
+
 fn schedule_dock_refresh(control: HWND) {
     // SAFETY: `control` is this thread's window; a repeated call just restarts the timer.
     unsafe { SetTimer(Some(control), DOCK_TIMER, DOCK_DELAY_MS, None) };
@@ -1165,24 +1278,13 @@ extern "system" fn control_proc(
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == TICK_TIMER => {
-            with_state(State::tick);
+        WM_TIMER => {
+            timer_fired(hwnd, wparam.0);
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == DOCK_TIMER => {
-            // SAFETY: the timer was set on this window by `schedule_dock_refresh`.
-            let _killed = unsafe { KillTimer(Some(hwnd), DOCK_TIMER) };
-            with_state(State::refresh_dock);
-            LRESULT(0)
-        }
-        WM_TIMER if wparam.0 == RELAYOUT_TIMER => {
-            // SAFETY: the timer was set on this window by `schedule_relayout`.
-            let _killed = unsafe { KillTimer(Some(hwnd), RELAYOUT_TIMER) };
-            with_state(State::relayout);
-            LRESULT(0)
-        }
-        WM_TIMER if wparam.0 == PREVIEW_SHOW_TIMER || wparam.0 == PREVIEW_HIDE_TIMER => {
-            with_state(|state| state.preview_timer_fired(wparam.0));
+        WM_WINDOW_MOVED => {
+            // SAFETY: `hwnd` is the control window; setting the timer again only restarts it.
+            unsafe { SetTimer(Some(hwnd), ISLANDS_TIMER, ISLANDS_DELAY_MS, None) };
             LRESULT(0)
         }
         WM_PILL_HOVER => {

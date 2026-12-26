@@ -239,6 +239,7 @@ impl<C: Clock> AppPresenter<C> {
             start_with_windows: self.settings.start_with_windows,
             usage_alerts: self.settings.usage_alerts,
             own_taskbar: self.settings.own_taskbar,
+            taskbar_islands: self.settings.taskbar_islands,
             pills: PILL_SWITCHES
                 .iter()
                 .map(|&(pill, id, label)| PillSwitch {
@@ -285,6 +286,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
 
     fn own_taskbar(&self) -> bool {
         self.settings.own_taskbar
+    }
+
+    fn taskbar_islands(&self) -> bool {
+        self.settings.own_taskbar && self.settings.taskbar_islands
     }
 
     fn dock(&mut self, metrics: &dyn TextMetrics, flashing: &[u64]) -> Option<PillView> {
@@ -348,6 +353,9 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 if self.settings.own_taskbar {
                     self.guard.start();
                 }
+            }
+            Preference::TaskbarIslands => {
+                self.settings.taskbar_islands = !self.settings.taskbar_islands;
             }
             Preference::ShowPill(pill) => {
                 if let Some((_, id, _)) = PILL_SWITCHES.iter().find(|(index, _, _)| *index == pill)

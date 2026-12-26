@@ -6,10 +6,15 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent on or off setting in the file"
+)]
 pub(crate) struct Settings {
     pub(crate) start_with_windows: bool,
     pub(crate) usage_alerts: bool,
     pub(crate) own_taskbar: bool,
+    pub(crate) taskbar_islands: bool,
     pub(crate) hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
     pub(crate) pinned_apps: Option<Vec<String>>,
@@ -21,6 +26,7 @@ impl Default for Settings {
             start_with_windows: false,
             usage_alerts: true,
             own_taskbar: false,
+            taskbar_islands: false,
             hotkey: Hotkey::DEFAULT.to_string(),
             hidden_pills: Vec::new(),
             pinned_apps: None,
@@ -73,10 +79,11 @@ impl Settings {
                 format!("pinned_apps = [{}]\n", pinned.join(", "))
             });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
+            self.taskbar_islands,
             quoted(&self.hotkey),
             hidden.join(", ")
         )
@@ -129,6 +136,7 @@ mod tests {
             start_with_windows: true,
             usage_alerts: false,
             own_taskbar: true,
+            taskbar_islands: true,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
             hidden_pills: Vec::new(),
             pinned_apps: Some(vec![

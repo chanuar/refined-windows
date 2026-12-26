@@ -16,6 +16,7 @@ mod shell;
 mod taskbar;
 mod text;
 mod win32;
+mod window_contact;
 
 pub use appearance::Material;
 pub use notifier::Notifier;
