@@ -1091,6 +1091,11 @@ impl State {
         self.open_panel(PanelContent::BandMenu);
     }
 
+    fn display_changed(&mut self) {
+        self.close_panel();
+        self.band_click = None;
+    }
+
     fn band_click_at(&self, sender: WPARAM, client_x: i32) -> Option<BandClick> {
         let window = self
             .band_window
@@ -2017,7 +2022,7 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
-            with_state(State::close_panel);
+            with_state(State::display_changed);
             schedule_relayout(hwnd);
             // SAFETY: `hwnd` is the control window; setting the timer again only restarts it.
             unsafe { SetTimer(Some(hwnd), DISPLAY_SETTLE_TIMER, DISPLAY_SETTLE_MS, None) };
