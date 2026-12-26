@@ -92,6 +92,7 @@ pub(crate) struct AppPresenter<C> {
     dock: TaskbarDock,
     status_area: StatusArea,
     pins_loaded: bool,
+    settings_file_broken: bool,
     palette: Palette,
 }
 
@@ -121,6 +122,7 @@ impl<C: Clock> AppPresenter<C> {
             dock: TaskbarDock::default(),
             status_area: StatusArea::default(),
             pins_loaded: false,
+            settings_file_broken: false,
             palette: Palette::default(),
         }
     }
@@ -147,6 +149,11 @@ impl<C: Clock> AppPresenter<C> {
 
     pub(crate) fn with_guard(mut self, guard: TaskbarGuard) -> Self {
         self.guard = guard;
+        self
+    }
+
+    pub(crate) fn with_broken_settings_file(mut self, broken: bool) -> Self {
+        self.settings_file_broken = broken;
         self
     }
 
@@ -283,7 +290,9 @@ impl<C: Clock> AppPresenter<C> {
         self.pins_loaded = true;
         if self.settings.pinned_apps.is_none() {
             self.settings.pinned_apps = Some(pinned_apps::windows_pins());
-            self.save_settings();
+            if !self.settings_file_broken {
+                self.save_settings();
+            }
         }
         self.dock
             .set_pins(self.settings.pinned_apps.as_deref().unwrap_or_default());
