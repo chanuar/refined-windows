@@ -368,6 +368,13 @@ impl<C: Clock> AppPresenter<C> {
         self.save_pins();
     }
 
+    fn reorder(&mut self, dock: usize, moved: &AppId, onto: &AppId) {
+        if let Some(pins) = self.dock.reorder(dock, moved, onto) {
+            self.settings.pinned_apps = Some(pins);
+            self.save_settings();
+        }
+    }
+
     fn save_pins(&mut self) {
         self.save_settings();
         self.dock
@@ -588,6 +595,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             match command {
                 DockCommand::Pin(app) => self.pin(app),
                 DockCommand::Unpin(app) => self.unpin(app),
+                DockCommand::Reorder { dock, moved, onto } => self.reorder(*dock, moved, onto),
                 _ => self.dock.run(command),
             }
             return;

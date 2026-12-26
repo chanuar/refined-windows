@@ -5,6 +5,7 @@ use refined_windows_core::dock::{
     AppId, DockCommand, DockItem, DockMenu, DockPreview, DockSpace, DockWindow, WindowId,
     WindowOrder, dock_items, keep_what_fits, split_by_monitor,
 };
+use refined_windows_core::dock_order::{AppOrder, reorder};
 use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Area, Point, Scene, TextMetrics};
 
@@ -30,8 +31,10 @@ struct ShownDock {
 #[derive(Default)]
 pub(crate) struct TaskbarDock {
     order: WindowOrder,
+    app_order: AppOrder,
     icons: AppIcons,
     pinned: Vec<PinnedApp>,
+    pin_order: Vec<String>,
     imported_pins: Option<Vec<String>>,
     sources: HashMap<AppId, AppSource>,
     shown: Vec<ShownDock>,
@@ -47,6 +50,7 @@ impl TaskbarDock {
     }
 
     pub(crate) fn set_pins(&mut self, launches: &[String]) {
+        self.pin_order = launches.to_vec();
         self.load(|| Request::Pins(launches.to_vec()));
     }
 
@@ -80,12 +84,59 @@ impl TaskbarDock {
 
     fn accept(&mut self, loaded: Loaded) {
         match loaded {
-            Loaded::Pins(pinned) => self.pinned = pinned,
+            Loaded::Pins(pinned) => {
+                self.pinned = pinned;
+                self.sort_pins();
+            }
             Loaded::ImportedPins(launches, pinned) => {
                 self.pinned = pinned;
+                self.pin_order.clone_from(&launches);
                 self.imported_pins = Some(launches);
             }
             other => self.icons.accept(other),
+        }
+    }
+
+    fn sort_pins(&mut self) {
+        let order = &self.pin_order;
+        self.pinned.sort_by_key(|pinned| {
+            order
+                .iter()
+                .position(|launch| *launch == pinned.launch)
+                .unwrap_or(order.len())
+        });
+    }
+
+    pub(crate) fn reorder(
+        &mut self,
+        dock: usize,
+        moved: &AppId,
+        onto: &AppId,
+    ) -> Option<Vec<String>> {
+        let visible: Vec<AppId> = self
+            .shown
+            .get(dock)?
+            .items
+            .iter()
+            .map(|item| item.app.clone())
+            .collect();
+        match (self.pinned_launch(moved), self.pinned_launch(onto)) {
+            (Some(moved), Some(onto)) => {
+                let visible: Vec<String> = visible
+                    .iter()
+                    .filter_map(|app| self.pinned_launch(app))
+                    .collect();
+                let reordered = reorder(&mut self.pin_order, &moved, &onto, |launch| {
+                    visible.contains(launch)
+                });
+                self.sort_pins();
+                reordered.then(|| self.pin_order.clone())
+            }
+            (None, None) => {
+                self.app_order.reorder(moved, onto, &visible);
+                None
+            }
+            _ => None,
         }
     }
 
@@ -121,8 +172,8 @@ impl TaskbarDock {
             })
             .collect();
         let placed = self
-            .order
-            .arrange(windows)
+            .app_order
+            .arrange(self.order.arrange(windows))
             .into_iter()
             .map(|window| (monitor_of.get(&window.id).copied().flatten(), window))
             .collect();
@@ -240,7 +291,7 @@ impl TaskbarDock {
                     open_windows::close(window);
                 }
             }
-            DockCommand::Pin(_) | DockCommand::Unpin(_) => {}
+            DockCommand::Pin(_) | DockCommand::Unpin(_) | DockCommand::Reorder { .. } => {}
         }
     }
 
@@ -346,6 +397,88 @@ mod tests {
             user_model_id: user_model_id.map(str::to_owned),
             executable: executable.map(PathBuf::from),
         }
+    }
+
+    fn launches(names: &[&str]) -> Vec<String> {
+        names
+            .iter()
+            .map(|name| format!(r"C:\Apps\{name}.exe"))
+            .collect()
+    }
+
+    fn app(name: &str) -> AppId {
+        AppId::new(&format!(r"C:\Apps\{name}.exe"))
+    }
+
+    fn shown(apps: &[&str]) -> ShownDock {
+        ShownDock {
+            items: apps
+                .iter()
+                .map(|name| DockItem {
+                    app: app(name),
+                    pinned: true,
+                    windows: Vec::new(),
+                    active: false,
+                    flashing: false,
+                })
+                .collect(),
+            row: SlotRow::fitting(apps.len(), 2_250),
+        }
+    }
+
+    fn pinned_launches(dock: &TaskbarDock) -> Vec<String> {
+        dock.pinned.iter().map(|pin| pin.launch.clone()).collect()
+    }
+
+    fn dock_with(pins: &[&str], visible: &[&str]) -> TaskbarDock {
+        let mut dock = TaskbarDock::default();
+        dock.set_pins(&launches(pins));
+        dock.shown = vec![shown(pins), shown(visible)];
+        dock
+    }
+
+    #[test]
+    fn reordering_pins_keeps_the_ones_without_room() {
+        let mut dock = dock_with(&["a", "b", "x", "c"], &["a", "b", "c"]);
+        let saved = dock.reorder(1, &app("a"), &app("c")).expect("a new order");
+        assert_eq!(saved, launches(&["b", "c", "a", "x"]));
+        assert_eq!(pinned_launches(&dock), saved);
+    }
+
+    #[test]
+    fn pins_that_cannot_be_read_stay_in_the_settings() {
+        let mut dock = TaskbarDock::default();
+        let missing = r"C:\Missing\gone.lnk".to_owned();
+        let mut pins = launches(&["a", "b"]);
+        pins.insert(1, missing.clone());
+        dock.pin_order.clone_from(&pins);
+        dock.accept(Loaded::Pins(pinned_apps::resolve_all(&launches(&[
+            "a", "b",
+        ]))));
+        dock.shown = vec![shown(&["a", "b"])];
+        let saved = dock.reorder(0, &app("b"), &app("a")).expect("a new order");
+        let [a, b] = <[String; 2]>::try_from(launches(&["a", "b"])).expect("two pins");
+        assert_eq!(saved, [b, a, missing]);
+    }
+
+    #[test]
+    fn pins_loaded_late_keep_the_new_order() {
+        let mut dock = dock_with(&["a", "b", "c"], &[]);
+        let late = Loaded::Pins(dock.pinned.clone());
+        dock.reorder(0, &app("c"), &app("a")).expect("a new order");
+        dock.accept(late);
+        assert_eq!(pinned_launches(&dock), launches(&["c", "a", "b"]));
+    }
+
+    #[test]
+    fn an_open_app_never_changes_the_saved_pins() {
+        let mut dock = dock_with(&["a", "b"], &[]);
+        dock.shown[0].items.extend(shown(&["y", "z"]).items);
+        for (moved, onto) in [("y", "z"), ("y", "a"), ("a", "y"), ("a", "a")] {
+            assert_eq!(dock.reorder(0, &app(moved), &app(onto)), None);
+        }
+        assert_eq!(dock.reorder(7, &app("a"), &app("b")), None);
+        assert_eq!(pinned_launches(&dock), launches(&["a", "b"]));
     }
 
     #[test]
