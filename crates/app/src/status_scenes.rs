@@ -9,12 +9,16 @@ use crate::pill_scenes::PILL_HEIGHT;
 use crate::status_area::{Network, Volume};
 use crate::theme::{Palette, icon_style, style};
 
-const PADDING_X: f32 = 10.0;
+const PADDING_X: f32 = 14.0;
 const ICON_SIZE: f32 = 15.0;
 const ICON_GAP: f32 = 12.0;
 const GROUP_GAP: f32 = 16.0;
-const TEXT_SIZE: f32 = 12.0;
-const LINE_GAP: f32 = 1.0;
+const TIME_SIZE: f32 = 12.5;
+const DATE_SIZE: f32 = 11.0;
+const LINE_GAP: f32 = 0.0;
+const CAPSULE_ALPHA: u8 = 22;
+const DIVIDER_ALPHA: u8 = 46;
+const DIVIDER_HEIGHT: f32 = 16.0;
 const WIRELESS: char = '\u{E701}';
 const WIRED: char = '\u{E839}';
 const OFFLINE: char = '\u{F384}';
@@ -45,12 +49,15 @@ pub(crate) fn status_scene(
         .iter()
         .map(|icon| metrics.measure(icon, icon_style))
         .collect();
-    let text_style = style(TEXT_SIZE, Weight::Regular, palette.text());
-    let lines = [
-        format::clock(reading.now),
-        format::numeric_date(reading.now),
+    let line_styles = [
+        style(TIME_SIZE, Weight::Semibold, palette.text()),
+        style(DATE_SIZE, Weight::Regular, palette.secondary()),
     ];
-    let line_sizes = lines.clone().map(|line| metrics.measure(&line, text_style));
+    let lines = [format::clock(reading.now), format::short_date(reading.now)];
+    let line_sizes = [
+        metrics.measure(&lines[0], line_styles[0]),
+        metrics.measure(&lines[1], line_styles[1]),
+    ];
     let column = line_sizes.iter().map(|size| size.width).fold(0.0, f32::max);
     let icons_width = icon_sizes.iter().map(|size| size.width).sum::<f32>()
         + ICON_GAP * (count_of(icons.len()) - 1.0).max(0.0);
@@ -59,6 +66,23 @@ pub(crate) fn status_scene(
     let mut scene = Scene::new(Size {
         width,
         height: PILL_HEIGHT,
+    });
+    scene.shapes.push(Shape::Box {
+        area: Area::new(0.0, 0.0, width, PILL_HEIGHT),
+        radius: PILL_HEIGHT / 2.0,
+        fill: palette.ink(CAPSULE_ALPHA),
+    });
+    scene.shapes.push(Shape::Line {
+        from: Point {
+            x: quick_end,
+            y: (PILL_HEIGHT - DIVIDER_HEIGHT) / 2.0,
+        },
+        to: Point {
+            x: quick_end,
+            y: f32::midpoint(PILL_HEIGHT, DIVIDER_HEIGHT),
+        },
+        stroke: 1.0,
+        color: palette.ink(DIVIDER_ALPHA),
     });
     let mut left = PADDING_X;
     for (icon, size) in icons.into_iter().zip(&icon_sizes) {
@@ -76,14 +100,14 @@ pub(crate) fn status_scene(
     let column_right = width - PADDING_X;
     let block = line_sizes[0].height + LINE_GAP + line_sizes[1].height;
     let mut top = (PILL_HEIGHT - block) / 2.0;
-    for (line, size) in lines.into_iter().zip(line_sizes) {
+    for ((line, size), style) in lines.into_iter().zip(line_sizes).zip(line_styles) {
         scene.shapes.push(Shape::Text {
             origin: Point {
                 x: column_right - size.width,
                 y: top,
             },
             text: line,
-            style: text_style,
+            style,
             max_width: None,
         });
         top += size.height + LINE_GAP;
@@ -164,7 +188,7 @@ mod tests {
                 WIRELESS.to_string(),
                 VOLUME_LEVELS[2].to_string(),
                 "09:05".to_owned(),
-                "07/03/2026".to_owned()
+                "sáb 7 mar".to_owned()
             ]
         );
     }
