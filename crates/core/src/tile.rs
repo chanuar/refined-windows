@@ -8,6 +8,14 @@ pub struct Tile {
     pub shapes: Vec<Shape>,
     pub active: bool,
     pub mark: Option<Mark>,
+    pub lane: Lane,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    Fixed,
+    Pinned,
+    Open,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
