@@ -105,6 +105,18 @@ pub fn place_pills(
         .collect()
 }
 
+pub fn centered_in_band(band: Rect, dpi: Dpi, spacing: BandSpacing, width: u32) -> Rect {
+    let width = dpi.to_pixels(width);
+    let inset = dpi.to_pixels(spacing.vertical_inset);
+    let left = band.center_x() - width / 2;
+    Rect {
+        left,
+        top: band.top + inset,
+        right: left + width,
+        bottom: band.bottom - inset,
+    }
+}
+
 pub fn dividers_between(placed: &[Option<Rect>]) -> Vec<i32> {
     let mut shown: Vec<Rect> = placed.iter().flatten().copied().collect();
     shown.sort_by_key(|rect| rect.left);
@@ -161,6 +173,27 @@ mod tests {
             bottom: 1437,
         })
         .filter(|rect| rect.width() > 0)
+    }
+
+    #[test]
+    fn the_dock_sits_in_the_middle_of_the_band() {
+        let dock = centered_in_band(BAND_1440P, Dpi::STANDARD, BandSpacing::DEFAULT, 400);
+        assert_eq!(
+            dock,
+            Rect {
+                left: 1080,
+                top: 1395,
+                right: 1480,
+                bottom: 1437
+            }
+        );
+    }
+
+    #[test]
+    fn the_dock_scales_with_dpi() {
+        let dock = centered_in_band(BAND_1440P, Dpi::new(120), BandSpacing::DEFAULT, 400);
+        assert_eq!(dock.width(), 500);
+        assert_eq!(dock.left, 1030);
     }
 
     #[test]
