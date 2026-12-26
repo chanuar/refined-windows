@@ -34,6 +34,7 @@ const THUMBNAIL_HEIGHT: f32 = 117.0;
 const TITLE_HEIGHT: f32 = 24.0;
 const PREVIEW_PADDING: f32 = 12.0;
 const CARD_GAP: f32 = 12.0;
+const LEFT_OUT_HEIGHT: f32 = 24.0;
 const CARD_HIGHLIGHT_MARGIN: f32 = 6.0;
 const CLOSE_DIAMETER: f32 = 20.0;
 const CLOSE_RAISE: f32 = 2.0;
@@ -296,6 +297,7 @@ pub(crate) struct PreviewWindow {
 
 pub(crate) fn preview_scene(
     windows: &[PreviewWindow],
+    left_out: usize,
     palette: &Palette,
 ) -> Option<(Scene, Vec<Thumbnail>)> {
     if windows.is_empty() {
@@ -306,6 +308,7 @@ pub(crate) fn preview_scene(
         width: PREVIEW_PADDING * 2.0 + CARD_WIDTH * count + CARD_GAP * (count - 1.0),
         height: PREVIEW_PADDING * 2.0 + TITLE_HEIGHT + THUMBNAIL_HEIGHT,
     });
+    add_left_out(&mut scene, left_out, palette);
     let mut thumbnails = Vec::with_capacity(windows.len());
     let mut left = PREVIEW_PADDING;
     for window in windows {
@@ -348,6 +351,24 @@ pub(crate) fn preview_scene(
         left += CARD_WIDTH + CARD_GAP;
     }
     Some((scene, thumbnails))
+}
+
+fn add_left_out(scene: &mut Scene, count: usize, palette: &Palette) {
+    let text = match count {
+        0 => return,
+        1 => "1 ventana más".to_owned(),
+        count => format!("{count} ventanas más"),
+    };
+    scene.shapes.push(Shape::Text {
+        origin: Point {
+            x: PREVIEW_PADDING + 2.0,
+            y: scene.size.height,
+        },
+        text,
+        style: style(12.0, Weight::Regular, palette.secondary()),
+        max_width: Some(CARD_WIDTH),
+    });
+    scene.size.height += LEFT_OUT_HEIGHT;
 }
 
 fn close_button_area(card_left: f32) -> Area {
@@ -617,7 +638,8 @@ mod tests {
                 title: "Otro".to_owned(),
             },
         ];
-        let (scene, thumbnails) = preview_scene(&windows, &Palette::dark()).expect("two windows");
+        let (scene, thumbnails) =
+            preview_scene(&windows, 0, &Palette::dark()).expect("two windows");
         assert_eq!(
             scene.size.width,
             PREVIEW_PADDING * 2.0 + CARD_WIDTH * 2.0 + CARD_GAP
@@ -634,7 +656,7 @@ mod tests {
             })
             .expect("a card");
         assert_eq!(hit.action, Action::Dock(DockCommand::Activate(WindowId(9))));
-        assert!(preview_scene(&[], &Palette::dark()).is_none());
+        assert!(preview_scene(&[], 0, &Palette::dark()).is_none());
     }
 
     fn two_window_preview() -> (Scene, Vec<Thumbnail>) {
@@ -648,7 +670,32 @@ mod tests {
                 title: "Otro".to_owned(),
             },
         ];
-        preview_scene(&windows, &Palette::dark()).expect("two windows")
+        preview_scene(&windows, 0, &Palette::dark()).expect("two windows")
+    }
+
+    #[test]
+    fn windows_without_a_card_are_counted_under_the_cards() {
+        let window = [PreviewWindow {
+            id: WindowId(7),
+            title: "Documento".to_owned(),
+        }];
+        let scene = |left_out| {
+            preview_scene(&window, left_out, &Palette::dark())
+                .expect("a window")
+                .0
+        };
+        let last_line = |scene: &Scene| {
+            scene.shapes.iter().find_map(|shape| match shape {
+                Shape::Text { origin, text, .. } if origin.y > THUMBNAIL_HEIGHT => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(last_line(&scene(0)), None);
+        assert_eq!(last_line(&scene(1)).as_deref(), Some("1 ventana más"));
+        assert_eq!(last_line(&scene(3)).as_deref(), Some("3 ventanas más"));
+        assert!(scene(1).size.height > scene(0).size.height);
     }
 
     fn center_of(area: Area) -> Point {
