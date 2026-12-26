@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Composition::{
@@ -13,7 +13,6 @@ use crate::radial::RadialBrush;
 
 const RADIUS_DIPS: f32 = 60.0;
 const RIM_REACH_DIPS: f32 = 96.0;
-const FOLLOW: Duration = Duration::from_millis(80);
 const APPEAR: Duration = Duration::from_millis(150);
 const FADE: Duration = Duration::from_millis(200);
 
@@ -23,7 +22,6 @@ pub(crate) struct PointerLight {
     rim: Rim,
     radius: f32,
     aimed_at: Option<Vector2>,
-    left_at: Option<Instant>,
 }
 
 pub(crate) enum Rim {
@@ -77,7 +75,6 @@ impl PointerLight {
             rim,
             radius: 0.0,
             aimed_at: None,
-            left_at: None,
         })
     }
 
@@ -104,7 +101,6 @@ impl PointerLight {
 
     pub(crate) fn darken(&mut self) -> Result<()> {
         self.aimed_at = None;
-        self.left_at = None;
         self.glow.StopAnimation(&"Opacity".into())?;
         self.glow.SetOpacity(0.0)
     }
@@ -115,24 +111,22 @@ impl PointerLight {
         }
         let was_lit = self.aimed_at.is_some();
         self.aimed_at = target;
-        let glow: CompositionObject = self.glow.cast()?;
-        let compositor = &glass.compositor;
         let Some(target) = target else {
-            self.left_at = Some(Instant::now());
-            return Glide::over(compositor, FADE)?.number(&glow, "Opacity", 0.0);
+            return self.fade(glass, FADE, 0.0);
         };
-        let offset = Vector3::new(target.x - self.radius, target.y - self.radius, 0.0);
-        let still_fading = self.left_at.is_some_and(|left| left.elapsed() < FADE);
-        if was_lit || still_fading {
-            Glide::over(compositor, FOLLOW)?.vector(&glow, "Offset", offset)?;
-        } else {
-            self.glow.StopAnimation(&"Offset".into())?;
-            self.glow.SetOffset(offset)?;
-        }
+        self.glow.SetOffset(Vector3::new(
+            target.x - self.radius,
+            target.y - self.radius,
+            0.0,
+        ))?;
         if was_lit {
             return Ok(());
         }
-        Glide::over(compositor, APPEAR)?.number(&glow, "Opacity", 1.0)
+        self.fade(glass, APPEAR, 1.0)
+    }
+
+    fn fade(&self, glass: &Glass, duration: Duration, opacity: f32) -> Result<()> {
+        Glide::over(&glass.compositor, duration)?.number(&self.glow.cast()?, "Opacity", opacity)
     }
 }
 
