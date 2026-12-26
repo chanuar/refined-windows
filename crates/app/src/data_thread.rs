@@ -12,8 +12,10 @@ use refined_windows_core::usage::{Level, UsageLimits};
 use refined_windows_net::WinHttpTransport;
 use refined_windows_shell::Notifier;
 use refined_windows_sources::claude::ClaudeError;
-use refined_windows_sources::codex::{CodexLimits, LimitsSource, SourcedLimits};
-use refined_windows_sources::github::{GhCli, GitHubClient, GitHubSnapshot};
+use refined_windows_sources::codex::{CodexError, CodexLimits, LimitsSource, SourcedLimits};
+use refined_windows_sources::github::{
+    FetchError, GhCli, GitHubClient, GitHubSnapshot, TokenError,
+};
 use refined_windows_sources::{claude, codex};
 
 use crate::cache::{self, Cache};
@@ -27,10 +29,11 @@ const CLAUDE_EVERY: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY: Duration = Duration::from_mins(5);
 const CLAUDE_USAGE_EVERY_WITH_PANEL: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
+const MISSING_TOOL_EVERY: Duration = Duration::from_hours(1);
 const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(2);
 
 const WOKEN_BY_TIMER: usize = 1;
-const WOKEN_BY_LIMITS_PANEL: usize = 2;
+const WOKEN_BY_DEMAND: usize = 2;
 const WOKEN_BY_SESSIONS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,27 +53,48 @@ enum Job {
     ClaudeUsage,
 }
 
-pub(crate) struct LimitsPanel {
-    open: AtomicBool,
+pub(crate) struct Demand {
+    limits_panel_open: AtomicBool,
+    limits_shown: AtomicBool,
+    github_shown: AtomicBool,
     changed: OwnedHandle,
 }
 
-impl LimitsPanel {
+impl Demand {
     pub(crate) fn new() -> std::io::Result<Self> {
         Ok(Self {
-            open: AtomicBool::new(false),
+            limits_panel_open: AtomicBool::new(false),
+            limits_shown: AtomicBool::new(true),
+            github_shown: AtomicBool::new(true),
             changed: kernel::auto_reset_event()?,
         })
     }
 
-    pub(crate) fn set_open(&self, open: bool) {
-        if self.open.swap(open, Ordering::Relaxed) != open {
+    pub(crate) fn set_limits_panel_open(&self, open: bool) {
+        self.store(&self.limits_panel_open, open);
+    }
+
+    pub(crate) fn set_shown(&self, limits: bool, github: bool) {
+        self.store(&self.limits_shown, limits);
+        self.store(&self.github_shown, github);
+    }
+
+    fn store(&self, flag: &AtomicBool, value: bool) {
+        if flag.swap(value, Ordering::Relaxed) != value {
             let _signaled = kernel::signal(&self.changed);
         }
     }
 
-    fn is_open(&self) -> bool {
-        self.open.load(Ordering::Relaxed)
+    fn is_limits_panel_open(&self) -> bool {
+        self.limits_panel_open.load(Ordering::Relaxed)
+    }
+
+    fn wants_limits(&self) -> bool {
+        self.limits_shown.load(Ordering::Relaxed)
+    }
+
+    fn wants_github(&self) -> bool {
+        self.github_shown.load(Ordering::Relaxed)
     }
 }
 
@@ -84,7 +108,7 @@ impl DataThread {
         folder: PathBuf,
         notifier: Notifier,
         updates: Sender<Update>,
-        limits_panel: Arc<LimitsPanel>,
+        demand: Arc<Demand>,
     ) -> std::io::Result<Self> {
         let stop = Arc::new(kernel::manual_reset_event()?);
         let timer = kernel::waitable_timer()?;
@@ -93,7 +117,7 @@ impl DataThread {
             .name("data".to_owned())
             .spawn(move || {
                 let outbox = Outbox { updates, notifier };
-                Worker::new(folder, outbox, limits_panel).run(&thread_stop, &timer);
+                Worker::new(folder, outbox, demand).run(&thread_stop, &timer);
             })?;
         Ok(Self { stop, handle })
     }
@@ -126,7 +150,9 @@ struct Worker {
     claude_read_at: Option<Timestamp>,
     claude_usage_read_at: Option<Timestamp>,
     session_read_at: Option<Instant>,
-    limits_panel: Arc<LimitsPanel>,
+    demand: Arc<Demand>,
+    limits_wanted: bool,
+    github_wanted: bool,
 }
 
 struct SessionWatch {
@@ -160,7 +186,7 @@ fn next_wake(
 }
 
 impl Worker {
-    fn new(folder: PathBuf, outbox: Outbox, limits_panel: Arc<LimitsPanel>) -> Self {
+    fn new(folder: PathBuf, outbox: Outbox, demand: Arc<Demand>) -> Self {
         let cache = Cache::load(&folder.join(cache::FILE_NAME));
         Self {
             folder,
@@ -171,7 +197,9 @@ impl Worker {
             claude_read_at: None,
             claude_usage_read_at: None,
             session_read_at: None,
-            limits_panel,
+            limits_wanted: demand.wants_limits(),
+            github_wanted: demand.wants_github(),
+            demand,
         }
     }
 
@@ -190,14 +218,14 @@ impl Worker {
             if !self.arm_next_wake(timer) {
                 return;
             }
-            let panel = &self.limits_panel.changed;
+            let panel = &self.demand.changed;
             let woken = match &sessions {
                 Some(watch) => kernel::wait_for_any(&[stop, timer, panel, &watch.changes]),
                 None => kernel::wait_for_any(&[stop, timer, panel]),
             };
             match woken {
                 Some(WOKEN_BY_TIMER) => {}
-                Some(WOKEN_BY_LIMITS_PANEL) => self.limits_panel_changed(),
+                Some(WOKEN_BY_DEMAND) => self.demand_changed(),
                 Some(WOKEN_BY_SESSIONS) => {
                     if sessions
                         .as_ref()
@@ -233,6 +261,9 @@ impl Worker {
             return;
         }
         self.session_read_at = None;
+        if !self.demand.wants_limits() {
+            return;
+        }
         if let Ok(session) = codex::read_newest_session(folder)
             && self.is_newer_than_cached_codex(session.recorded_at)
         {
@@ -268,6 +299,13 @@ impl Worker {
     }
 
     fn run_job(&mut self, job: Job) {
+        let wanted = match job {
+            Job::Codex | Job::Claude | Job::ClaudeUsage => self.demand.wants_limits(),
+            Job::GitHub => self.demand.wants_github(),
+        };
+        if !wanted {
+            return;
+        }
         match job {
             Job::Codex => self.refresh_codex(),
             Job::GitHub => self.refresh_github(),
@@ -295,9 +333,14 @@ impl Worker {
                         .send(Update::Failed(Source::Codex, app_server_error.to_string()));
                 }
             }
-            Err(error) => self
-                .outbox
-                .send(Update::Failed(Source::Codex, error.to_string())),
+            Err(error) => {
+                if matches!(error, CodexError::NotInstalled) {
+                    self.scheduler
+                        .reschedule(Job::Codex, MISSING_TOOL_EVERY, SystemClock.now());
+                }
+                self.outbox
+                    .send(Update::Failed(Source::Codex, error.to_string()));
+            }
         }
     }
 
@@ -306,6 +349,23 @@ impl Worker {
             .codex
             .as_ref()
             .is_none_or(|cached| read_at > cached.read_at)
+    }
+
+    fn demand_changed(&mut self) {
+        let now = SystemClock.now();
+        let limits = self.demand.wants_limits();
+        let github = self.demand.wants_github();
+        if limits && !self.limits_wanted {
+            for job in [Job::Codex, Job::Claude, Job::ClaudeUsage] {
+                self.scheduler.run_soon(job, now);
+            }
+        }
+        if github && !self.github_wanted {
+            self.scheduler.run_soon(Job::GitHub, now);
+        }
+        self.limits_wanted = limits;
+        self.github_wanted = github;
+        self.limits_panel_changed();
     }
 
     fn limits_panel_changed(&mut self) {
@@ -322,7 +382,7 @@ impl Worker {
             .codex
             .as_ref()
             .is_none_or(|cached| cached.age(now) >= CODEX_EVERY_WHEN_HIGH);
-        if self.limits_panel.is_open() && older_than_a_refresh {
+        if self.demand.is_limits_panel_open() && older_than_a_refresh {
             self.scheduler.run_soon(Job::Codex, now);
         }
         self.claude_usage_panel_changed(now);
@@ -334,13 +394,13 @@ impl Worker {
         let older_than_a_refresh = self
             .claude_usage_read_at
             .is_none_or(|read_at| now.elapsed_since(read_at) >= CLAUDE_USAGE_EVERY_WITH_PANEL);
-        if self.limits_panel.is_open() && older_than_a_refresh {
+        if self.demand.is_limits_panel_open() && older_than_a_refresh {
             self.scheduler.run_soon(Job::ClaudeUsage, now);
         }
     }
 
     fn claude_usage_every(&self) -> Duration {
-        if self.limits_panel.is_open() {
+        if self.demand.is_limits_panel_open() {
             CLAUDE_USAGE_EVERY_WITH_PANEL
         } else {
             CLAUDE_USAGE_EVERY
@@ -348,7 +408,7 @@ impl Worker {
     }
 
     fn codex_every(&self, high: bool) -> Duration {
-        if high || self.limits_panel.is_open() {
+        if high || self.demand.is_limits_panel_open() {
             CODEX_EVERY_WHEN_HIGH
         } else {
             CODEX_EVERY
@@ -389,14 +449,21 @@ impl Worker {
         };
         match client.fetch(SystemClock.now()) {
             Ok(fetched) => {
+                self.scheduler
+                    .set_interval(Job::GitHub, GITHUB_EVERY, SystemClock.now());
                 let reading = Reading::new(fetched.snapshot, SystemClock.now());
                 self.cache.github = Some(reading.clone());
                 self.save_cache();
                 self.outbox.send(Update::GitHub(reading));
             }
-            Err(error) => self
-                .outbox
-                .send(Update::Failed(Source::GitHub, error.to_string())),
+            Err(error) => {
+                if matches!(error, FetchError::Token(TokenError::GhNotInstalled)) {
+                    self.scheduler
+                        .reschedule(Job::GitHub, MISSING_TOOL_EVERY, SystemClock.now());
+                }
+                self.outbox
+                    .send(Update::Failed(Source::GitHub, error.to_string()));
+            }
         }
     }
 
@@ -408,6 +475,8 @@ impl Worker {
 
     fn refresh_claude_usage(&mut self) {
         let Some(executable) = claude::locate_cli() else {
+            self.scheduler
+                .reschedule(Job::ClaudeUsage, MISSING_TOOL_EVERY, SystemClock.now());
             return;
         };
         let working_folder = self.folder.join(CLAUDE_USAGE_FOLDER);
@@ -415,6 +484,8 @@ impl Worker {
             Ok(report) => {
                 let now = SystemClock.now();
                 self.claude_usage_read_at = Some(now);
+                self.scheduler
+                    .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
                 let limits = claude_usage::usage_limits(&report, now);
                 if !limits.is_empty() {
                     self.offer_claude(Reading::new(limits, now));

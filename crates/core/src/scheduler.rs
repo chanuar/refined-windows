@@ -41,6 +41,13 @@ impl<J: Copy + PartialEq> Scheduler<J> {
         }
     }
 
+    pub fn reschedule(&mut self, id: J, every: Duration, now: Timestamp) {
+        if let Some(job) = self.job_mut(id) {
+            job.every = every;
+            job.next_at = now.plus(every);
+        }
+    }
+
     pub fn run_soon(&mut self, id: J, now: Timestamp) {
         if let Some(job) = self.job_mut(id) {
             job.next_at = now;
@@ -90,6 +97,22 @@ mod tests {
         scheduler.add(Task::Fast, Duration::from_mins(1), at(100));
         scheduler.add(Task::Slow, Duration::from_mins(15), at(400));
         scheduler
+    }
+
+    #[test]
+    fn reschedule_can_push_a_job_later() {
+        let start = Timestamp::from_unix_seconds(1_000);
+        let mut scheduler = Scheduler::new();
+        scheduler.add('a', Duration::from_secs(60), start);
+        scheduler.reschedule('a', Duration::from_secs(3_600), start);
+        assert_eq!(
+            scheduler.next_due(),
+            Some(start.plus(Duration::from_secs(3_600)))
+        );
+        assert_eq!(
+            scheduler.take_due(start.plus(Duration::from_secs(60))),
+            Vec::<char>::new()
+        );
     }
 
     #[test]
