@@ -1103,7 +1103,7 @@ fn pull_request_list(
         .collect();
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     RowList {
-        title,
+        title: title.to_owned(),
         more: (list.total > shown).then(|| Row {
             title: format!("Ver las {} en GitHub", list.total),
             meta: String::new(),
@@ -1128,6 +1128,11 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
             url: run.url.clone(),
         })
         .collect();
+    let failed = if runs.is_empty() {
+        snapshot.failing_default_branches().count()
+    } else {
+        snapshot.actions.failed_runs.len()
+    };
     let rows = if runs.is_empty() {
         snapshot
             .failing_default_branches()
@@ -1143,7 +1148,11 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
         runs
     };
     RowList {
-        title: "GitHub Actions fallidas",
+        title: if failed > rows.len() {
+            format!("GitHub Actions fallidas: {} de {failed}", rows.len())
+        } else {
+            "GitHub Actions fallidas".to_owned()
+        },
         rows,
         empty: NONE_IN_RECENT_REPOSITORIES,
         more: None,
@@ -1152,7 +1161,7 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
 
 fn last_run_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) -> RowList {
     RowList {
-        title: "Última ejecución",
+        title: "Última ejecución".to_owned(),
         rows: snapshot
             .actions
             .latest_run
@@ -1545,6 +1554,48 @@ mod tests {
         assert_eq!(notes(&presenter, GITHUB_PILL), Vec::<String>::new());
         presenter.act(&Action::Toggle(Preference::ShowPill(LIMITS_PILL)));
         assert_eq!(notes(&presenter, LIMITS_PILL), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_failed_actions_title_says_how_many_are_hidden() {
+        let mut snapshot = github(NOW, &[]).value;
+        let run = WorkflowRun {
+            workflow: "Checks".to_owned(),
+            repository: "ana-sample/lantern".to_owned(),
+            conclusion: RunConclusion::Failure,
+            updated_at: NOW,
+            url: "https://github.com/ana-sample/lantern/actions/runs/1".to_owned(),
+            failed_job: None,
+        };
+        let title = |snapshot: &GitHubSnapshot| {
+            failure_list(
+                snapshot,
+                Timestamp::from_unix_seconds(NOW),
+                &Palette::default(),
+            )
+            .title
+        };
+        snapshot.actions.failed_runs = vec![run.clone(); MAX_ROWS];
+        assert_eq!(title(&snapshot), "GitHub Actions fallidas");
+        snapshot.actions.failed_runs.push(run);
+        assert_eq!(title(&snapshot), "GitHub Actions fallidas: 4 de 5");
+    }
+
+    #[test]
+    fn hiding_the_music_pill_stops_watching_and_showing_it_starts_again() {
+        let (presenter, _saved) = presenter();
+        let starts = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = std::rc::Rc::clone(&starts);
+        let mut presenter = presenter.with_media(move || {
+            counted.set(counted.get() + 1);
+            None
+        });
+        assert_eq!(starts.get(), 1);
+        let toggle = Action::Toggle(Preference::ShowPill(MEDIA_PILL));
+        presenter.act(&toggle);
+        assert_eq!(starts.get(), 1);
+        presenter.act(&toggle);
+        assert_eq!(starts.get(), 2);
     }
 
     #[test]
