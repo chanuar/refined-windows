@@ -42,7 +42,7 @@ pub trait Presenter {
         None
     }
 
-    fn own_taskbar(&self) -> bool {
+    fn own_taskbar(&mut self) -> bool {
         false
     }
 

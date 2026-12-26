@@ -88,7 +88,8 @@ fn start() -> Result<(), Box<dyn Error>> {
     let mut guard = TaskbarGuard::for_this_process();
     if settings.own_taskbar {
         guard.start();
-    } else {
+    }
+    if !(settings.own_taskbar && guard.wait_until_ready(taskbar_guard::STARTUP_WAIT)) {
         refined_windows_shell::restore_windows_taskbar();
     }
     let store = SettingsStore::start(settings_path)?;

@@ -187,6 +187,9 @@ impl State {
     }
 
     fn tick(&mut self) {
+        if self.presenter.own_taskbar() != self.own_taskbar {
+            self.relayout();
+        }
         if !self.fullscreen {
             self.wake();
         }
