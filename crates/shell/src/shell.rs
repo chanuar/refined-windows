@@ -889,8 +889,8 @@ impl State {
     fn wake(&mut self) {
         if self.refresh_views() {
             self.relayout();
-            self.refresh_panel();
         }
+        self.refresh_panel();
     }
 
     fn refresh_views(&mut self) -> bool {
@@ -1129,8 +1129,10 @@ impl State {
             return;
         }
         self.reveal_band();
-        if let Some(pill) = self.panel_pills().first().copied() {
-            self.open_panel(PanelContent::Pill(pill));
+        match self.panel_pills().first().copied() {
+            Some(pill) => self.open_panel(PanelContent::Pill(pill)),
+            None if !self.fullscreen => self.open_settings_at_band_start(),
+            None => {}
         }
     }
 
@@ -1224,7 +1226,8 @@ impl State {
                 self.presenter.panel(pill, self.glass.text())?,
             )),
             PanelContent::Settings { above } => Some((
-                self.spot_anchor(above)?,
+                self.spot_anchor(above)
+                    .or_else(|| self.panel.as_ref().map(|panel| panel.anchor))?,
                 self.presenter.settings(self.glass.text())?,
             )),
             PanelContent::BandMenu => Some((

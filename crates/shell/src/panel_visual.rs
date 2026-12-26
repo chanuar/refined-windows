@@ -27,7 +27,6 @@ use crate::glass::{Glass, STANDARD_DPI, filling_sprite};
 use crate::paint::Painter;
 
 pub(crate) const MARGIN_DIPS: f32 = 56.0;
-const CORNER_RADIUS_DIPS: f32 = 22.0;
 const HOVER_RADIUS_DIPS: f32 = 10.0;
 const SHADOW_BLUR_DIPS: f32 = 40.0;
 const SHADOW_OFFSET_DIPS: f32 = 14.0;
@@ -51,10 +50,11 @@ pub(crate) struct PanelVisual {
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     content: CompositionDrawingSurface,
+    corner_dips: f32,
 }
 
 impl PanelVisual {
-    pub(crate) fn new(glass: &Glass, window: HWND) -> Result<Self> {
+    pub(crate) fn new(glass: &Glass, window: HWND, corner_dips: f32) -> Result<Self> {
         let interop: ICompositorDesktopInterop = glass.compositor.cast()?;
         // SAFETY: `window` is a live window owned by this thread, which also owns the compositor.
         let target = unsafe { interop.CreateDesktopWindowTarget(window, true) }?;
@@ -103,6 +103,7 @@ impl PanelVisual {
             backdrop,
             tint,
             content,
+            corner_dips,
         })
     }
 
@@ -128,7 +129,7 @@ impl PanelVisual {
         );
         let margin = (MARGIN_DIPS * scale).round();
         let offset = Vector3::new(margin, margin, 0.0);
-        let radius = Vector2::new(CORNER_RADIUS_DIPS * scale, CORNER_RADIUS_DIPS * scale);
+        let radius = Vector2::new(self.corner_dips * scale, self.corner_dips * scale);
         self.panel.SetOffset(offset)?;
         self.panel.SetSize(size)?;
         self.clip.SetRight(size.x)?;
@@ -155,7 +156,7 @@ impl PanelVisual {
                 context,
                 scene.size.width,
                 scene.size.height,
-                CORNER_RADIUS_DIPS,
+                self.corner_dips,
                 D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
@@ -174,6 +175,7 @@ impl PanelVisual {
                 context,
                 scene.size.width,
                 scene.size.height,
+                self.corner_dips,
                 scale,
                 glass.chrome().border,
             )
@@ -317,6 +319,7 @@ fn outline(
     context: &ID2D1DeviceContext,
     width: f32,
     height: f32,
+    corner_dips: f32,
     scale: f32,
     color: D2D1_COLOR_F,
 ) -> Result<()> {
@@ -329,8 +332,8 @@ fn outline(
             right: width - inset,
             bottom: height - inset,
         },
-        radiusX: CORNER_RADIUS_DIPS - inset,
-        radiusY: CORNER_RADIUS_DIPS - inset,
+        radiusX: corner_dips - inset,
+        radiusY: corner_dips - inset,
     };
     // SAFETY: `context` is drawing and the color is a local that outlives the call.
     let brush = unsafe { context.CreateSolidColorBrush(&raw const color, None) }?;
