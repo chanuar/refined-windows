@@ -351,6 +351,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.settings.own_taskbar && self.settings.taskbar_islands
     }
 
+    fn dock_outdated(&self) -> bool {
+        self.settings.own_taskbar && self.dock.outdated()
+    }
+
     fn docks(
         &mut self,
         metrics: &dyn TextMetrics,

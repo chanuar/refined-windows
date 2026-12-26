@@ -50,6 +50,10 @@ pub trait Presenter {
         false
     }
 
+    fn dock_outdated(&self) -> bool {
+        false
+    }
+
     fn docks(
         &mut self,
         _metrics: &dyn TextMetrics,

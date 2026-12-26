@@ -13,7 +13,7 @@ use crate::dock_scenes::{
     DockSlot, MAX_PREVIEWS, PreviewWindow, START_SLOTS, dock_scene, menu_scene, preview_scene,
     slot_area, slot_at,
 };
-use crate::open_windows::{self, AppSource};
+use crate::open_windows::{self, AppSource, OpenWindow, WindowState};
 use crate::pinned_apps::{self, PinnedApp};
 use crate::system_flyouts;
 use crate::theme::Palette;
@@ -26,6 +26,7 @@ pub(crate) struct TaskbarDock {
     sources: HashMap<AppId, AppSource>,
     shown: Vec<Vec<DockItem>>,
     menu_dock: usize,
+    seen: Vec<WindowState>,
 }
 
 impl TaskbarDock {
@@ -34,6 +35,10 @@ impl TaskbarDock {
             .iter()
             .filter_map(|launch| pinned_apps::resolve(launch))
             .collect();
+    }
+
+    pub(crate) fn outdated(&self) -> bool {
+        open_windows::window_states() != self.seen
     }
 
     pub(crate) fn scenes(
@@ -45,7 +50,10 @@ impl TaskbarDock {
     ) -> Vec<Scene> {
         let foreground = open_windows::foreground();
         let mut monitor_of: HashMap<WindowId, Option<Rect>> = HashMap::new();
-        let windows: Vec<DockWindow> = open_windows::open_windows()
+        let open = open_windows::open_windows();
+        self.seen = open.iter().map(OpenWindow::state).collect();
+        open_windows::sort_states(&mut self.seen);
+        let windows: Vec<DockWindow> = open
             .into_iter()
             .map(|open| {
                 let mut window = open.dock;
@@ -98,7 +106,11 @@ impl TaskbarDock {
                     item,
                     icon: source
                         .as_ref()
-                        .and_then(|source| self.icons.icon(&item.app, source)),
+                        .and_then(|source| self.icons.icon(&item.app, source))
+                        .or_else(|| {
+                            open_windows::window_of_app(&item.app)
+                                .and_then(|window| self.icons.window_icon(window))
+                        }),
                     initial: source.as_ref().map_or('?', initial_of),
                 }
             })

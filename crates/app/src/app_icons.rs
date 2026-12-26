@@ -1,9 +1,10 @@
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::sync::Arc;
 
-use refined_windows_core::dock::AppId;
+use refined_windows_core::dock::{AppId, WindowId};
 use refined_windows_core::media::Artwork;
-use windows::Win32::Foundation::SIZE;
+use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW, HBITMAP, HGDIOBJ,
@@ -12,17 +13,23 @@ use windows::Win32::UI::Shell::{
     FOLDERID_AppsFolder, IShellItemImageFactory, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
     SHCreateItemInKnownFolder, SIIGBF_ICONONLY,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    GCLP_HICON, GCLP_HICONSM, GET_CLASS_LONG_INDEX, GetClassLongPtrW, GetIconInfo, HICON, ICON_BIG,
+    ICON_SMALL2, ICONINFO, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_GETICON,
+};
 use windows::core::HSTRING;
 
-use crate::open_windows::AppSource;
+use crate::open_windows::{self, AppSource};
 use crate::package_logo;
 
 const ICON_PIXELS: i32 = 48;
 const BYTES_PER_PIXEL: usize = 4;
+const ICON_REQUEST_MS: u32 = 100;
 
 #[derive(Default)]
 pub(crate) struct AppIcons {
     cache: HashMap<AppId, Option<Artwork>>,
+    window_cache: HashMap<WindowId, Option<Artwork>>,
 }
 
 impl AppIcons {
@@ -31,6 +38,88 @@ impl AppIcons {
             .entry(app.clone())
             .or_insert_with(|| load(source))
             .clone()
+    }
+
+    pub(crate) fn window_icon(&mut self, window: WindowId) -> Option<Artwork> {
+        self.window_cache
+            .entry(window)
+            .or_insert_with(|| icon_of_window(open_windows::window_of(window)))
+            .clone()
+    }
+}
+
+fn icon_of_window(window: HWND) -> Option<Artwork> {
+    let icon = requested_icon(window, ICON_BIG)
+        .or_else(|| requested_icon(window, ICON_SMALL2))
+        .or_else(|| class_icon(window, GCLP_HICON))
+        .or_else(|| class_icon(window, GCLP_HICONSM))?;
+    artwork_from_icon(icon)
+}
+
+fn requested_icon(window: HWND, size: u32) -> Option<HICON> {
+    let mut icon = 0usize;
+    // SAFETY: WM_GETICON carries no pointers; the timeout keeps a hung window from blocking, and
+    // `icon` is a valid out pointer for the result.
+    let answered = unsafe {
+        SendMessageTimeoutW(
+            window,
+            WM_GETICON,
+            WPARAM(usize::try_from(size).unwrap_or_default()),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            ICON_REQUEST_MS,
+            Some(&raw mut icon),
+        )
+    };
+    (answered.0 != 0 && icon != 0).then_some(HICON(icon as *mut c_void))
+}
+
+fn class_icon(window: HWND, index: GET_CLASS_LONG_INDEX) -> Option<HICON> {
+    // SAFETY: GetClassLongPtrW only reads from the handle; a closed window returns zero.
+    let icon = unsafe { GetClassLongPtrW(window, index) };
+    (icon != 0).then_some(HICON(icon as *mut c_void))
+}
+
+fn artwork_from_icon(icon: HICON) -> Option<Artwork> {
+    let mut info = ICONINFO::default();
+    // SAFETY: `icon` is a handle the window or its class owns; `info` is a valid out pointer and
+    // the bitmaps it receives are deleted below.
+    unsafe { GetIconInfo(icon, &raw mut info) }.ok()?;
+    let color = (!info.hbmColor.is_invalid())
+        .then(|| pixels_of(info.hbmColor))
+        .flatten();
+    let mask = (!info.hbmMask.is_invalid())
+        .then(|| pixels_of(info.hbmMask))
+        .flatten();
+    for bitmap in [info.hbmColor, info.hbmMask] {
+        if !bitmap.is_invalid() {
+            // SAFETY: GetIconInfo created these copies for this call and they are not used again.
+            let _deleted = unsafe { DeleteObject(HGDIOBJ(bitmap.0)) };
+        }
+    }
+    let (width, height, mut pixels) = color?;
+    if let Some((_, _, mask)) = mask.filter(|_| {
+        pixels
+            .as_chunks::<BYTES_PER_PIXEL>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 0)
+    }) {
+        apply_mask(&mut pixels, &mask);
+    }
+    premultiply_if_needed(&mut pixels);
+    Artwork::from_premultiplied_bgra(width, height, Arc::from(pixels.into_boxed_slice()))
+}
+
+fn apply_mask(pixels: &mut [u8], mask: &[u8]) {
+    let masks = mask.as_chunks::<BYTES_PER_PIXEL>().0;
+    for (pixel, mask) in pixels
+        .as_chunks_mut::<BYTES_PER_PIXEL>()
+        .0
+        .iter_mut()
+        .zip(masks)
+    {
+        pixel[3] = if mask[0] == 0 { u8::MAX } else { 0 };
     }
 }
 
@@ -95,6 +184,12 @@ fn render(factory: &IShellItemImageFactory) -> Option<Artwork> {
 }
 
 fn artwork_from(bitmap: HBITMAP) -> Option<Artwork> {
+    let (width, height, mut pixels) = pixels_of(bitmap)?;
+    premultiply_if_needed(&mut pixels);
+    Artwork::from_premultiplied_bgra(width, height, Arc::from(pixels.into_boxed_slice()))
+}
+
+fn pixels_of(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
     let mut description = BITMAP::default();
     // SAFETY: `description` is a BITMAP and its exact size is passed.
     let read = unsafe {
@@ -143,12 +238,7 @@ fn artwork_from(bitmap: HBITMAP) -> Option<Artwork> {
     if copied == 0 {
         return None;
     }
-    premultiply_if_needed(&mut pixels);
-    Artwork::from_premultiplied_bgra(
-        u32::try_from(width).ok()?,
-        rows,
-        Arc::from(pixels.into_boxed_slice()),
-    )
+    Some((u32::try_from(width).ok()?, rows, pixels))
 }
 
 fn premultiply_if_needed(pixels: &mut [u8]) {
@@ -177,6 +267,13 @@ mod tests {
         let mut pixels = vec![200, 100, 50, 128, 0, 0, 0, 0];
         premultiply_if_needed(&mut pixels);
         assert_eq!(pixels, vec![100, 50, 25, 128, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_icon_mask_sets_the_alpha() {
+        let mut pixels = vec![10, 20, 30, 0, 40, 50, 60, 0];
+        apply_mask(&mut pixels, &[0, 0, 0, 0, 255, 255, 255, 0]);
+        assert_eq!(pixels, vec![10, 20, 30, 255, 40, 50, 60, 0]);
     }
 
     #[test]

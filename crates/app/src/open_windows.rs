@@ -32,6 +32,7 @@ const SHELL_CLASSES: [&str; 4] = [
 ];
 const MAX_PATH_CHARACTERS: usize = 32_768;
 const EXPLORER_USER_MODEL_ID: &str = "Microsoft.Windows.Explorer";
+const WINDOW_APP_PREFIX: &str = "window:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AppSource {
@@ -57,16 +58,52 @@ pub(crate) struct OpenWindow {
     pub(crate) monitor: Option<Rect>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowState {
+    id: WindowId,
+    minimized: bool,
+    monitor: Option<Rect>,
+}
+
+impl OpenWindow {
+    pub(crate) const fn state(&self) -> WindowState {
+        WindowState {
+            id: self.dock.id,
+            minimized: self.dock.minimized,
+            monitor: self.monitor,
+        }
+    }
+}
+
 pub(crate) fn open_windows() -> Vec<OpenWindow> {
+    taskbar_handles().into_iter().map(describe).collect()
+}
+
+pub(crate) fn window_states() -> Vec<WindowState> {
+    let mut states: Vec<WindowState> = taskbar_handles()
+        .into_iter()
+        .map(|window| WindowState {
+            id: id_of(window),
+            minimized: is_minimized(window),
+            monitor: monitor_of(window),
+        })
+        .collect();
+    sort_states(&mut states);
+    states
+}
+
+pub(crate) fn sort_states(states: &mut [WindowState]) {
+    states.sort_unstable_by_key(|state| state.id.0);
+}
+
+fn taskbar_handles() -> Vec<HWND> {
     let mut handles: Vec<HWND> = Vec::new();
     // SAFETY: `collect` only runs during this call and receives a pointer to `handles`, which
     // outlives it.
     let _listed = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut handles) as isize)) };
     let own_process = std::process::id();
+    handles.retain(|&window| shows_in_taskbar(window, own_process));
     handles
-        .into_iter()
-        .filter_map(|window| describe(window, own_process))
-        .collect()
 }
 
 pub(crate) fn foreground() -> Option<WindowId> {
@@ -126,30 +163,34 @@ extern "system" fn collect(window: HWND, handles: LPARAM) -> BOOL {
     BOOL::from(true)
 }
 
-fn describe(window: HWND, own_process: u32) -> Option<OpenWindow> {
-    if !traits_of(window).shows_in_taskbar() || SHELL_CLASSES.contains(&class_of(window).as_str()) {
-        return None;
-    }
-    let process = process_of(window);
-    if process == own_process {
-        return None;
-    }
-    let executable = executable(process);
+fn shows_in_taskbar(window: HWND, own_process: u32) -> bool {
+    traits_of(window).shows_in_taskbar()
+        && !SHELL_CLASSES.contains(&class_of(window).as_str())
+        && process_of(window) != own_process
+}
+
+fn is_minimized(window: HWND) -> bool {
+    // SAFETY: IsIconic only reads from the handle.
+    unsafe { IsIconic(window) }.as_bool()
+}
+
+fn describe(window: HWND) -> OpenWindow {
+    let executable = executable(process_of(window));
     let source = AppSource {
         user_model_id: user_model_id(window)
             .or_else(|| executable.as_deref().and_then(implicit_user_model_id)),
         executable,
     };
-    Some(OpenWindow {
+    let id = id_of(window);
+    OpenWindow {
         dock: DockWindow {
-            id: id_of(window),
-            app: source.app_id()?,
-            // SAFETY: IsIconic only reads from the handle.
-            minimized: unsafe { IsIconic(window) }.as_bool(),
+            id,
+            app: source.app_id().unwrap_or_else(|| app_of_window(id)),
+            minimized: is_minimized(window),
         },
         source,
         monitor: monitor_of(window),
-    })
+    }
 }
 
 fn monitor_of(window: HWND) -> Option<Rect> {
@@ -272,17 +313,44 @@ fn executable(process: u32) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buffer)))
 }
 
+pub(crate) fn app_of_window(id: WindowId) -> AppId {
+    AppId::new(&format!("{WINDOW_APP_PREFIX}{}", id.0))
+}
+
+pub(crate) fn window_of_app(app: &AppId) -> Option<WindowId> {
+    app.as_str()
+        .strip_prefix(WINDOW_APP_PREFIX)?
+        .parse()
+        .ok()
+        .map(WindowId)
+}
+
 fn id_of(window: HWND) -> WindowId {
     WindowId(window.0 as usize as u64)
 }
 
-fn window_of(id: WindowId) -> HWND {
+pub(crate) fn window_of(id: WindowId) -> HWND {
     HWND(usize::try_from(id.0).unwrap_or_default() as *mut c_void)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_without_an_app_gets_its_own_id() {
+        let app = app_of_window(WindowId(4242));
+        assert_eq!(window_of_app(&app), Some(WindowId(4242)));
+    }
+
+    #[test]
+    fn real_apps_are_not_mistaken_for_windows() {
+        assert_eq!(
+            window_of_app(&AppId::new("Microsoft.Windows.Explorer")),
+            None
+        );
+        assert_eq!(window_of_app(&AppId::new(r"C:\Apps\window:7.exe")), None);
+    }
 
     #[test]
     fn explorer_windows_take_the_explorer_app_id() {
