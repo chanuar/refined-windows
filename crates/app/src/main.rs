@@ -11,6 +11,7 @@ mod close_button;
 mod data_thread;
 mod dock_loader;
 mod dock_scenes;
+mod durable_file;
 mod failure;
 mod format;
 mod github_panel;
