@@ -5,10 +5,11 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{
-    INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
-};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+use refined_windows_core::freeze::{Decision, FreezeWatch};
+use refined_windows_shell::WatchedApp;
 
 pub(crate) const COMMAND: &str = "guard";
 pub(crate) const STARTUP_WAIT: Duration = Duration::from_secs(3);
@@ -189,7 +190,7 @@ pub(crate) fn run(parent: &str) -> ExitCode {
     let Ok(parent) = parent.parse::<u32>() else {
         return ExitCode::from(2);
     };
-    if !wait_for_exit(parent) {
+    if !watch_until_exit(parent) {
         return ExitCode::FAILURE;
     }
     restore()
@@ -203,17 +204,35 @@ pub(crate) fn restore() -> ExitCode {
     }
 }
 
-fn wait_for_exit(process: u32) -> bool {
+fn watch_until_exit(process: u32) -> bool {
     // SAFETY: OpenProcess only reads its arguments; the handle is closed below.
     let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, process) }) else {
         return false;
     };
     report_ready();
-    // SAFETY: `handle` was opened above with SYNCHRONIZE access and is still open.
-    let waited = unsafe { WaitForSingleObject(handle, INFINITE) };
+    let exited = watch_for_freezes(handle, WatchedApp::new(process));
     // SAFETY: `handle` is open and is not used after this call.
     let _closed = unsafe { CloseHandle(handle) };
-    waited == WAIT_OBJECT_0
+    exited
+}
+
+fn watch_for_freezes(process: HANDLE, app: WatchedApp) -> bool {
+    let started = Instant::now();
+    let mut watch = FreezeWatch::new();
+    loop {
+        let pause = u32::try_from(watch.next_probe_in().as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: the caller keeps `process` open, with SYNCHRONIZE access, during this call.
+        let waited = unsafe { WaitForSingleObject(process, pause) };
+        if waited != WAIT_TIMEOUT {
+            return waited == WAIT_OBJECT_0;
+        }
+        let probe = app.probe();
+        match watch.observe(probe, WatchedApp::windows_taskbars(), started.elapsed()) {
+            Decision::Nothing => {}
+            Decision::ShowWindowsTaskbar => app.show_windows_taskbars(),
+            Decision::AskAppToHideIt => app.ask_to_hide_windows_taskbars(),
+        }
+    }
 }
 
 fn report_ready() {
@@ -223,6 +242,7 @@ fn report_ready() {
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     use std::sync::mpsc::RecvTimeoutError;
 
@@ -283,6 +303,19 @@ mod tests {
         assert!(guard.wait_until_ready(SOON));
         assert!(guard.is_watching());
         guard.give_up_on_this_one();
+    }
+
+    #[test]
+    fn watching_ends_with_the_process() {
+        let mut child = ends_at_once().expect("running");
+        child.wait().expect("ended");
+        let app = WatchedApp::new(child.id());
+        assert!(watch_for_freezes(HANDLE(child.as_raw_handle()), app));
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_waited_on_is_not_taken_for_ended() {
+        assert!(!watch_for_freezes(HANDLE::default(), WatchedApp::new(0)));
     }
 
     #[test]
