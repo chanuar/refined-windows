@@ -27,6 +27,17 @@ pub(crate) fn primary_band() -> Option<Band> {
     band_of(primary_taskbar()?)
 }
 
+pub(crate) fn secondary_bands() -> Vec<Band> {
+    secondary_taskbars()
+        .into_iter()
+        .filter_map(band_of)
+        .collect()
+}
+
+pub(crate) fn is_secondary_taskbar(window: HWND) -> bool {
+    class_of(window) == SECONDARY_CLASS
+}
+
 fn band_of(taskbar: HWND) -> Option<Band> {
     let mut rect = RECT::default();
     // SAFETY: `taskbar` is a window handle and `rect` is a valid out pointer.

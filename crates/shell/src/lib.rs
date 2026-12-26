@@ -12,6 +12,7 @@ mod pill_window;
 mod presenter;
 mod preview_window;
 mod saturation;
+mod secondary_band;
 mod shell;
 mod taskbar;
 mod text;
