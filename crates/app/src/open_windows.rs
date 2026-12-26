@@ -2,8 +2,12 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
 use refined_windows_core::dock::{AppId, DockWindow, WindowId, WindowTraits};
+use refined_windows_core::layout::Rect;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
@@ -50,6 +54,7 @@ impl AppSource {
 pub(crate) struct OpenWindow {
     pub(crate) dock: DockWindow,
     pub(crate) source: AppSource,
+    pub(crate) monitor: Option<Rect>,
 }
 
 pub(crate) fn open_windows() -> Vec<OpenWindow> {
@@ -143,6 +148,28 @@ fn describe(window: HWND, own_process: u32) -> Option<OpenWindow> {
             minimized: unsafe { IsIconic(window) }.as_bool(),
         },
         source,
+        monitor: monitor_of(window),
+    })
+}
+
+fn monitor_of(window: HWND) -> Option<Rect> {
+    // SAFETY: MonitorFromWindow only reads from the handle; a minimized window reports the
+    // monitor it will restore to.
+    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
+        ..MONITORINFO::default()
+    };
+    // SAFETY: `monitor` was just returned by MonitorFromWindow and `info` has its size set.
+    unsafe { GetMonitorInfoW(monitor, &raw mut info) }
+        .ok()
+        .ok()?;
+    let area = info.rcMonitor;
+    Some(Rect {
+        left: area.left,
+        top: area.top,
+        right: area.right,
+        bottom: area.bottom,
     })
 }
 

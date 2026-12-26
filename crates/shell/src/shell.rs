@@ -17,10 +17,11 @@ use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_STATECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DeregisterShellHookWindow,
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, FindWindowW,
-    KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterShellHookWindow,
-    RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, FindWindowW, KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage,
+    RegisterShellHookWindow, RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -52,7 +53,8 @@ use crate::panel_window::{Anchor, Click, PanelContent, PanelWindow, client_point
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::PreviewWindow;
-use crate::taskbar::HiddenTaskbar;
+use crate::secondary_band::{self, BandStyle, DockSpot, SecondaryBand};
+use crate::taskbar::{self, HiddenTaskbar};
 use crate::win32::{
     is_foreground, module_instance, open_in_browser, register_class, run_message_loop, window_title,
 };
@@ -72,6 +74,8 @@ const ISLANDS_TIMER: usize = 6;
 const ISLANDS_DELAY_MS: u32 = 40;
 const AUTOHIDE_TIMER: usize = 7;
 const SLIDE_TIMER: usize = 8;
+const DISPLAY_SETTLE_TIMER: usize = 9;
+const DISPLAY_SETTLE_MS: u32 = 2000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandMode {
@@ -130,6 +134,9 @@ struct State {
     dock_menu_point: Option<Point>,
     status: Option<PillWindow>,
     status_view: Option<PillView>,
+    secondaries: Vec<SecondaryBand>,
+    hover_dock: usize,
+    menu_dock: usize,
     band_mode: BandMode,
     islands_hook: Option<EventHook>,
     flashing: Vec<u64>,
@@ -153,12 +160,13 @@ impl State {
     }
 
     fn schedule_tick(&self) {
-        let visible = self.pills.iter().any(|pill| pill.shown_rect().is_some());
-        match self
-            .presenter
-            .tick()
-            .filter(|_| visible && !self.fullscreen)
-        {
+        let visible = self
+            .pills
+            .iter()
+            .chain(&self.status)
+            .any(|pill| pill.shown_rect().is_some())
+            || self.secondaries.iter().any(SecondaryBand::shows_status);
+        match self.presenter.tick().filter(|_| visible) {
             Some(every) => {
                 let milliseconds = u32::try_from(every.as_millis())
                     .unwrap_or(u32::MAX)
@@ -174,7 +182,9 @@ impl State {
     }
 
     fn tick(&mut self) {
-        self.wake();
+        if !self.fullscreen {
+            self.wake();
+        }
         self.refresh_status();
         self.refresh_panel();
         self.schedule_tick();
@@ -183,6 +193,7 @@ impl State {
     fn lay_out_pills(&mut self) {
         let Some(band) = self.band() else {
             self.hide_everything();
+            self.secondaries.iter_mut().for_each(SecondaryBand::hide);
             return;
         };
         let own_taskbar = self.presenter.own_taskbar();
@@ -198,6 +209,8 @@ impl State {
             band
         };
         self.fullscreen = fullscreen::foreground_hides_pills(band.window);
+        self.refresh_look();
+        self.lay_out_secondaries();
         if self.fullscreen {
             self.close_panel();
             self.hide_everything();
@@ -209,7 +222,6 @@ impl State {
             self.place_edge_trigger(band);
             return;
         }
-        self.refresh_look();
         let placements = self.placements(band.rect, band.dpi);
         if let Some(band_window) = self.band_window.as_mut() {
             band_window.show_at(
@@ -233,24 +245,100 @@ impl State {
         }
     }
 
-    fn refresh_dock(&mut self) {
-        let view = if self.band_window.is_some() {
-            self.presenter.dock(self.glass.text(), &self.flashing)
-        } else {
-            None
-        };
-        if view == self.dock_view {
+    fn lay_out_secondaries(&mut self) {
+        if self.band_window.is_none() {
+            self.secondaries.clear();
             return;
         }
-        self.dock_view = view;
-        if let Some(dock) = self.dock.as_mut() {
-            dock.set_view(self.dock_view.as_ref());
+        let islands = self.presenter.taskbar_islands();
+        let (instance, glass, look) = (self.instance, &self.glass, self.look);
+        let status_view = self.status_view.as_ref();
+        let changed =
+            secondary_band::sync(&mut self.secondaries, &taskbar::secondary_bands(), |band| {
+                let style = BandStyle {
+                    merged: !islands || any_window_touches(band.rect),
+                    look,
+                };
+                SecondaryBand::create(instance, glass, band, &style, status_view)
+            });
+        for secondary in &mut self.secondaries {
+            secondary.lay_out(&self.glass);
         }
-        self.place_dock();
-        self.refresh_merge();
-        if self.preview_anchor().is_some() {
+        if changed {
+            schedule_dock_refresh(self.control);
+        }
+    }
+
+    fn refresh_dock(&mut self) {
+        let mut views = if self.band_window.is_some() {
+            let monitors = self.dock_monitors();
+            self.presenter
+                .docks(self.glass.text(), &self.flashing, &monitors)
+        } else {
+            Vec::new()
+        }
+        .into_iter();
+        let view = views.next();
+        let mut changed = false;
+        for secondary in &mut self.secondaries {
+            changed |= secondary.set_dock_view(&self.glass, views.next());
+        }
+        if view != self.dock_view {
+            changed = true;
+            self.dock_view = view;
+            if let Some(dock) = self.dock.as_mut() {
+                dock.set_view(self.dock_view.as_ref());
+            }
+            self.place_dock();
+            self.refresh_merge();
+        }
+        if changed && self.preview_anchor().is_some() {
             self.show_preview();
         }
+    }
+
+    fn dock_monitors(&self) -> Vec<Rect> {
+        taskbar::primary_band()
+            .map(|band| band.monitor)
+            .into_iter()
+            .chain(self.secondaries.iter().map(SecondaryBand::monitor))
+            .collect()
+    }
+
+    fn dock_sent(&self, sender: WPARAM) -> Option<usize> {
+        if self.dock.as_ref().is_some_and(|dock| dock.sent(sender)) {
+            return Some(0);
+        }
+        self.secondaries
+            .iter()
+            .position(|secondary| secondary.dock().sent(sender))
+            .map(|index| index + 1)
+    }
+
+    fn dock_window(&self, dock: usize) -> Option<&PillWindow> {
+        match dock.checked_sub(1) {
+            None => self.dock.as_ref(),
+            Some(index) => self.secondaries.get(index).map(SecondaryBand::dock),
+        }
+    }
+
+    fn dock_spot(&self, dock: usize) -> Option<DockSpot<'_>> {
+        let Some(index) = dock.checked_sub(1) else {
+            let band = self.band().filter(|_| !self.fullscreen)?;
+            return Some(DockSpot {
+                window: self.dock.as_ref()?,
+                band: band.rect,
+                dpi: band.dpi,
+            });
+        };
+        self.secondaries.get(index)?.dock_spot()
+    }
+
+    fn status_sent(&self, sender: WPARAM) -> Option<&PillWindow> {
+        self.status
+            .iter()
+            .chain(self.secondaries.iter().map(SecondaryBand::status))
+            .find(|status| status.sent(sender))
     }
 
     fn band_shape(&self) -> PillShape {
@@ -281,6 +369,7 @@ impl State {
         if self.band_window.is_none() {
             return;
         }
+        self.refresh_secondary_merge();
         let merged = self.wants_merged();
         if merged == self.band_mode.merged() {
             return;
@@ -306,6 +395,15 @@ impl State {
         self.lay_out_pills();
     }
 
+    fn refresh_secondary_merge(&mut self) {
+        let islands = self.presenter.taskbar_islands();
+        let animate = animations_enabled();
+        for secondary in &mut self.secondaries {
+            let merged = !islands || any_window_touches(secondary.rect());
+            secondary.set_merged(&self.glass, merged, self.look, animate);
+        }
+    }
+
     fn refresh_status(&mut self) {
         let view = if self.band_window.is_some() {
             self.presenter.status(self.glass.text())
@@ -318,6 +416,9 @@ impl State {
         self.status_view = view;
         if let Some(status) = self.status.as_mut() {
             status.set_view(self.status_view.as_ref());
+        }
+        for secondary in &mut self.secondaries {
+            secondary.set_status_view(&self.glass, self.status_view.as_ref());
         }
         self.place_status();
     }
@@ -356,16 +457,22 @@ impl State {
         if self.dock_menu_open() {
             return;
         }
-        let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) else {
+        let Some(dock) = self.dock_sent(sender) else {
             return;
         };
         if left {
-            self.hover_point = None;
-            self.cancel(PREVIEW_SHOW_TIMER);
-            self.schedule(PREVIEW_HIDE_TIMER, PREVIEW_HIDE_MS);
+            if dock == self.hover_dock {
+                self.hover_point = None;
+                self.cancel(PREVIEW_SHOW_TIMER);
+                self.schedule(PREVIEW_HIDE_TIMER, PREVIEW_HIDE_MS);
+            }
             return;
         }
-        self.hover_point = dock.scene_point(client_point(lparam));
+        let switched = dock != self.hover_dock;
+        self.hover_dock = dock;
+        self.hover_point = self
+            .dock_spot(dock)
+            .and_then(|spot| spot.window.scene_point(client_point(lparam)));
         self.cancel(PREVIEW_HIDE_TIMER);
         let Some(anchor) = self.preview_anchor() else {
             if self.hover_point.is_some() {
@@ -373,9 +480,10 @@ impl State {
             }
             return;
         };
-        let moved_out = self
-            .hover_point
-            .is_none_or(|point| point.x < anchor.left || point.x >= anchor.left + anchor.width);
+        let moved_out = switched
+            || self
+                .hover_point
+                .is_none_or(|point| point.x < anchor.left || point.x >= anchor.left + anchor.width);
         if moved_out {
             self.show_preview();
         }
@@ -393,33 +501,37 @@ impl State {
 
     fn show_preview(&mut self) {
         self.cancel(PREVIEW_SHOW_TIMER);
+        let dock = self.hover_dock;
         let preview = self
             .hover_point
-            .and_then(|point| self.presenter.dock_preview(point));
-        let placement = self
-            .dock
-            .as_ref()
-            .and_then(|dock| Some((dock.shown_rect()?, dock.scene_origin()?, self.band()?)));
-        let (Some(preview), Some((dock_rect, (origin_x, _), band)), false) =
-            (preview, placement, self.fullscreen)
+            .and_then(|point| self.presenter.dock_preview(dock, point));
+        let placement = self.dock_spot(dock).and_then(|spot| {
+            Some((
+                spot.window.shown_rect()?,
+                spot.window.scene_origin()?,
+                spot.band,
+                spot.dpi,
+            ))
+        });
+        let (Some(preview), Some((dock_rect, (origin_x, _), band, dpi))) = (preview, placement)
         else {
             if self.hover_point.is_none() {
                 self.hide_preview();
             }
             return;
         };
-        let scale = scale_of(band.dpi);
+        let scale = scale_of(dpi);
         let anchor_center = preview.anchor.left + preview.anchor.width / 2.0;
         let center_x = dock_rect.left + whole_pixels(origin_x + anchor_center * scale);
         let rect = above_band(
-            band.rect,
-            band.dpi,
+            band,
+            dpi,
             center_x,
             dips_to_whole(preview.scene.size.width),
             dips_to_whole(preview.scene.size.height),
         );
         if let Some(window) = self.preview.as_mut() {
-            window.show(&self.glass, preview, rect, band.dpi);
+            window.show(&self.glass, preview, rect, dpi);
         }
     }
 
@@ -493,6 +605,12 @@ impl State {
         schedule_dock_refresh(self.control);
     }
 
+    fn window_moved(&mut self) {
+        if !self.secondaries.is_empty() {
+            schedule_dock_refresh(self.control);
+        }
+    }
+
     fn mark_flashing(&mut self, window: u64) {
         if !self.flashing.contains(&window) {
             self.flashing.push(window);
@@ -520,6 +638,20 @@ impl State {
             .filter(|hidden| hidden.sent(sender))
         {
             hidden.hide_again();
+            return;
+        }
+        if let Some(secondary) = self
+            .secondaries
+            .iter()
+            .find(|secondary| secondary.is_hiding(sender))
+        {
+            secondary.hide_taskbar_again();
+            return;
+        }
+        if self.band_window.is_some()
+            && taskbar::is_secondary_taskbar(HWND(sender.0 as *mut c_void))
+        {
+            schedule_relayout(self.control);
         }
     }
 
@@ -557,7 +689,13 @@ impl State {
         let Some(owner) = self.owner else {
             return;
         };
-        if fullscreen::foreground_hides_pills(owner) != self.fullscreen {
+        let primary_changed = fullscreen::foreground_hides_pills(owner) != self.fullscreen;
+        if primary_changed
+            || self
+                .secondaries
+                .iter()
+                .any(SecondaryBand::fullscreen_changed)
+        {
             self.relayout();
         }
     }
@@ -620,14 +758,16 @@ impl State {
             }
             return;
         }
-        if let Some(status) = self.status.as_ref().filter(|status| status.sent(sender)) {
+        if let Some(status) = self.status_sent(sender) {
             if let Some(action) = status.action_at(client_point(lparam)) {
                 self.perform(&action);
             }
             return;
         }
-        if let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) {
-            let action = dock.action_at(client_point(lparam));
+        if let Some(dock) = self.dock_sent(sender) {
+            let action = self
+                .dock_window(dock)
+                .and_then(|window| window.action_at(client_point(lparam)));
             self.hide_preview();
             if let Some(action) = action {
                 self.perform(&action);
@@ -648,8 +788,11 @@ impl State {
     }
 
     fn pill_menu(&mut self, sender: WPARAM, lparam: LPARAM) {
-        if let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) {
-            self.dock_menu_point = dock.scene_point(client_point(lparam));
+        if let Some(dock) = self.dock_sent(sender) {
+            self.menu_dock = dock;
+            self.dock_menu_point = self
+                .dock_window(dock)
+                .and_then(|window| window.scene_point(client_point(lparam)));
             self.hover_point = None;
             self.cancel(PREVIEW_SHOW_TIMER);
             self.hide_preview();
@@ -664,12 +807,14 @@ impl State {
     }
 
     fn pill_middle_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
-        let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) else {
+        let Some(dock) = self.dock_sent(sender) else {
             return;
         };
-        let point = dock.scene_point(client_point(lparam));
+        let point = self
+            .dock_window(dock)
+            .and_then(|window| window.scene_point(client_point(lparam)));
         self.hide_preview();
-        if let Some(action) = point.and_then(|point| self.presenter.dock_new_window(point)) {
+        if let Some(action) = point.and_then(|point| self.presenter.dock_new_window(dock, point)) {
             self.perform(&action);
         }
     }
@@ -853,18 +998,19 @@ impl State {
                 self.presenter.settings(self.glass.text())?,
             )),
             PanelContent::DockMenu => {
-                let menu = self.presenter.dock_menu(self.dock_menu_point?)?;
+                let menu = self
+                    .presenter
+                    .dock_menu(self.menu_dock, self.dock_menu_point?)?;
                 Some((self.dock_anchor(menu.anchor)?, menu.scene))
             }
         }
     }
 
     fn dock_anchor(&self, slot: Area) -> Option<Anchor> {
-        let band = self.band()?;
-        let dock = self.dock.as_ref()?;
-        let rect = dock.shown_rect()?;
-        let (origin_x, _) = dock.scene_origin()?;
-        let scale = scale_of(band.dpi);
+        let placed = self.dock_spot(self.menu_dock)?;
+        let rect = placed.window.shown_rect()?;
+        let (origin_x, _) = placed.window.scene_origin()?;
+        let scale = scale_of(placed.dpi);
         let left = rect.left + whole_pixels(origin_x + slot.left * scale);
         Some(Anchor {
             pill: Rect {
@@ -873,8 +1019,8 @@ impl State {
                 right: left + whole_pixels(slot.width * scale),
                 bottom: rect.bottom,
             },
-            band: band.rect,
-            dpi: band.dpi.value(),
+            band: placed.band,
+            dpi: placed.dpi.value(),
         })
     }
 
@@ -991,7 +1137,11 @@ impl State {
         if let Some(preview) = &self.preview {
             let _applied = preview.apply_look(&self.glass, look);
         }
-        self.look = (applied && band_applied).then_some(look);
+        let secondaries_applied = self
+            .secondaries
+            .iter()
+            .all(|secondary| secondary.apply_look(&self.glass, look));
+        self.look = (applied && band_applied && secondaries_applied).then_some(look);
     }
 
     fn attach_to(&mut self, taskbar: HWND, own_taskbar: bool) -> Option<PanelContent> {
@@ -1010,6 +1160,7 @@ impl State {
         self.dock_view = None;
         self.taskbar_show_hook = None;
         self.hidden_taskbar = None;
+        self.secondaries.clear();
         self.band_window = None;
         self.appbar = None;
         self.appbar = Appbar::register(self.control);
@@ -1082,6 +1233,11 @@ impl State {
         ]
         .into_iter()
         .filter_map(|(first, last)| EventHook::install_range(first, last, 0, Some(on_dock_event)))
+        .chain(EventHook::install(
+            EVENT_SYSTEM_MOVESIZEEND,
+            0,
+            Some(on_dock_event),
+        ))
         .collect();
     }
 
@@ -1160,6 +1316,9 @@ impl Shell {
             dock_menu_point: None,
             status: None,
             status_view: None,
+            secondaries: Vec::new(),
+            hover_dock: 0,
+            menu_dock: 0,
             band_mode: BandMode::Merged,
             islands_hook: None,
             flashing: Vec::new(),
@@ -1214,7 +1373,7 @@ pub fn ask_running_instance_to_quit() -> bool {
     clippy::cast_sign_loss,
     reason = "pill widths are small positive numbers of device independent pixels"
 )]
-fn dips_to_whole(dips: f32) -> u32 {
+pub(crate) fn dips_to_whole(dips: f32) -> u32 {
     dips.ceil().max(0.0) as u32
 }
 
@@ -1344,7 +1503,7 @@ fn timer_fired(control: HWND, timer: usize) {
     match timer {
         TICK_TIMER => with_state(State::tick),
         DOCK_TIMER => with_state(State::refresh_dock),
-        RELAYOUT_TIMER => with_state(|state| {
+        RELAYOUT_TIMER | DISPLAY_SETTLE_TIMER => with_state(|state| {
             state.sync_autohide();
             state.relayout();
         }),
@@ -1423,6 +1582,7 @@ extern "system" fn control_proc(
         WM_WINDOW_MOVED => {
             // SAFETY: `hwnd` is the control window; setting the timer again only restarts it.
             unsafe { SetTimer(Some(hwnd), ISLANDS_TIMER, ISLANDS_DELAY_MS, None) };
+            with_state(State::window_moved);
             LRESULT(0)
         }
         WM_PILL_HOVER => {
@@ -1468,6 +1628,8 @@ extern "system" fn control_proc(
         WM_DISPLAYCHANGE | WM_DPICHANGED => {
             with_state(State::close_panel);
             schedule_relayout(hwnd);
+            // SAFETY: `hwnd` is the control window; setting the timer again only restarts it.
+            unsafe { SetTimer(Some(hwnd), DISPLAY_SETTLE_TIMER, DISPLAY_SETTLE_MS, None) };
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
