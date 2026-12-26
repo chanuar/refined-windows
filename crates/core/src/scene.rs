@@ -171,6 +171,8 @@ pub enum Action {
     Toggle(Preference),
     RecordHotkey,
     OpenSettings,
+    ShowPill(usize),
+    DismissCard,
     Quit,
     Media(MediaCommand),
     Dock(DockCommand),

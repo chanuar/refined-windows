@@ -1,11 +1,16 @@
 use std::path::{Path, PathBuf};
 
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::UI::Notifications::{
+    NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotificationMode,
+    ToastNotifier,
+};
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+use windows::Win32::UI::Shell::{QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState};
 use windows::core::{HSTRING, PCWSTR, w};
 
+use crate::card_scenes::UsageAlert;
 use crate::paths;
 
 const APP_ID: &str = "chanuar.RefinedWindows";
@@ -29,17 +34,17 @@ struct Asset {
     bytes: &'static [u8],
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct UsageToast {
-    pub(crate) title: String,
-    pub(crate) window_label: String,
-    pub(crate) fraction: f64,
-    pub(crate) used: String,
-    pub(crate) reset: String,
-    pub(crate) critical: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Popup {
+    Shown,
+    OnlyInHistory,
 }
 
-pub(crate) fn show_usage(folder: &Path, toast: &UsageToast) -> windows::core::Result<()> {
+pub(crate) fn show_usage(
+    folder: &Path,
+    toast: &UsageAlert,
+    popup: Popup,
+) -> windows::core::Result<()> {
     let logo = written_asset(folder, &LOGO);
     register_app_id(logo.as_deref())?;
     let ring = if toast.critical {
@@ -48,22 +53,48 @@ pub(crate) fn show_usage(folder: &Path, toast: &UsageToast) -> windows::core::Re
         &WARNING_RING
     };
     let image = written_asset(folder, ring);
-    show(&usage_xml(toast, image.as_deref()))
+    show(&usage_xml(toast, image.as_deref()), popup)
 }
 
-pub(crate) fn show_message(title: &str, body: &str) -> windows::core::Result<()> {
+pub(crate) fn show_message(title: &str, body: &str, popup: Popup) -> windows::core::Result<()> {
     let logo = paths::data_folder()
         .ok()
         .and_then(|folder| written_asset(&folder, &LOGO));
     register_app_id(logo.as_deref())?;
-    show(&message_xml(title, body))
+    show(&message_xml(title, body), popup)
 }
 
-fn show(xml: &str) -> windows::core::Result<()> {
+fn show(xml: &str, popup: Popup) -> windows::core::Result<()> {
     let content = XmlDocument::new()?;
     content.LoadXml(&HSTRING::from(xml))?;
     let toast = ToastNotification::CreateToastNotification(&content)?;
-    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
+    toast.SetSuppressPopup(popup == Popup::OnlyInHistory)?;
+    notifier()?.Show(&toast)
+}
+
+fn notifier() -> windows::core::Result<ToastNotifier> {
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))
+}
+
+pub(crate) fn popups_are_welcome() -> bool {
+    screen_is_free() && do_not_disturb_is_off() && app_may_notify()
+}
+
+fn screen_is_free() -> bool {
+    // SAFETY: the call takes no input and returns the state by value.
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|state| state == QUNS_ACCEPTS_NOTIFICATIONS)
+}
+
+fn do_not_disturb_is_off() -> bool {
+    ToastNotificationManager::GetDefault()
+        .and_then(|manager| manager.NotificationMode())
+        .map_or(true, |mode| mode == ToastNotificationMode::Unrestricted)
+}
+
+fn app_may_notify() -> bool {
+    notifier()
+        .and_then(|notifier| notifier.Setting())
+        .map_or(true, |setting| setting == NotificationSetting::Enabled)
 }
 
 fn written_asset(folder: &Path, asset: &Asset) -> Option<PathBuf> {
@@ -102,7 +133,7 @@ fn set_app_id_value(name: PCWSTR, value: &str) -> windows::core::Result<()> {
     status.ok()
 }
 
-fn usage_xml(toast: &UsageToast, image: Option<&Path>) -> String {
+fn usage_xml(toast: &UsageAlert, image: Option<&Path>) -> String {
     let image = image.map_or_else(String::new, |path| {
         format!(
             r#"<image placement="appLogoOverride" hint-crop="circle" src="{}"/>"#,
@@ -149,9 +180,11 @@ fn escape_xml(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use refined_windows_core::alerts::Service;
 
-    fn sample() -> UsageToast {
-        UsageToast {
+    fn sample() -> UsageAlert {
+        UsageAlert {
+            service: Service::Codex,
             title: "Codex al 83%".to_owned(),
             window_label: "Ventana de 5 horas".to_owned(),
             fraction: 0.83,
@@ -194,7 +227,7 @@ mod tests {
 
     #[test]
     fn the_progress_stays_between_empty_and_full() {
-        let over = UsageToast {
+        let over = UsageAlert {
             fraction: 1.4,
             ..sample()
         };
@@ -203,7 +236,7 @@ mod tests {
 
     #[test]
     fn usage_xml_loads_as_a_document() {
-        let tricky = UsageToast {
+        let tricky = UsageAlert {
             title: "<&>".to_owned(),
             reset: "\"'".to_owned(),
             ..sample()

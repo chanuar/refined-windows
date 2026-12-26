@@ -23,6 +23,10 @@ pub trait Presenter {
 
     fn act(&mut self, _action: &Action) {}
 
+    fn take_cards(&mut self, _metrics: &dyn TextMetrics) -> Vec<PillView> {
+        Vec::new()
+    }
+
     fn tick(&self) -> Option<Duration> {
         None
     }

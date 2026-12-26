@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use windows::Win32::Foundation::{HINSTANCE, HWND, WPARAM};
 use windows::core::Result;
 
@@ -8,14 +6,13 @@ use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area};
 
 use crate::appearance::Look;
+use crate::fade::Fade;
 use crate::glass::{Glass, PillShape, STANDARD_DPI};
 use crate::pill_window::PillWindow;
 use crate::presenter::PillView;
 use crate::thumbnails::{Spot, Thumbnails};
 
 const PREVIEW_NAME: &str = "Vista previa";
-const FADE_IN: Duration = Duration::from_millis(140);
-const FADE_OUT: Duration = Duration::from_millis(110);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Direction {
@@ -35,9 +32,22 @@ impl Direction {
 }
 
 #[derive(Clone, Copy)]
-struct Fade {
+struct PreviewFade {
     direction: Direction,
-    started: Instant,
+    fade: Fade,
+}
+
+impl PreviewFade {
+    fn start(direction: Direction) -> Self {
+        Self {
+            direction,
+            fade: if direction.leaves() {
+                Fade::leaving()
+            } else {
+                Fade::entering()
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,7 +61,7 @@ pub(crate) struct PreviewWindow {
     window: PillWindow,
     thumbnails: Thumbnails,
     shown: Option<(DockPreview, Rect)>,
-    fade: Option<Fade>,
+    fade: Option<PreviewFade>,
 }
 
 impl PreviewWindow {
@@ -101,10 +111,7 @@ impl PreviewWindow {
         self.thumbnails.show(spots);
         self.shown = Some((preview, rect));
         if appearing {
-            self.fade = Some(Fade {
-                direction: Direction::In,
-                started: Instant::now(),
-            });
+            self.fade = Some(PreviewFade::start(Direction::In));
         }
     }
 
@@ -126,10 +133,7 @@ impl PreviewWindow {
         {
             return true;
         }
-        self.fade = Some(Fade {
-            direction,
-            started: Instant::now(),
-        });
+        self.fade = Some(PreviewFade::start(direction));
         true
     }
 
@@ -161,17 +165,9 @@ impl PreviewWindow {
         let Some(fade) = self.fade else {
             return FadeStep::Shown;
         };
-        let duration = match fade.direction {
-            Direction::In => FADE_IN,
-            Direction::Out | Direction::Away => FADE_OUT,
-        };
-        let progress = (fade.started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0);
-        let opacity = match fade.direction {
-            Direction::In => 1.0 - (1.0 - progress).powi(3),
-            Direction::Out | Direction::Away => 1.0 - progress,
-        };
+        let (opacity, finished) = fade.fade.opacity_now();
         self.set_opacity(opacity);
-        if progress < 1.0 {
+        if !finished {
             return FadeStep::Running;
         }
         self.fade = None;

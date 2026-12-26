@@ -1,9 +1,11 @@
 mod appearance;
 mod autohide;
 mod band_window;
+mod card_windows;
 mod chrome;
 mod control;
 mod event_hook;
+mod fade;
 mod fullscreen;
 mod glass;
 mod motion;

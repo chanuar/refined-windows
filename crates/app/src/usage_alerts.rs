@@ -7,9 +7,10 @@ use refined_windows_core::time::Timestamp;
 use refined_windows_core::usage::Level;
 use serde::{Deserialize, Serialize};
 
+use crate::card_scenes::{CardContent, UsageAlert};
 use crate::format;
 use crate::local_time::to_local;
-use crate::toast::{self, UsageToast};
+use crate::toast::{self, Popup};
 
 pub(crate) const FILE_NAME: &str = "alerts.json";
 
@@ -30,25 +31,34 @@ pub(crate) fn load(path: &Path) -> AlertMemory {
 }
 
 struct Notice {
-    toast: UsageToast,
-    records: Vec<Record>,
+    content: CardContent,
+    records: Option<Vec<Record>>,
 }
 
-pub(crate) struct AlertSender(Sender<Notice>);
+pub(crate) struct AlertSender {
+    notices: Sender<Notice>,
+    cards: Receiver<CardContent>,
+}
 
 impl AlertSender {
-    pub(crate) fn start(path: PathBuf) -> io::Result<Self> {
-        let (sender, notices) = mpsc::channel();
+    pub(crate) fn start(path: PathBuf, on_card: impl Fn() + Send + 'static) -> io::Result<Self> {
+        let (notices, inbox) = mpsc::channel();
+        let (outbox, cards) = mpsc::channel();
         std::thread::Builder::new()
             .name("usage alerts".to_owned())
             .spawn(move || {
-                deliver(&notices, &path, |toast| {
-                    if let Some(folder) = path.parent() {
-                        let _shown = toast::show_usage(folder, toast);
-                    }
+                deliver(&inbox, &path, |content| {
+                    let popup =
+                        if toast::popups_are_welcome() && outbox.send(content.clone()).is_ok() {
+                            on_card();
+                            Popup::OnlyInHistory
+                        } else {
+                            Popup::Shown
+                        };
+                    let _shown = show_toast(&path, content, popup);
                 });
             })?;
-        Ok(Self(sender))
+        Ok(Self { notices, cards })
     }
 
     pub(crate) fn notify(
@@ -58,17 +68,40 @@ impl AlertSender {
         now: Timestamp,
         memory: &AlertMemory,
     ) {
-        let _sent = self.0.send(Notice {
-            toast: message(alert, window_label, now),
-            records: memory.records().iter().map(to_record).collect(),
+        let _sent = self.notices.send(Notice {
+            content: CardContent::Usage(message(alert, window_label, now)),
+            records: Some(memory.records().iter().map(to_record).collect()),
         });
+    }
+
+    pub(crate) fn tell(&self, title: String, body: String) {
+        let _sent = self.notices.send(Notice {
+            content: CardContent::Message { title, body },
+            records: None,
+        });
+    }
+
+    pub(crate) fn take_cards(&self) -> Vec<CardContent> {
+        self.cards.try_iter().collect()
     }
 }
 
-fn deliver(notices: &Receiver<Notice>, path: &Path, show: impl Fn(&UsageToast)) {
+fn show_toast(alerts: &Path, content: &CardContent, popup: Popup) -> windows::core::Result<()> {
+    match content {
+        CardContent::Usage(alert) => match alerts.parent() {
+            Some(folder) => toast::show_usage(folder, alert, popup),
+            None => Ok(()),
+        },
+        CardContent::Message { title, body } => toast::show_message(title, body, popup),
+    }
+}
+
+fn deliver(notices: &Receiver<Notice>, path: &Path, show: impl Fn(&CardContent)) {
     while let Ok(notice) = notices.recv() {
-        let _saved = save(path, &notice.records);
-        show(&notice.toast);
+        if let Some(records) = &notice.records {
+            let _saved = save(path, records);
+        }
+        show(&notice.content);
     }
 }
 
@@ -78,7 +111,7 @@ fn save(path: &Path, records: &[Record]) -> io::Result<()> {
     std::fs::rename(&draft, path)
 }
 
-pub(crate) fn message(alert: Alert, window_label: &str, now: Timestamp) -> UsageToast {
+pub(crate) fn message(alert: Alert, window_label: &str, now: Timestamp) -> UsageAlert {
     let service = match alert.service {
         Service::Codex => "Codex",
         Service::Claude => "Claude",
@@ -90,7 +123,8 @@ pub(crate) fn message(alert: Alert, window_label: &str, now: Timestamp) -> Usage
         }
         _ => String::new(),
     };
-    UsageToast {
+    UsageAlert {
+        service: alert.service,
         title: format!("{service} al {percent}"),
         window_label: window_label.to_owned(),
         fraction: alert.percent.value() / 100.0,
@@ -162,7 +196,11 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("temp folder");
         let path = folder.join(FILE_NAME);
         let (sender, notices) = mpsc::channel();
-        let alert_sender = AlertSender(sender);
+        let (_outbox, cards) = mpsc::channel();
+        let alert_sender = AlertSender {
+            notices: sender,
+            cards,
+        };
         let now = Timestamp::from_unix_seconds(1_900_000_000);
         let mut kept = Vec::new();
         for service in [Service::Codex, Service::Claude] {
@@ -250,7 +288,8 @@ mod desktop {
                 percent: Percent::new(percent).expect("valid"),
                 resets_at: now.plus(std::time::Duration::from_mins(minutes_left)),
             };
-            toast::show_usage(&folder, &message(alert, label, now)).expect("toast shown");
+            toast::show_usage(&folder, &message(alert, label, now), Popup::Shown)
+                .expect("toast shown");
         }
     }
 }
