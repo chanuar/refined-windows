@@ -15,6 +15,10 @@ impl Modifiers {
     pub const SHIFT: Self = Self(4);
     pub const WINDOWS: Self = Self(8);
 
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits & 0x0F)
+    }
+
     pub const fn bits(self) -> u8 {
         self.0
     }
@@ -79,6 +83,23 @@ impl Hotkey {
             }
         }
         let key = key.ok_or(HotkeyError::MissingKey)?;
+        let real_modifier = Modifiers::CONTROL
+            .with(Modifiers::ALT)
+            .with(Modifiers::WINDOWS);
+        if modifiers.bits() & real_modifier.bits() == 0 {
+            return Err(HotkeyError::NoModifier);
+        }
+        Ok(Self { modifiers, key })
+    }
+
+    pub fn from_virtual_key(modifiers: Modifiers, virtual_key: u16) -> Result<Self, HotkeyError> {
+        let key = match virtual_key {
+            0x20 => Key::Space,
+            0x30..=0x39 => Key::Digit(char::from(u8::try_from(virtual_key).unwrap_or(b'0'))),
+            0x41..=0x5A => Key::Letter(char::from(u8::try_from(virtual_key).unwrap_or(b'A'))),
+            0x70..=0x87 => Key::Function(u8::try_from(virtual_key - 0x6F).unwrap_or(1)),
+            _ => return Err(HotkeyError::MissingKey),
+        };
         let real_modifier = Modifiers::CONTROL
             .with(Modifiers::ALT)
             .with(Modifiers::WINDOWS);
@@ -159,6 +180,30 @@ mod tests {
         assert_eq!(
             Hotkey::parse("Alt+7").expect("valid").virtual_key(),
             u16::from(b'7')
+        );
+    }
+
+    #[test]
+    fn virtual_keys_round_trip() {
+        for text in ["Ctrl+Alt+B", "Win+Shift+F9", "Alt+7", "Ctrl+Space"] {
+            let hotkey = Hotkey::parse(text).expect("valid");
+            assert_eq!(
+                Hotkey::from_virtual_key(hotkey.modifiers, hotkey.virtual_key()),
+                Ok(hotkey)
+            );
+        }
+    }
+
+    #[test]
+    fn modifier_keys_alone_are_not_a_hotkey() {
+        let control = Modifiers::CONTROL;
+        assert_eq!(
+            Hotkey::from_virtual_key(control, 0x11),
+            Err(HotkeyError::MissingKey)
+        );
+        assert_eq!(
+            Hotkey::from_virtual_key(Modifiers::SHIFT, u16::from(b'B')),
+            Err(HotkeyError::NoModifier)
         );
     }
 

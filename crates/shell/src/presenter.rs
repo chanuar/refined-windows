@@ -1,3 +1,4 @@
+use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::scene::{Action, Scene, TextMetrics};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -13,7 +14,15 @@ pub trait Presenter {
         None
     }
 
+    fn settings(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
+        None
+    }
+
     fn act(&mut self, _action: &Action) {}
+
+    fn hotkey_recording(&mut self, _recording: bool) {}
+
+    fn hotkey_changed(&mut self, _hotkey: Hotkey, _registered: bool) {}
 
     fn space_action(&self, _pill: usize) -> Option<Action> {
         None

@@ -11,6 +11,8 @@ mod panel_scenes;
 mod paths;
 mod pill_scenes;
 mod settings;
+mod settings_panel;
+mod settings_store;
 mod single_instance;
 mod statusline;
 mod theme;
@@ -22,11 +24,11 @@ use std::sync::mpsc;
 
 use refined_windows_shell::{Material, Shell};
 
-use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::time::SystemClock;
 
 use crate::data_thread::DataThread;
 use crate::settings::Settings;
+use crate::settings_store::SettingsStore;
 use crate::single_instance::SingleInstance;
 use crate::view::{AppPresenter, PILL_PRIORITIES};
 
@@ -53,19 +55,23 @@ fn run() -> ExitCode {
 
 fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
-    let settings = Settings::load_or_create(&folder.join(Settings::FILE_NAME))?;
+    let settings_path = folder.join(Settings::FILE_NAME);
+    let settings = Settings::load_or_create(&settings_path)?;
     autostart::apply(settings.start_with_windows)?;
+    let store = SettingsStore::start(settings_path)?;
+    let saver = store.sender().ok_or("the settings store has no sender")?;
+    let hotkey = settings.hotkey();
     let (updates, inbox) = mpsc::channel();
     let shell = Shell::create(
         PILL_PRIORITIES.to_vec(),
         material(),
-        Box::new(AppPresenter::new(inbox, SystemClock)),
+        Box::new(AppPresenter::new(inbox, SystemClock, settings, saver)),
     )?;
-    let hotkey = Hotkey::parse(&settings.hotkey).unwrap_or(Hotkey::DEFAULT);
-    let _hotkey_registered = shell.register_hotkey(hotkey).is_ok();
+    let _hotkey_registered = shell.use_hotkey(hotkey);
     let data = DataThread::spawn(folder, shell.notifier(), updates)?;
     let result = shell.run();
     data.stop();
+    drop(store);
     result?;
     Ok(())
 }

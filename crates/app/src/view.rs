@@ -1,7 +1,9 @@
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
-use refined_windows_core::scene::{Scene, TextMetrics};
+use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::preferences::Preference;
+use refined_windows_core::scene::{Action, Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter};
@@ -17,6 +19,8 @@ use crate::github_panel::{
 use crate::local_time::{LocalDateTime, to_local};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
+use crate::settings::Settings;
+use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
 use crate::theme::{AMBER, MINT, RED, TRANSPARENT, level_color};
 
 pub(crate) const GITHUB_PILL: usize = 0;
@@ -31,18 +35,62 @@ const REVIEWS_URL: &str = "https://github.com/pulls/review-requested";
 const NO_CHECKS: refined_windows_core::scene::Color = refined_windows_core::scene::Color::white(89);
 const FIVE_HOURS: std::time::Duration = std::time::Duration::from_hours(5);
 
+const PILL_SWITCHES: [(usize, &str, &str); 2] = [
+    (GITHUB_PILL, "github", "GitHub"),
+    (LIMITS_PILL, "limits", "Límites de Codex y Claude"),
+];
+
 pub(crate) struct AppPresenter<C> {
     inbox: Receiver<Update>,
     view: View,
     clock: C,
+    settings: Settings,
+    saver: Sender<Settings>,
+    hotkey_state: HotkeyState,
 }
 
 impl<C: Clock> AppPresenter<C> {
-    pub(crate) fn new(inbox: Receiver<Update>, clock: C) -> Self {
+    pub(crate) fn new(
+        inbox: Receiver<Update>,
+        clock: C,
+        settings: Settings,
+        saver: Sender<Settings>,
+    ) -> Self {
         Self {
             inbox,
             view: View::default(),
             clock,
+            settings,
+            saver,
+            hotkey_state: HotkeyState::Idle,
+        }
+    }
+
+    fn shows(&self, pill: usize) -> bool {
+        PILL_SWITCHES
+            .iter()
+            .find(|(index, _, _)| *index == pill)
+            .is_none_or(|(_, id, _)| self.settings.shows_pill(id))
+    }
+
+    fn save_settings(&self) {
+        let _sent = self.saver.send(self.settings.clone());
+    }
+
+    fn settings_panel(&self) -> SettingsPanel {
+        SettingsPanel {
+            start_with_windows: self.settings.start_with_windows,
+            usage_alerts: self.settings.usage_alerts,
+            pills: PILL_SWITCHES
+                .iter()
+                .map(|&(pill, id, label)| PillSwitch {
+                    pill,
+                    label,
+                    shown: self.settings.shows_pill(id),
+                })
+                .collect(),
+            hotkey: self.settings.hotkey().to_string(),
+            hotkey_state: self.hotkey_state.clone(),
         }
     }
 }
@@ -56,8 +104,53 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let limits = self.view.limits_pill(now, pills.metrics());
         let github =
             to_local(now).and_then(|local| self.view.github_pill(now, local, pills.metrics()));
-        pills.set(LIMITS_PILL, limits);
-        pills.set(GITHUB_PILL, github);
+        pills.set(LIMITS_PILL, limits.filter(|_| self.shows(LIMITS_PILL)));
+        pills.set(GITHUB_PILL, github.filter(|_| self.shows(GITHUB_PILL)));
+    }
+
+    fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
+        Some(settings_panel(&self.settings_panel(), metrics))
+    }
+
+    fn act(&mut self, action: &Action) {
+        let Action::Toggle(preference) = action else {
+            return;
+        };
+        match *preference {
+            Preference::StartWithWindows => {
+                self.settings.start_with_windows = !self.settings.start_with_windows;
+            }
+            Preference::UsageAlerts => self.settings.usage_alerts = !self.settings.usage_alerts,
+            Preference::ShowPill(pill) => {
+                if let Some((_, id, _)) = PILL_SWITCHES.iter().find(|(index, _, _)| *index == pill)
+                {
+                    let shown = self.settings.shows_pill(id);
+                    self.settings.set_pill_shown(id, !shown);
+                }
+            }
+        }
+        self.save_settings();
+    }
+
+    fn hotkey_recording(&mut self, recording: bool) {
+        if recording {
+            self.hotkey_state = HotkeyState::Recording;
+        } else if self.hotkey_state == HotkeyState::Recording {
+            self.hotkey_state = HotkeyState::Idle;
+        }
+    }
+
+    fn hotkey_changed(&mut self, hotkey: Hotkey, registered: bool) {
+        if !registered {
+            self.hotkey_state = HotkeyState::Failed(hotkey.to_string());
+            return;
+        }
+        self.hotkey_state = HotkeyState::Idle;
+        let text = hotkey.to_string();
+        if self.settings.hotkey != text {
+            self.settings.hotkey = text;
+            self.save_settings();
+        }
     }
 
     fn panel(&mut self, pill: usize, metrics: &dyn TextMetrics) -> Option<Scene> {
@@ -665,5 +758,69 @@ mod tests {
         assert!(
             panel(&view).contains(&"Sin datos todavía. Llegan al usar Claude Code.".to_owned())
         );
+    }
+
+    fn presenter() -> (AppPresenter<FixedClock>, Receiver<Settings>) {
+        let (_updates, inbox) = std::sync::mpsc::channel();
+        let (saver, written) = std::sync::mpsc::channel();
+        let presenter = AppPresenter::new(inbox, FixedClock(now()), Settings::default(), saver);
+        (presenter, written)
+    }
+
+    struct FixedClock(Timestamp);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> Timestamp {
+            self.0
+        }
+    }
+
+    #[test]
+    fn toggling_a_preference_saves_it() {
+        let (mut presenter, saved) = presenter();
+        presenter.act(&Action::Toggle(Preference::StartWithWindows));
+        presenter.act(&Action::Toggle(Preference::ShowPill(GITHUB_PILL)));
+        let last = saved.try_iter().last().expect("saved");
+        assert!(last.start_with_windows);
+        assert!(!last.shows_pill("github"));
+        assert!(!presenter.shows(GITHUB_PILL));
+        assert!(presenter.shows(LIMITS_PILL));
+        let panel = presenter.settings_panel();
+        assert_eq!(
+            panel
+                .pills
+                .iter()
+                .map(|pill| pill.shown)
+                .collect::<Vec<_>>(),
+            vec![false, true]
+        );
+    }
+
+    #[test]
+    fn a_new_hotkey_is_saved_only_once_registered() {
+        let (mut presenter, saved) = presenter();
+        let wanted = Hotkey::parse("Ctrl+Alt+K").expect("valid");
+        presenter.hotkey_recording(true);
+        assert_eq!(
+            presenter.settings_panel().hotkey_state,
+            HotkeyState::Recording
+        );
+        presenter.hotkey_changed(wanted, false);
+        assert_eq!(
+            presenter.settings_panel().hotkey_state,
+            HotkeyState::Failed("Ctrl+Alt+K".to_owned())
+        );
+        assert!(saved.try_iter().next().is_none());
+        presenter.hotkey_changed(wanted, true);
+        assert_eq!(presenter.settings_panel().hotkey_state, HotkeyState::Idle);
+        assert_eq!(saved.try_iter().last().expect("saved").hotkey, "Ctrl+Alt+K");
+    }
+
+    #[test]
+    fn cancelling_a_recording_keeps_an_earlier_failure_out() {
+        let (mut presenter, _saved) = presenter();
+        presenter.hotkey_recording(true);
+        presenter.hotkey_recording(false);
+        assert_eq!(presenter.settings_panel().hotkey_state, HotkeyState::Idle);
     }
 }

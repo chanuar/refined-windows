@@ -1,3 +1,5 @@
+use crate::preferences::Preference;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -126,6 +128,9 @@ pub enum Shape {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     OpenUrl(String),
+    Toggle(Preference),
+    RecordHotkey,
+    Quit,
 }
 
 #[derive(Debug, Clone, PartialEq)]

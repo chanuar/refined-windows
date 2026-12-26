@@ -9,6 +9,7 @@ pub(crate) const WM_PANEL_HOVER: u32 = WM_APP + 5;
 pub(crate) const WM_PANEL_CLICK: u32 = WM_APP + 6;
 pub(crate) const WM_PILL_CLICK: u32 = WM_APP + 7;
 pub(crate) const WM_PANEL_KEY: u32 = WM_APP + 8;
+pub(crate) const WM_PILL_MENU: u32 = WM_APP + 9;
 
 thread_local! {
     static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };

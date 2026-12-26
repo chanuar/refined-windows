@@ -1,0 +1,281 @@
+use refined_windows_core::preferences::Preference;
+use refined_windows_core::scene::{
+    Action, Area, Color, HitArea, Point, Scene, Shape, TextMetrics, Weight,
+};
+
+use crate::panel_scenes::Column;
+use crate::theme::{AMBER_TEXT, MINT, SECONDARY, TEXT, TRACK, style};
+
+pub(crate) const SETTINGS_PANEL_WIDTH: f32 = 340.0;
+const PADDING_X: f32 = 22.0;
+const PADDING_TOP: f32 = 20.0;
+const PADDING_BOTTOM: f32 = 14.0;
+const ROW_HEIGHT: f32 = 34.0;
+const ROW_INSET: f32 = 8.0;
+const SECTION_GAP: f32 = 12.0;
+const SWITCH_WIDTH: f32 = 36.0;
+const SWITCH_HEIGHT: f32 = 20.0;
+const KNOB_INSET: f32 = 2.0;
+const CHIP_PADDING_X: f32 = 8.0;
+const CHIP_HEIGHT: f32 = 22.0;
+const CHIP_FILL: Color = Color::white(26);
+const LABEL: Color = Color::white(219);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SettingsPanel {
+    pub(crate) start_with_windows: bool,
+    pub(crate) usage_alerts: bool,
+    pub(crate) pills: Vec<PillSwitch>,
+    pub(crate) hotkey: String,
+    pub(crate) hotkey_state: HotkeyState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PillSwitch {
+    pub(crate) pill: usize,
+    pub(crate) label: &'static str,
+    pub(crate) shown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HotkeyState {
+    Idle,
+    Recording,
+    Failed(String),
+}
+
+pub(crate) fn settings_panel(panel: &SettingsPanel, metrics: &dyn TextMetrics) -> Scene {
+    let mut column = Column::new(metrics, SETTINGS_PANEL_WIDTH, PADDING_X, PADDING_TOP);
+    column.line("Ajustes", style(15.0, Weight::Semibold, TEXT));
+    column.gap(8.0);
+    switch_row(
+        &mut column,
+        "Iniciar con Windows",
+        panel.start_with_windows,
+        Preference::StartWithWindows,
+    );
+    switch_row(
+        &mut column,
+        "Avisar al pasar del 80 % de uso",
+        panel.usage_alerts,
+        Preference::UsageAlerts,
+    );
+    hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state);
+    column.gap(SECTION_GAP);
+    column.divider();
+    column.gap(SECTION_GAP);
+    column.line("Píldoras", style(11.0, Weight::Semibold, SECONDARY));
+    column.gap(2.0);
+    for pill in &panel.pills {
+        switch_row(
+            &mut column,
+            pill.label,
+            pill.shown,
+            Preference::ShowPill(pill.pill),
+        );
+    }
+    column.gap(SECTION_GAP);
+    column.divider();
+    column.gap(4.0);
+    action_row(&mut column, "Salir de Refined Windows", Action::Quit);
+    column.into_scene(SETTINGS_PANEL_WIDTH, PADDING_BOTTOM)
+}
+
+fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Preference) {
+    let top = column.y;
+    row_label(column, label, top);
+    let track = Area::new(
+        column.right - SWITCH_WIDTH,
+        top + (ROW_HEIGHT - SWITCH_HEIGHT) / 2.0,
+        SWITCH_WIDTH,
+        SWITCH_HEIGHT,
+    );
+    column.fill(track, SWITCH_HEIGHT / 2.0, if on { MINT } else { TRACK });
+    let knob_radius = SWITCH_HEIGHT / 2.0 - KNOB_INSET;
+    let knob_x = if on {
+        track.left + track.width - KNOB_INSET - knob_radius
+    } else {
+        track.left + KNOB_INSET + knob_radius
+    };
+    column.shapes.push(Shape::Circle {
+        center: Point {
+            x: knob_x,
+            y: track.top + SWITCH_HEIGHT / 2.0,
+        },
+        radius: knob_radius,
+        fill: Color::white(255),
+    });
+    finish_row(column, top, Action::Toggle(preference));
+}
+
+fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState) {
+    let top = column.y;
+    row_label(column, "Atajo de teclado", top);
+    let (chip_text, chip_color) = match state {
+        HotkeyState::Recording => ("Pulsa la combinación", AMBER_TEXT),
+        HotkeyState::Idle | HotkeyState::Failed(_) => (hotkey, TEXT),
+    };
+    let chip_style = style(12.0, Weight::Semibold, chip_color);
+    let size = column.measure(chip_text, chip_style);
+    let chip = Area::new(
+        column.right - size.width - 2.0 * CHIP_PADDING_X,
+        top + (ROW_HEIGHT - CHIP_HEIGHT) / 2.0,
+        size.width + 2.0 * CHIP_PADDING_X,
+        CHIP_HEIGHT,
+    );
+    column.fill(chip, 6.0, CHIP_FILL);
+    column.shapes.push(Shape::Text {
+        origin: Point {
+            x: chip.left + CHIP_PADDING_X,
+            y: chip.top + (CHIP_HEIGHT - size.height) / 2.0,
+        },
+        text: chip_text.to_owned(),
+        style: chip_style,
+        max_width: None,
+    });
+    finish_row(column, top, Action::RecordHotkey);
+    let (note, color) = match state {
+        HotkeyState::Idle => (
+            "Abre el primer panel. Haz clic para cambiarlo.".to_owned(),
+            SECONDARY,
+        ),
+        HotkeyState::Recording => ("Esc para cancelar.".to_owned(), SECONDARY),
+        HotkeyState::Failed(tried) => (
+            format!("No se pudo usar {tried}. Puede que otra aplicación ya lo use."),
+            AMBER_TEXT,
+        ),
+    };
+    column.line(&note, style(11.0, Weight::Regular, color));
+}
+
+fn action_row(column: &mut Column<'_>, label: &str, action: Action) {
+    let top = column.y;
+    row_label(column, label, top);
+    finish_row(column, top, action);
+}
+
+fn row_label(column: &mut Column<'_>, label: &str, top: f32) {
+    let label_style = style(13.0, Weight::Regular, LABEL);
+    let size = column.measure(label, label_style);
+    let room = column.width() - SWITCH_WIDTH - 12.0;
+    column.shapes.push(Shape::Text {
+        origin: Point {
+            x: column.left,
+            y: top + (ROW_HEIGHT - size.height) / 2.0,
+        },
+        text: label.to_owned(),
+        style: label_style,
+        max_width: Some(room),
+    });
+}
+
+fn finish_row(column: &mut Column<'_>, top: f32, action: Action) {
+    column.hits.push(HitArea {
+        area: Area::new(
+            column.left - ROW_INSET,
+            top,
+            column.width() + 2.0 * ROW_INSET,
+            ROW_HEIGHT,
+        ),
+        action,
+    });
+    column.y = top + ROW_HEIGHT;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pill_scenes::tests::FixedWidthText;
+
+    fn panel(state: HotkeyState) -> SettingsPanel {
+        SettingsPanel {
+            start_with_windows: false,
+            usage_alerts: true,
+            pills: vec![
+                PillSwitch {
+                    pill: 0,
+                    label: "GitHub",
+                    shown: true,
+                },
+                PillSwitch {
+                    pill: 1,
+                    label: "Límites",
+                    shown: false,
+                },
+            ],
+            hotkey: "Ctrl+Alt+B".to_owned(),
+            hotkey_state: state,
+        }
+    }
+
+    fn texts(scene: &Scene) -> Vec<&str> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_row_has_its_action_in_order() {
+        let scene = settings_panel(&panel(HotkeyState::Idle), &FixedWidthText);
+        let actions: Vec<&Action> = scene.hits.iter().map(|hit| &hit.action).collect();
+        assert_eq!(
+            actions,
+            vec![
+                &Action::Toggle(Preference::StartWithWindows),
+                &Action::Toggle(Preference::UsageAlerts),
+                &Action::RecordHotkey,
+                &Action::Toggle(Preference::ShowPill(0)),
+                &Action::Toggle(Preference::ShowPill(1)),
+                &Action::Quit,
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_do_not_overlap() {
+        let scene = settings_panel(&panel(HotkeyState::Idle), &FixedWidthText);
+        for pair in scene.hits.windows(2) {
+            assert!(pair[0].area.top + pair[0].area.height <= pair[1].area.top);
+        }
+        let last = scene.hits.last().expect("rows");
+        assert!(last.area.top + last.area.height <= scene.size.height);
+    }
+
+    #[test]
+    fn switches_show_their_state() {
+        let scene = settings_panel(&panel(HotkeyState::Idle), &FixedWidthText);
+        let tracks: Vec<Color> = scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Box { area, fill, .. } if (area.width - SWITCH_WIDTH).abs() < 0.01 => {
+                    Some(*fill)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tracks, vec![TRACK, MINT, MINT, TRACK]);
+    }
+
+    #[test]
+    fn the_hotkey_row_follows_the_recording_state() {
+        let idle = settings_panel(&panel(HotkeyState::Idle), &FixedWidthText);
+        assert!(texts(&idle).contains(&"Ctrl+Alt+B"));
+        let recording = settings_panel(&panel(HotkeyState::Recording), &FixedWidthText);
+        assert!(texts(&recording).contains(&"Pulsa la combinación"));
+        assert!(texts(&recording).contains(&"Esc para cancelar."));
+        let failed = settings_panel(
+            &panel(HotkeyState::Failed("Ctrl+Alt+X".to_owned())),
+            &FixedWidthText,
+        );
+        assert!(
+            texts(&failed)
+                .contains(&"No se pudo usar Ctrl+Alt+X. Puede que otra aplicación ya lo use.")
+        );
+    }
+}
