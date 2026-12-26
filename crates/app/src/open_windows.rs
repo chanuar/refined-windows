@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    PostMessageW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
     WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
@@ -129,16 +129,18 @@ pub(crate) fn activate(id: WindowId) {
     let window = window_of(id);
     // SAFETY: IsIconic only reads from the handle.
     if unsafe { IsIconic(window) }.as_bool() {
-        // SAFETY: ShowWindow only acts on the handle; a closed window makes it fail.
-        let _restored = unsafe { ShowWindow(window, SW_RESTORE) };
+        // SAFETY: ShowWindowAsync only acts on the handle; a closed window makes it fail, and a
+        // window that does not respond cannot block this thread.
+        let _restored = unsafe { ShowWindowAsync(window, SW_RESTORE) };
     }
     // SAFETY: SetForegroundWindow only acts on the handle; a closed window makes it fail.
     let _activated = unsafe { SetForegroundWindow(window) };
 }
 
 pub(crate) fn minimize(id: WindowId) {
-    // SAFETY: ShowWindow only acts on the handle; a closed window makes it fail.
-    let _minimized = unsafe { ShowWindow(window_of(id), SW_MINIMIZE) };
+    // SAFETY: ShowWindowAsync only acts on the handle; a closed window makes it fail, and a
+    // window that does not respond cannot block this thread.
+    let _minimized = unsafe { ShowWindowAsync(window_of(id), SW_MINIMIZE) };
 }
 
 pub(crate) fn launch(target: &str) {
