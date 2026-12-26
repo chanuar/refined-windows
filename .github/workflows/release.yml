@@ -12,7 +12,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
 
 jobs:
   package:
@@ -24,6 +23,11 @@ jobs:
       - run: rustup toolchain install
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
+      - name: Check that the executable needs no Visual C++ runtime
+        run: |
+          if (Select-String -Path target/release/refined-windows.exe -Pattern 'vcruntime\d+\.dll|api-ms-win-crt' -Quiet) {
+            throw 'The executable needs the Visual C++ runtime, which a clean Windows does not have'
+          }
       - name: Package
         id: package
         run: |
