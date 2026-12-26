@@ -13,13 +13,12 @@ use refined_windows_net::WinHttpTransport;
 use refined_windows_shell::Notifier;
 use refined_windows_sources::claude::ClaudeError;
 use refined_windows_sources::codex::{CodexError, CodexLimits, LimitsSource, SourcedLimits};
-use refined_windows_sources::github::{
-    FetchError, GhCli, GitHubClient, GitHubSnapshot, TokenError,
-};
+use refined_windows_sources::github::{GhCli, GitHubClient, GitHubSnapshot};
 use refined_windows_sources::{claude, codex};
 
 use crate::cache::{self, Cache};
 use crate::claude_usage;
+use crate::failure::Cause;
 use crate::kernel::{self, FolderWatch, OwnedHandle};
 
 const CODEX_EVERY: Duration = Duration::from_mins(5);
@@ -29,6 +28,7 @@ const CLAUDE_EVERY: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY: Duration = Duration::from_mins(5);
 const CLAUDE_USAGE_EVERY_WITH_PANEL: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
+const GITHUB_RETRY_OFFLINE: Duration = Duration::from_mins(2);
 const MISSING_TOOL_EVERY: Duration = Duration::from_hours(1);
 const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(2);
@@ -43,7 +43,7 @@ pub(crate) enum Update {
     CodexPlan(String),
     Claude(Reading<UsageLimits>),
     GitHub(Reading<GitHubSnapshot>),
-    Failed(Source, String),
+    Failed(Source, Cause),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,14 +288,8 @@ impl Worker {
 
     fn schedule_first_runs(&mut self, now: Timestamp) {
         let codex_at = first_run(self.cache.codex.as_ref(), Source::Codex, CODEX_EVERY, now);
-        let github_at = first_run(
-            self.cache.github.as_ref(),
-            Source::GitHub,
-            GITHUB_EVERY,
-            now,
-        );
         self.scheduler.add(Job::Codex, CODEX_EVERY, codex_at);
-        self.scheduler.add(Job::GitHub, GITHUB_EVERY, github_at);
+        self.scheduler.add(Job::GitHub, GITHUB_EVERY, now);
         self.scheduler.add(Job::Claude, CLAUDE_EVERY, now);
         self.scheduler
             .add(Job::ClaudeUsage, self.claude_usage_every(), now);
@@ -332,8 +326,7 @@ impl Worker {
                 if self.is_newer_than_cached_codex(read_at) {
                     self.accept_codex(limits, read_at);
                 } else {
-                    self.outbox
-                        .send(Update::Failed(Source::Codex, app_server_error.to_string()));
+                    self.fail(Source::Codex, Cause::from(&app_server_error));
                 }
             }
             Err(error) => {
@@ -341,8 +334,7 @@ impl Worker {
                     self.scheduler
                         .reschedule(Job::Codex, MISSING_TOOL_EVERY, SystemClock.now());
                 }
-                self.outbox
-                    .send(Update::Failed(Source::Codex, error.to_string()));
+                self.fail(Source::Codex, Cause::from(&error));
             }
         }
     }
@@ -438,34 +430,35 @@ impl Worker {
 
     fn refresh_github(&mut self) {
         if self.github.is_none() {
-            match WinHttpTransport::new() {
-                Ok(transport) => self.github = Some(GitHubClient::new(transport, GhCli)),
-                Err(error) => {
-                    self.outbox
-                        .send(Update::Failed(Source::GitHub, error.to_string()));
-                    return;
-                }
-            }
+            let Ok(transport) = WinHttpTransport::new() else {
+                self.fail(Source::GitHub, Cause::Offline);
+                return;
+            };
+            self.github = Some(GitHubClient::new(transport, GhCli));
         }
-        let Some(client) = self.github.as_mut() else {
+        let Some(client) = &self.github else {
             return;
         };
-        match client.fetch(SystemClock.now()) {
+        let asked_at = SystemClock.now();
+        match client.fetch(asked_at) {
             Ok(fetched) => {
                 self.scheduler
                     .set_interval(Job::GitHub, GITHUB_EVERY, SystemClock.now());
-                let reading = Reading::new(fetched.snapshot, SystemClock.now());
+                let reading = Reading::new(fetched.snapshot, asked_at);
                 self.cache.github = Some(reading.clone());
                 self.save_cache();
                 self.outbox.send(Update::GitHub(reading));
             }
             Err(error) => {
-                if matches!(error, FetchError::Token(TokenError::GhNotInstalled)) {
-                    self.scheduler
-                        .reschedule(Job::GitHub, MISSING_TOOL_EVERY, SystemClock.now());
-                }
-                self.outbox
-                    .send(Update::Failed(Source::GitHub, error.to_string()));
+                let cause = Cause::from(&error);
+                let every = match cause {
+                    Cause::NotInstalled => MISSING_TOOL_EVERY,
+                    Cause::Offline => GITHUB_RETRY_OFFLINE,
+                    _ => GITHUB_EVERY,
+                };
+                self.scheduler
+                    .reschedule(Job::GitHub, every, SystemClock.now());
+                self.fail(Source::GitHub, cause);
             }
         }
     }
@@ -480,6 +473,7 @@ impl Worker {
         let Some(executable) = claude::locate_cli() else {
             self.scheduler
                 .reschedule(Job::ClaudeUsage, MISSING_TOOL_EVERY, SystemClock.now());
+            self.fail(Source::Claude, Cause::NotInstalled);
             return;
         };
         let working_folder = self.folder.join(CLAUDE_USAGE_FOLDER);
@@ -490,7 +484,9 @@ impl Worker {
                 self.scheduler
                     .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
                 let limits = claude_usage::usage_limits(&report, now);
-                if !limits.is_empty() {
+                if limits.is_empty() {
+                    self.fail(Source::Claude, Cause::NoLimits);
+                } else {
                     self.offer_claude(Reading::new(limits, now));
                 }
             }
@@ -498,8 +494,7 @@ impl Worker {
                 if matches!(error, ClaudeError::UsageNotLocal) {
                     self.scheduler.remove(Job::ClaudeUsage);
                 }
-                self.outbox
-                    .send(Update::Failed(Source::Claude, error.to_string()));
+                self.fail(Source::Claude, Cause::from(&error));
             }
         }
     }
@@ -509,6 +504,10 @@ impl Worker {
             self.claude_read_at = Some(reading.read_at);
             self.outbox.send(Update::Claude(reading));
         }
+    }
+
+    fn fail(&self, source: Source, cause: Cause) {
+        self.outbox.send(Update::Failed(source, cause));
     }
 
     fn save_cache(&self) {

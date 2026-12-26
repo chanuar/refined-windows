@@ -1,5 +1,6 @@
 use refined_windows_core::scene::{Area, Color, Point, Scene, Shape, Weight};
 
+use crate::format::commits_this_month;
 use crate::panel_scenes::{BAR_HEIGHT_DIPS, Column};
 use crate::theme::{Palette, style};
 
@@ -35,6 +36,7 @@ pub(crate) struct GitHubPanel {
     pub(crate) months: Vec<MonthStart>,
     pub(crate) left_lists: Vec<RowList>,
     pub(crate) right_lists: Vec<RowList>,
+    pub(crate) month: u8,
     pub(crate) repositories: Vec<RepositoryBar>,
 }
 
@@ -93,7 +95,7 @@ pub(crate) fn github_panel(
     column.gap(BLOCK_GAP);
     column.divider();
     column.gap(DIVIDER_GAP);
-    repositories(&mut column, &panel.repositories);
+    repositories(&mut column, panel.month, &panel.repositories);
     column.into_scene(GITHUB_PANEL_WIDTH, PADDING_Y)
 }
 
@@ -286,16 +288,17 @@ fn draw_row(column: &mut Column<'_>, row: &Row) {
     column.y = top + height;
 }
 
-fn repositories(column: &mut Column<'_>, repositories: &[RepositoryBar]) {
+fn repositories(column: &mut Column<'_>, month: u8, repositories: &[RepositoryBar]) {
     let palette = column.palette;
+    let commits = commits_this_month(month);
     column.line(
-        "Repos con más commits este mes",
+        &format!("Repos con más {commits}"),
         style(13.0, Weight::Semibold, palette.text()),
     );
     if repositories.is_empty() {
         column.gap(8.0);
         column.line(
-            "Sin commits este mes",
+            &format!("Sin {commits}"),
             style(13.0, Weight::Regular, palette.ink(FAINT_ALPHA)),
         );
         return;
@@ -394,6 +397,7 @@ mod tests {
             }],
             left_lists: vec![list(rows)],
             right_lists: Vec::new(),
+            month: 12,
             repositories: vec![RepositoryBar {
                 name: "octocat/hello".to_owned(),
                 commits: 12,

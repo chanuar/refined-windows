@@ -8,6 +8,7 @@ mod claude_usage;
 mod data_thread;
 mod dock_loader;
 mod dock_scenes;
+mod failure;
 mod format;
 mod github_panel;
 mod kernel;
