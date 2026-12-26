@@ -1,3 +1,4 @@
+use crate::layout::Rect;
 use crate::scene::{Area, Scene};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -108,6 +109,20 @@ impl WindowOrder {
         windows.sort_by_key(|window| self.0.iter().position(|known| *known == window.id));
         windows
     }
+}
+
+pub fn split_by_monitor(
+    windows: Vec<(Option<Rect>, DockWindow)>,
+    monitors: &[Rect],
+) -> Vec<Vec<DockWindow>> {
+    let mut docks = vec![Vec::new(); monitors.len().max(1)];
+    for (monitor, window) in windows {
+        let dock = monitor
+            .and_then(|monitor| monitors.iter().position(|docked| *docked == monitor))
+            .unwrap_or(0);
+        docks[dock].push(window);
+    }
+    docks
 }
 
 pub fn dock_items(
@@ -308,6 +323,75 @@ mod tests {
         let arranged = order.arrange(vec![window(1, "a"), window(2, "b")]);
         let ids: Vec<u64> = arranged.iter().map(|window| window.id.0).collect();
         assert_eq!(ids, vec![2, 1]);
+    }
+
+    const PRIMARY: Rect = Rect {
+        left: 0,
+        top: 0,
+        right: 2560,
+        bottom: 1440,
+    };
+    const LEFT: Rect = Rect {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    };
+    const RIGHT: Rect = Rect {
+        left: 2560,
+        top: 0,
+        right: 4480,
+        bottom: 1440,
+    };
+
+    fn ids(dock: &[DockWindow]) -> Vec<u64> {
+        dock.iter().map(|window| window.id.0).collect()
+    }
+
+    #[test]
+    fn each_window_goes_to_the_dock_of_its_monitor() {
+        let docks = split_by_monitor(
+            vec![
+                (Some(LEFT), window(1, "a")),
+                (Some(PRIMARY), window(2, "b")),
+                (Some(LEFT), window(3, "c")),
+            ],
+            &[PRIMARY, LEFT],
+        );
+        assert_eq!(docks.len(), 2);
+        assert_eq!(ids(&docks[0]), vec![2]);
+        assert_eq!(ids(&docks[1]), vec![1, 3]);
+    }
+
+    #[test]
+    fn windows_on_a_monitor_without_a_dock_go_to_the_primary_dock() {
+        let docks = split_by_monitor(
+            vec![
+                (Some(RIGHT), window(1, "a")),
+                (None, window(2, "b")),
+                (Some(LEFT), window(3, "c")),
+            ],
+            &[PRIMARY, LEFT],
+        );
+        assert_eq!(ids(&docks[0]), vec![1, 2]);
+        assert_eq!(ids(&docks[1]), vec![3]);
+    }
+
+    #[test]
+    fn without_known_monitors_one_dock_holds_every_window() {
+        let docks = split_by_monitor(
+            vec![(Some(LEFT), window(1, "a")), (None, window(2, "b"))],
+            &[],
+        );
+        assert_eq!(docks.len(), 1);
+        assert_eq!(ids(&docks[0]), vec![1, 2]);
+    }
+
+    #[test]
+    fn a_dock_with_no_windows_on_its_monitor_stays_empty() {
+        let docks = split_by_monitor(vec![(Some(PRIMARY), window(1, "a"))], &[PRIMARY, LEFT]);
+        assert_eq!(ids(&docks[0]), vec![1]);
+        assert_eq!(ids(&docks[1]), Vec::<u64>::new());
     }
 
     fn item(windows: &[u64]) -> DockItem {
