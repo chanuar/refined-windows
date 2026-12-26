@@ -1,4 +1,4 @@
-use windows::Foundation::Numerics::{Matrix3x2, Vector2};
+use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Graphics::SizeInt32;
 use windows::System::DispatcherQueueController;
@@ -47,6 +47,7 @@ pub(crate) struct Glass {
     pub(crate) solid_fill: CompositionColorBrush,
     pub(crate) edge: CompositionColorBrush,
     pub(crate) divider: CompositionColorBrush,
+    pub(crate) highlight: CompositionColorBrush,
     chrome: Chrome,
     text: Text,
     _queue: DispatcherQueueController,
@@ -70,6 +71,7 @@ impl Glass {
             solid_fill: compositor.CreateColorBrushWithColor(chrome.solid_fill)?,
             edge: compositor.CreateColorBrushWithColor(chrome.edge)?,
             divider: compositor.CreateColorBrushWithColor(chrome.divider)?,
+            highlight: compositor.CreateColorBrushWithColor(chrome.highlight)?,
             chrome,
             text: Text::new()?,
             graphics,
@@ -91,6 +93,7 @@ impl Glass {
         self.tint.SetColor(self.chrome.tint)?;
         self.solid_fill.SetColor(self.chrome.solid_fill)?;
         self.edge.SetColor(self.chrome.edge)?;
+        self.highlight.SetColor(self.chrome.highlight)?;
         self.divider.SetColor(self.chrome.divider)
     }
 }
@@ -105,7 +108,7 @@ pub(crate) enum PillShape {
 const CARD_RADIUS_DIPS: f32 = 12.0;
 
 impl PillShape {
-    fn corner_dips(self, height_dips: f32) -> f32 {
+    pub(crate) fn corner_dips(self, height_dips: f32) -> f32 {
         match self {
             Self::Round => height_dips / 2.0,
             Self::Flat => 0.0,
@@ -120,6 +123,9 @@ pub(crate) struct PillVisual {
     clip: RectangleClip,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
+    highlight: SpriteVisual,
+    highlight_clip: RectangleClip,
+    highlighted: Option<Highlight>,
     surface: CompositionDrawingSurface,
     scene: Option<Scene>,
     shape: PillShape,
@@ -139,6 +145,11 @@ impl PillVisual {
         let backdrop = filling_sprite(compositor)?;
         let tint = filling_sprite(compositor)?;
         tint.SetBrush(&glass.tint)?;
+        let highlight = compositor.CreateSpriteVisual()?;
+        highlight.SetBrush(&glass.highlight)?;
+        highlight.SetOpacity(0.0)?;
+        let highlight_clip = compositor.CreateRectangleClip()?;
+        highlight.SetClip(&highlight_clip)?;
         let surface = glass.graphics.CreateDrawingSurface2(
             SizeInt32 {
                 Width: 1,
@@ -153,6 +164,7 @@ impl PillVisual {
         let children = root.Children()?;
         children.InsertAtTop(&backdrop)?;
         children.InsertAtTop(&tint)?;
+        children.InsertAtTop(&highlight)?;
         children.InsertAtTop(&content)?;
         Ok(Self {
             _target: target,
@@ -160,6 +172,9 @@ impl PillVisual {
             clip,
             backdrop,
             tint,
+            highlight,
+            highlight_clip,
+            highlighted: None,
             surface,
             scene: None,
             shape: PillShape::Round,
@@ -177,6 +192,40 @@ impl PillVisual {
         if let Ok(visual) = self.root.cast() {
             let _slid = slide(glass, &visual, distance, direction, animate);
         }
+    }
+
+    pub(crate) fn highlight(&mut self, highlight: Option<Highlight>) {
+        if highlight == self.highlighted {
+            return;
+        }
+        let _shown = self.show_highlight(highlight);
+        self.highlighted = highlight;
+    }
+
+    fn show_highlight(&self, highlight: Option<Highlight>) -> Result<()> {
+        let Some(highlight) = highlight else {
+            return self.highlight.SetOpacity(0.0);
+        };
+        let size = Vector2::new(highlight.width, highlight.height);
+        let radius = Vector2::new(highlight.radius, highlight.radius);
+        self.highlight
+            .SetOffset(Vector3::new(highlight.left, highlight.top, 0.0))?;
+        self.highlight.SetSize(size)?;
+        self.highlight_clip.SetRight(size.x)?;
+        self.highlight_clip.SetBottom(size.y)?;
+        self.highlight_clip.SetTopLeftRadius(radius)?;
+        self.highlight_clip.SetTopRightRadius(radius)?;
+        self.highlight_clip.SetBottomRightRadius(radius)?;
+        self.highlight_clip.SetBottomLeftRadius(radius)?;
+        self.highlight.SetOpacity(1.0)
+    }
+
+    pub(crate) fn set_opacity(&self, opacity: f32) {
+        let _set = self.root.SetOpacity(opacity);
+    }
+
+    pub(crate) const fn shape(&self) -> PillShape {
+        self.shape
     }
 
     pub(crate) const fn scene(&self) -> Option<&Scene> {
@@ -279,6 +328,15 @@ impl PillVisual {
         };
         Painter::new(context, &glass.text)?.paint(scene, origin)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Highlight {
+    pub(crate) left: f32,
+    pub(crate) top: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) radius: f32,
 }
 
 pub(crate) fn filling_sprite(compositor: &Compositor) -> Result<SpriteVisual> {
