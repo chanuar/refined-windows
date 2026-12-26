@@ -1,14 +1,17 @@
 use windows::Win32::Foundation::{HWND, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA,
-    ShowWindow,
+    FindWindowExW, FindWindowW, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
+    IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
 };
 use windows::core::{PCWSTR, w};
 
 use refined_windows_core::layout::{Dpi, Rect};
 
 use crate::win32::rect_from_win32;
+
+const PRIMARY_CLASS: &str = "Shell_TrayWnd";
+const SECONDARY_CLASS: &str = "Shell_SecondaryTrayWnd";
 
 pub(crate) struct Band {
     pub(crate) window: HWND,
@@ -17,13 +20,19 @@ pub(crate) struct Band {
 }
 
 pub(crate) fn primary_band() -> Option<Band> {
-    let taskbar = primary_taskbar()?;
+    band_of(primary_taskbar()?)
+}
+
+fn band_of(taskbar: HWND) -> Option<Band> {
     let mut rect = RECT::default();
     // SAFETY: `taskbar` is a window handle and `rect` is a valid out pointer.
     unsafe { GetWindowRect(taskbar, &raw mut rect) }.ok()?;
     // SAFETY: GetDpiForWindow only reads from the handle and returns 0 if it is invalid.
     let dpi = unsafe { GetDpiForWindow(taskbar) };
-    (dpi != 0).then(|| Band {
+    if dpi == 0 {
+        return None;
+    }
+    Some(Band {
         window: taskbar,
         rect: rect_from_win32(rect),
         dpi: Dpi::new(dpi),
@@ -33,6 +42,32 @@ pub(crate) fn primary_band() -> Option<Band> {
 fn primary_taskbar() -> Option<HWND> {
     // SAFETY: the class name is a static string and no window name is given.
     unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.ok()
+}
+
+fn secondary_taskbars() -> Vec<HWND> {
+    let mut taskbars = Vec::new();
+    while let Some(taskbar) = next_secondary_taskbar(taskbars.last().copied()) {
+        taskbars.push(taskbar);
+    }
+    taskbars
+}
+
+fn next_secondary_taskbar(after: Option<HWND>) -> Option<HWND> {
+    // SAFETY: the class name is a static string, no window name is given, and `after` is either
+    // nothing or a window found by the previous call.
+    unsafe { FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) }.ok()
+}
+
+fn class_of(window: HWND) -> String {
+    let mut class = [0u16; 64];
+    // SAFETY: `class` is a writable buffer whose length is passed through the slice.
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or_default()])
+}
+
+fn is_taskbar(window: HWND) -> bool {
+    let class = class_of(window);
+    class == PRIMARY_CLASS || class == SECONDARY_CLASS
 }
 
 pub(crate) struct HiddenTaskbar {
@@ -68,11 +103,14 @@ impl HiddenTaskbar {
 
 impl Drop for HiddenTaskbar {
     fn drop(&mut self) {
-        show(self.window);
+        if is_taskbar(self.window) {
+            show(self.window);
+        }
     }
 }
 
 pub fn restore_windows_taskbar() -> bool {
+    secondary_taskbars().into_iter().for_each(show);
     primary_taskbar().is_some_and(|taskbar| {
         show(taskbar);
         // SAFETY: IsWindowVisible only reads from the handle.
