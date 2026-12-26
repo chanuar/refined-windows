@@ -13,6 +13,9 @@ pub enum CodexError {
     MissingResult,
     ClosedEarly,
     TimedOut(Duration),
+    NoSessionFile,
+    SessionRead(io::Error),
+    NoLimitsInSession,
 }
 
 impl fmt::Display for CodexError {
@@ -44,6 +47,15 @@ impl fmt::Display for CodexError {
                 "`codex app-server` did not answer within {} seconds",
                 limit.as_secs()
             ),
+            Self::NoSessionFile => formatter.write_str(
+                "no Codex session file was found. Run `codex` and send a message so it records your limits.",
+            ),
+            Self::SessionRead(error) => {
+                write!(formatter, "could not read the newest Codex session file: {error}")
+            }
+            Self::NoLimitsInSession => formatter.write_str(
+                "the newest Codex session file has no rate limits yet. They appear after Codex answers a message.",
+            ),
         }
     }
 }
@@ -51,13 +63,15 @@ impl fmt::Display for CodexError {
 impl Error for CodexError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Spawn(error) | Self::Pipe(error) => Some(error),
+            Self::Spawn(error) | Self::Pipe(error) | Self::SessionRead(error) => Some(error),
             Self::MalformedMessage(error) => Some(error),
             Self::NotInstalled
             | Self::Server { .. }
             | Self::MissingResult
             | Self::ClosedEarly
-            | Self::TimedOut(_) => None,
+            | Self::TimedOut(_)
+            | Self::NoSessionFile
+            | Self::NoLimitsInSession => None,
         }
     }
 }
