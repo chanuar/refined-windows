@@ -218,6 +218,7 @@ impl TaskbarDock {
             DockCommand::Minimize(window) => open_windows::minimize(*window),
             DockCommand::CloseWindow(window) => open_windows::close(*window),
             DockCommand::OpenStart => system_flyouts::open_start(),
+            DockCommand::OpenStartTools => system_flyouts::open_start_tools(),
             DockCommand::OpenQuickSettings => system_flyouts::open_quick_settings(),
             DockCommand::OpenNotifications => system_flyouts::open_notifications(),
             DockCommand::OpenTaskManager | DockCommand::OpenTaskbarSettings => {
@@ -383,6 +384,7 @@ mod tests {
     fn other_dock_commands_have_no_system_target() {
         for command in [
             DockCommand::OpenStart,
+            DockCommand::OpenStartTools,
             DockCommand::OpenQuickSettings,
             DockCommand::OpenNotifications,
             DockCommand::Launch(AppId::new("editor")),
