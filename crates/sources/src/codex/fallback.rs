@@ -19,7 +19,7 @@ pub struct SourcedLimits {
 pub fn read_limits_with_fallback(now: Timestamp) -> Result<SourcedLimits, CodexError> {
     with_session_fallback(super::read_limits(), now, || {
         let sessions = super::sessions_folder().ok_or(CodexError::NoSessionFile)?;
-        super::read_newest_session(&sessions)
+        super::read_newest_session_of_any_day(&sessions)
     })
 }
 

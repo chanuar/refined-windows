@@ -32,12 +32,20 @@ fn sessions_folder_from(
 }
 
 pub fn read_newest_session(sessions: &Path) -> Result<SessionLimits, CodexError> {
+    newest_limits_in(&session_files_newest_first(
+        sessions,
+        DAY_FOLDERS_TO_COMPARE,
+    ))
+}
+
+pub fn read_newest_session_of_any_day(sessions: &Path) -> Result<SessionLimits, CodexError> {
+    newest_limits_in(&session_files_newest_first(sessions, usize::MAX))
+}
+
+fn newest_limits_in(newest_first: &[PathBuf]) -> Result<SessionLimits, CodexError> {
     let mut newest: Option<SessionLimits> = None;
     let mut failure = CodexError::NoSessionFile;
-    for path in session_files_newest_first(sessions)
-        .iter()
-        .take(SESSIONS_TO_COMPARE)
-    {
+    for path in newest_first.iter().take(SESSIONS_TO_COMPARE) {
         match read_session_file(path) {
             Ok(read)
                 if newest
@@ -58,33 +66,24 @@ pub fn read_session_file(path: &Path) -> Result<SessionLimits, CodexError> {
     parse_session_tail(&tail)
 }
 
-fn session_files_newest_first(sessions: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<(PathBuf, SystemTime)> = recent_day_folders(sessions)
-        .iter()
-        .flat_map(|day| session_files_in(day))
-        .collect();
+fn session_files_newest_first(sessions: &Path, days: usize) -> Vec<PathBuf> {
+    let mut files = session_files_of_last_days(sessions, days);
     files.sort_by(|(path, modified), (other_path, other_modified)| {
         (other_modified, other_path).cmp(&(modified, path))
     });
     files.into_iter().map(|(path, _)| path).collect()
 }
 
-fn recent_day_folders(sessions: &Path) -> Vec<PathBuf> {
-    let mut days = Vec::new();
-    for year in numbered_folders_newest_first(sessions) {
-        for month in numbered_folders_newest_first(&year) {
-            for day in numbered_folders_newest_first(&month) {
-                if session_files_in(&day).is_empty() {
-                    continue;
-                }
-                days.push(day);
-                if days.len() == DAY_FOLDERS_TO_COMPARE {
-                    return days;
-                }
-            }
-        }
-    }
-    days
+fn session_files_of_last_days(sessions: &Path, days: usize) -> Vec<(PathBuf, SystemTime)> {
+    numbered_folders_newest_first(sessions)
+        .iter()
+        .flat_map(|year| numbered_folders_newest_first(year))
+        .flat_map(|month| numbered_folders_newest_first(&month))
+        .map(|day| session_files_in(&day))
+        .filter(|files| !files.is_empty())
+        .take(days)
+        .flatten()
+        .collect()
 }
 
 fn numbered_folders_newest_first(parent: &Path) -> Vec<PathBuf> {
@@ -225,7 +224,7 @@ mod tests {
         sessions.session(r"2030\03\17", "rollout-c.jsonl", minutes(10));
         sessions.session(r"2030\03\17", "notes.txt", Duration::ZERO);
         assert_eq!(
-            session_files_newest_first(&sessions.0).first(),
+            session_files_newest_first(&sessions.0, DAY_FOLDERS_TO_COMPARE).first(),
             Some(&long_running)
         );
     }
@@ -240,8 +239,29 @@ mod tests {
         fs::create_dir_all(sessions.0.join(r"2030\11\01")).expect("empty day");
         fs::create_dir_all(sessions.0.join("archive")).expect("unrelated folder");
         assert_eq!(
-            session_files_newest_first(&sessions.0).first(),
+            session_files_newest_first(&sessions.0, DAY_FOLDERS_TO_COMPARE).first(),
             Some(&newest_day)
+        );
+    }
+
+    #[test]
+    fn a_resumed_session_of_an_older_day_is_found_when_every_day_is_read() {
+        let sessions = TempFolder::new("resumed");
+        sessions.session(r"2030\03\17", "rollout-c.jsonl", minutes(30));
+        sessions.session(r"2030\03\16", "rollout-b.jsonl", minutes(60));
+        let resumed = sessions.session(r"2029\11\02", "rollout-a.jsonl", minutes(1));
+        let later_limits = LIMITS_LINE
+            .replace("09:15:30", "09:40:00")
+            .replace("\"used_percent\":42", "\"used_percent\":57");
+        fs::write(&resumed, later_limits).expect("later limits");
+        let used = |read: Result<SessionLimits, CodexError>| {
+            let limits = read.expect("limits").limits.limits;
+            limits.short.map(|window| window.used.value())
+        };
+        assert_eq!(used(read_newest_session(&sessions.0)), Some(42.0));
+        assert_eq!(
+            used(read_newest_session_of_any_day(&sessions.0)),
+            Some(57.0)
         );
     }
 
