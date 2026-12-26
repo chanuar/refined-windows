@@ -26,7 +26,7 @@ use crate::pointer_light::PointerLight;
 use crate::slide::{Slide, slide};
 use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
 
-const CLASS_NAME: PCWSTR = w!("RefinedWindows.Band");
+pub(crate) const CLASS_NAME: PCWSTR = w!("RefinedWindows.Band");
 const DIVIDER_HEIGHT: f32 = 24.0;
 const MERGE_DURATION: TimeSpan = TimeSpan {
     duration: 2_000_000,
