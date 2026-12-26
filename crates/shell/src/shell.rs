@@ -36,9 +36,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::appearance::{Look, Material};
 use crate::band_window::BandWindow;
 use crate::control::{
-    self, WM_DOCK_CHANGED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER,
-    WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_TASKBAR_SHOWN,
-    WM_WINDOW_MOVED,
+    self, WM_BAND_CLICK, WM_DOCK_CHANGED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE,
+    WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
+    WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
@@ -1361,6 +1361,10 @@ extern "system" fn control_proc(
         }
         WM_PILL_MENU => {
             with_state(|state| state.pill_menu(wparam, lparam));
+            LRESULT(0)
+        }
+        WM_BAND_CLICK => {
+            with_state(State::close_panel);
             LRESULT(0)
         }
         WM_PILL_MIDDLE => {

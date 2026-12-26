@@ -15,6 +15,7 @@ pub(crate) const WM_DOCK_CHANGED: u32 = WM_APP + 11;
 pub(crate) const WM_PILL_HOVER: u32 = WM_APP + 12;
 pub(crate) const WM_WINDOW_MOVED: u32 = WM_APP + 13;
 pub(crate) const WM_PILL_MIDDLE: u32 = WM_APP + 14;
+pub(crate) const WM_BAND_CLICK: u32 = WM_APP + 15;
 
 thread_local! {
     static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };
