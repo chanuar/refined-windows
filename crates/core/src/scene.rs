@@ -124,6 +124,10 @@ pub enum Shape {
         radius: f32,
         fill: Color,
     },
+    Polygon {
+        points: Vec<Point>,
+        fill: Color,
+    },
     Image {
         area: Area,
         radius: f32,

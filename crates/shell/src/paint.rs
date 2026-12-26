@@ -4,7 +4,8 @@ use std::mem::ManuallyDrop;
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES1,
@@ -131,7 +132,34 @@ impl<'a> Painter<'a> {
                 radius,
                 artwork,
             } => self.image(shift_area(*area, origin), *radius, artwork),
+            Shape::Polygon { points, fill } => self.polygon(points, origin, *fill),
         }
+    }
+
+    fn polygon(&self, points: &[Point], origin: Point, fill: Color) -> Result<()> {
+        let Some((first, rest)) = points.split_first() else {
+            return Ok(());
+        };
+        let corners: Vec<Vector2> = rest
+            .iter()
+            .map(|corner| point(shift(*corner, origin)))
+            .collect();
+        // SAFETY: the factory is live; the geometry is used only within this call.
+        let geometry = unsafe { self.factory.CreatePathGeometry() }?;
+        // SAFETY: a new path geometry can be opened once.
+        let sink = unsafe { geometry.Open() }?;
+        // SAFETY: the sink is open and no figure is in progress.
+        unsafe { sink.BeginFigure(point(shift(*first, origin)), D2D1_FIGURE_BEGIN_FILLED) };
+        // SAFETY: a figure is in progress and `corners` outlives the call.
+        unsafe { sink.AddLines(&corners) };
+        // SAFETY: the figure begun above is still in progress.
+        unsafe { sink.EndFigure(D2D1_FIGURE_END_CLOSED) };
+        // SAFETY: the sink is open and every figure is ended.
+        unsafe { sink.Close() }?;
+        let brush = self.brush(fill)?;
+        // SAFETY: the context is drawing and the geometry and brush are live.
+        unsafe { self.context.FillGeometry(&geometry, &brush, None) };
+        Ok(())
     }
 
     fn image(&self, area: Area, radius: f32, artwork: &Artwork) -> Result<()> {

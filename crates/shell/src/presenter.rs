@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::scene::{Action, Scene, TextMetrics};
 
@@ -19,6 +21,10 @@ pub trait Presenter {
     }
 
     fn act(&mut self, _action: &Action) {}
+
+    fn tick(&self) -> Option<Duration> {
+        None
+    }
 
     fn hotkey_recording(&mut self, _recording: bool) {}
 

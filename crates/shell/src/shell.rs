@@ -43,6 +43,8 @@ use crate::win32::{module_instance, open_in_browser, register_class, run_message
 const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
 const RELAYOUT_DELAY_MS: u32 = 300;
+const TICK_TIMER: usize = 2;
+const MIN_TICK_MS: u32 = 250;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
 const SETTINGS_NAME: &str = "Ajustes de Refined Windows";
@@ -75,6 +77,38 @@ struct State {
 
 impl State {
     fn relayout(&mut self) {
+        self.lay_out_pills();
+        self.schedule_tick();
+    }
+
+    fn schedule_tick(&self) {
+        let visible = self.pills.iter().any(|pill| pill.shown_rect().is_some());
+        match self
+            .presenter
+            .tick()
+            .filter(|_| visible && !self.fullscreen)
+        {
+            Some(every) => {
+                let milliseconds = u32::try_from(every.as_millis())
+                    .unwrap_or(u32::MAX)
+                    .max(MIN_TICK_MS);
+                // SAFETY: `control` is this thread's window; a repeated call restarts the timer.
+                unsafe { SetTimer(Some(self.control), TICK_TIMER, milliseconds, None) };
+            }
+            None => {
+                // SAFETY: `control` is this thread's window; killing an unset timer only fails.
+                let _killed = unsafe { KillTimer(Some(self.control), TICK_TIMER) };
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        self.wake();
+        self.refresh_panel();
+        self.schedule_tick();
+    }
+
+    fn lay_out_pills(&mut self) {
         let Some(band) = taskbar::primary_band() else {
             self.pills.iter_mut().for_each(PillWindow::hide);
             return;
@@ -655,6 +689,10 @@ extern "system" fn control_proc(
         WM_DESTROY => {
             // SAFETY: window procedures run on the thread that owns the message loop.
             unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TICK_TIMER => {
+            with_state(State::tick);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == RELAYOUT_TIMER => {
