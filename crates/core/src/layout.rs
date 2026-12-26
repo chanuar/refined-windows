@@ -45,6 +45,21 @@ impl Dpi {
         let scaled = (u64::from(device_independent) * u64::from(self.0) + 48) / 96;
         i32::try_from(scaled).unwrap_or(i32::MAX)
     }
+
+    pub fn from_pixels(self, pixels: i32) -> u32 {
+        let pixels = u64::from(u32::try_from(pixels).unwrap_or_default());
+        u32::try_from(pixels * 96 / u64::from(self.0.max(1))).unwrap_or(u32::MAX)
+    }
+
+    #[must_use]
+    pub fn shrunk_to_fit(self, device_independent: u32, available: i32) -> Self {
+        if self.to_pixels(device_independent) <= available {
+            return self;
+        }
+        let available = u64::from(u32::try_from(available).unwrap_or_default());
+        let fitting = available * 96 / u64::from(device_independent.max(1));
+        Self(u32::try_from(fitting).unwrap_or(self.0).max(1))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +83,19 @@ impl BandSpacing {
         vertical_inset: 3,
         reserved_center_width: 720,
     };
+
+    #[must_use]
+    pub fn leaving_center(self, dock_width: u32) -> Self {
+        Self {
+            reserved_center_width: self.reserved_center_width.max(dock_width + self.gap * 2),
+            ..self
+        }
+    }
+}
+
+pub fn room_in_center(band: Rect, dpi: Dpi, spacing: BandSpacing, end_width: u32) -> u32 {
+    let taken = dpi.to_pixels(spacing.edge_margin + end_width + spacing.gap);
+    dpi.from_pixels((band.right - taken - band.center_x()) * 2)
 }
 
 pub fn place_pills(
@@ -139,6 +167,10 @@ pub fn touches_band(window: Rect, band: Rect) -> bool {
 
 const POPUP_GAP: u32 = 8;
 const POPUP_MARGIN: u32 = 8;
+
+pub fn popup_dpi(band: Rect, dpi: Dpi, width: u32) -> Dpi {
+    dpi.shrunk_to_fit(width + POPUP_MARGIN * 2, band.width())
+}
 
 pub fn above_band(band: Rect, dpi: Dpi, center_x: i32, width: u32, height: u32) -> Rect {
     let width = dpi.to_pixels(width);
@@ -449,5 +481,77 @@ mod tests {
         };
         let placed = place_pills(band, Dpi::STANDARD, BandSpacing::DEFAULT, &[pill(100, 1)]);
         assert_eq!(placed[0].map(|rect| rect.left), Some(-1908));
+    }
+
+    #[test]
+    fn a_popup_that_fits_keeps_the_scale_of_its_monitor() {
+        assert_eq!(Dpi::new(144).shrunk_to_fit(600, 900), Dpi::new(144));
+        assert_eq!(Dpi::STANDARD.shrunk_to_fit(600, 900), Dpi::STANDARD);
+    }
+
+    #[test]
+    fn a_popup_too_big_for_its_monitor_shrinks_until_it_fits() {
+        for dpi in [96, 120, 144, 168, 192, 288] {
+            for size in (100..2_000).step_by(37) {
+                for available in [400, 660, 984, 1_032, 1_392] {
+                    let fitted = Dpi::new(dpi).shrunk_to_fit(size, available);
+                    assert!(
+                        fitted.to_pixels(size) <= available,
+                        "{dpi} {size} {available}"
+                    );
+                    assert!(fitted.value() <= dpi);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_room_at_all_still_gives_a_usable_scale() {
+        assert!(Dpi::STANDARD.shrunk_to_fit(600, 0).value() > 0);
+        assert!(Dpi::STANDARD.shrunk_to_fit(600, -50).value() > 0);
+    }
+
+    #[test]
+    fn a_wide_dock_reserves_its_own_width_and_a_small_one_the_usual_center() {
+        let spacing = BandSpacing::DEFAULT;
+        assert_eq!(spacing.leaving_center(300), spacing);
+        assert_eq!(spacing.leaving_center(900).reserved_center_width, 916);
+    }
+
+    #[test]
+    fn a_dock_as_wide_as_its_room_does_not_reach_the_status_area() {
+        let spacing = BandSpacing::DEFAULT;
+        for (width, dpi) in [(1_280, 96), (1_920, 144), (2_560, 96), (1_920, 192)] {
+            let dpi = Dpi::new(dpi);
+            let band = Rect {
+                left: -width,
+                top: 1_032,
+                right: 0,
+                bottom: 1_080,
+            };
+            let dock =
+                centered_in_band(band, dpi, spacing, room_in_center(band, dpi, spacing, 135));
+            let status = at_band_end(band, dpi, spacing, 135);
+            assert!(dock.right < status.left, "{width} {dpi:?}");
+        }
+    }
+
+    #[test]
+    fn pills_give_way_to_a_wide_dock() {
+        let band = Rect {
+            left: 0,
+            top: 1_032,
+            right: 1_920,
+            bottom: 1_080,
+        };
+        let pill = PillRequest {
+            width: 170,
+            priority: 0,
+        };
+        let spacing = BandSpacing::DEFAULT.leaving_center(1_400);
+        let placed = place_pills(band, Dpi::STANDARD, spacing, &[pill, pill]);
+        let dock = centered_in_band(band, Dpi::STANDARD, spacing, 1_400);
+        assert_eq!(placed.iter().flatten().count(), 1);
+        assert!(placed.iter().flatten().all(|pill| pill.right < dock.left));
     }
 }

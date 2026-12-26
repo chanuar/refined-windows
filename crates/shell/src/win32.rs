@@ -109,6 +109,15 @@ pub(crate) const fn rect_from_win32(rect: RECT) -> Rect {
     }
 }
 
+pub(crate) const fn rect_to_win32(rect: Rect) -> RECT {
+    RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
 pub(crate) fn open_in_browser(url: &str) {
     if !url.starts_with("https://") {
         return;

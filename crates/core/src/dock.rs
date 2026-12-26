@@ -17,6 +17,12 @@ impl AppId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowId(pub u64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DockSpace {
+    pub monitor: Rect,
+    pub width: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Thumbnail {
     pub window: WindowId,
@@ -175,6 +181,21 @@ pub fn dock_items(
         item.flashing |= flashing.contains(&window.id);
     }
     items
+}
+
+pub fn keep_what_fits(items: &mut Vec<DockItem>, limit: usize) {
+    while items.len() > limit {
+        let dropped = items
+            .iter()
+            .rposition(|item| !item.running())
+            .or_else(|| {
+                items
+                    .iter()
+                    .rposition(|item| !item.active && !item.flashing)
+            })
+            .unwrap_or(items.len() - 1);
+        items.remove(dropped);
+    }
 }
 
 pub fn on_click(item: &DockItem, foreground: Option<WindowId>) -> DockCommand {
@@ -477,5 +498,39 @@ mod tests {
             on_click(&item(&[4, 5, 6]), Some(WindowId(6))),
             DockCommand::Activate(WindowId(4))
         );
+    }
+
+    #[test]
+    fn a_full_dock_drops_idle_pins_first_and_keeps_the_app_in_use() {
+        let named = |app: &str, windows: &[u64], active: bool| DockItem {
+            app: AppId::new(app),
+            pinned: windows.is_empty(),
+            windows: windows.iter().copied().map(WindowId).collect(),
+            active,
+            flashing: false,
+        };
+        let mut items = vec![
+            named("idle", &[], false),
+            named("editor", &[1], false),
+            named("other idle", &[], false),
+            named("music", &[2], false),
+            named("game", &[3], true),
+        ];
+        let left = |items: &[DockItem]| -> Vec<String> {
+            items
+                .iter()
+                .map(|item| item.app.as_str().to_owned())
+                .collect()
+        };
+        keep_what_fits(&mut items, 9);
+        assert_eq!(items.len(), 5);
+        keep_what_fits(&mut items, 4);
+        assert_eq!(left(&items), ["idle", "editor", "music", "game"]);
+        keep_what_fits(&mut items, 2);
+        assert_eq!(left(&items), ["editor", "game"]);
+        keep_what_fits(&mut items, 1);
+        assert_eq!(left(&items), ["game"]);
+        keep_what_fits(&mut items, 0);
+        assert_eq!(items, Vec::<DockItem>::new());
     }
 }

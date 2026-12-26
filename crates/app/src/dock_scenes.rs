@@ -1,4 +1,5 @@
 use refined_windows_core::dock::{DockCommand, DockItem, Thumbnail, WindowId, on_click};
+use refined_windows_core::layout::BandSpacing;
 use refined_windows_core::media::Artwork;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, HoverLayer, Point, Scene, Shape, Size, TextMetrics, TextStyle,
@@ -10,6 +11,8 @@ use crate::pill_scenes::PILL_HEIGHT;
 use crate::theme::{Palette, style};
 
 const SLOT_WIDTH: f32 = 44.0;
+const MIN_SLOT_WIDTH: f32 = 32.0;
+const COMFORTABLE_WIDTH: u32 = BandSpacing::DEFAULT.reserved_center_width;
 const ICON_SIZE: f32 = 26.0;
 const ICON_RADIUS: f32 = 6.0;
 const ICON_TOP: f32 = 4.0;
@@ -45,25 +48,85 @@ pub(crate) struct DockSlot<'a> {
     pub(crate) initial: char,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SlotRow {
+    count: usize,
+    width: f32,
+}
+
+impl SlotRow {
+    pub(crate) fn fitting(apps: usize, available: u32) -> Self {
+        let room = to_dips(available) - PADDING_X * 2.0;
+        let most = whole_slots(room / MIN_SLOT_WIDTH).max(START_SLOTS);
+        let count = (apps + START_SLOTS).min(most);
+        let shared = to_dips(COMFORTABLE_WIDTH.min(available)) - PADDING_X * 2.0;
+        let width = (shared / slots_to_f32(count))
+            .floor()
+            .clamp(MIN_SLOT_WIDTH, SLOT_WIDTH);
+        Self { count, width }
+    }
+
+    pub(crate) const fn apps(self) -> usize {
+        self.count - START_SLOTS
+    }
+
+    fn total_width(self) -> f32 {
+        PADDING_X * 2.0 + self.width * slots_to_f32(self.count)
+    }
+
+    pub(crate) fn area(self, index: usize) -> Area {
+        Area::new(
+            PADDING_X + self.width * slots_to_f32(index),
+            0.0,
+            self.width,
+            PILL_HEIGHT,
+        )
+    }
+
+    pub(crate) fn at(self, x: f32) -> Option<usize> {
+        (0..self.count).find(|&index| {
+            let area = self.area(index);
+            x >= area.left && x < area.left + area.width
+        })
+    }
+}
+
+fn slots_to_f32(count: usize) -> f32 {
+    f32::from(u16::try_from(count).unwrap_or(u16::MAX))
+}
+
+fn to_dips(width: u32) -> f32 {
+    f32::from(u16::try_from(width).unwrap_or(u16::MAX))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a taskbar holds a few hundred slots at most and the value is not negative"
+)]
+fn whole_slots(slots: f32) -> usize {
+    slots.max(0.0) as usize
+}
+
 pub(crate) fn dock_scene(
+    row: SlotRow,
     slots: &[DockSlot<'_>],
     foreground: Option<WindowId>,
     palette: &Palette,
     metrics: &dyn TextMetrics,
 ) -> Scene {
-    let count = f32::from(u16::try_from(slots.len() + START_SLOTS).unwrap_or(u16::MAX));
     let mut scene = Scene::new(Size {
-        width: PADDING_X * 2.0 + SLOT_WIDTH * count,
+        width: row.total_width(),
         height: PILL_HEIGHT,
     });
-    let start = slot_area(0);
+    let start = row.area(0);
     scene.tiles.push(start_tile(start, palette));
     scene.hits.push(HitArea {
         area: start,
         action: Action::Dock(DockCommand::OpenStart),
     });
     for (index, slot) in slots.iter().enumerate() {
-        let area = slot_area(index + START_SLOTS);
+        let area = row.area(index + START_SLOTS);
         scene.tiles.push(app_tile(slot, area, palette, metrics));
         scene.hits.push(HitArea {
             area,
@@ -201,18 +264,6 @@ fn rows_scene(rows: Vec<(&str, Action)>, width: f32, palette: &Palette) -> Scene
         top += MENU_ROW_HEIGHT;
     }
     scene
-}
-
-pub(crate) fn slot_at(x: f32, count: usize) -> Option<usize> {
-    (0..count).find(|&index| {
-        let area = slot_area(index);
-        x >= area.left && x < area.left + area.width
-    })
-}
-
-pub(crate) fn slot_area(index: usize) -> Area {
-    let index = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
-    Area::new(PADDING_X + SLOT_WIDTH * index, 0.0, SLOT_WIDTH, PILL_HEIGHT)
 }
 
 pub(crate) struct PreviewWindow {
@@ -410,6 +461,8 @@ mod tests {
     use crate::pill_scenes::tests::FixedWidthText;
     use crate::theme::{AMBER, MINT};
 
+    const WIDE: u32 = 2_250;
+
     fn item(app: &str, windows: &[u64], active: bool, flashing: bool) -> DockItem {
         DockItem {
             app: AppId::new(app),
@@ -460,11 +513,56 @@ mod tests {
 
     #[test]
     fn points_map_to_the_slot_under_them() {
-        assert_eq!(slot_at(3.0, 3), None);
-        assert_eq!(slot_at(PADDING_X + 1.0, 3), Some(0));
-        assert_eq!(slot_at(PADDING_X + SLOT_WIDTH * 2.5, 3), Some(2));
-        assert_eq!(slot_at(PADDING_X + SLOT_WIDTH * 3.0, 3), None);
-        assert_eq!(slot_area(1).left, PADDING_X + SLOT_WIDTH);
+        let row = SlotRow::fitting(2, WIDE);
+        assert_eq!(row.at(3.0), None);
+        assert_eq!(row.at(PADDING_X + 1.0), Some(0));
+        assert_eq!(row.at(PADDING_X + SLOT_WIDTH * 2.5), Some(2));
+        assert_eq!(row.at(PADDING_X + SLOT_WIDTH * 3.0), None);
+        assert_eq!(row.area(1).left, PADDING_X + SLOT_WIDTH);
+    }
+
+    #[test]
+    fn slots_shrink_before_the_dock_leaves_its_usual_place() {
+        let roomy = SlotRow::fitting(15, WIDE);
+        assert_eq!((roomy.apps(), roomy.width), (15, SLOT_WIDTH));
+        let tight = SlotRow::fitting(19, WIDE);
+        assert_eq!(tight.apps(), 19);
+        assert!(tight.width < SLOT_WIDTH && tight.width >= MIN_SLOT_WIDTH);
+        assert!(tight.total_width() <= to_dips(COMFORTABLE_WIDTH));
+    }
+
+    #[test]
+    fn a_crowded_dock_grows_with_the_smallest_slots() {
+        let crowded = SlotRow::fitting(40, WIDE);
+        assert_eq!((crowded.apps(), crowded.width), (40, MIN_SLOT_WIDTH));
+        assert!(crowded.total_width() > to_dips(COMFORTABLE_WIDTH));
+    }
+
+    #[test]
+    fn the_dock_never_takes_more_than_its_room() {
+        for available in [0, 40, 300, 719, 720, 970, 2_250] {
+            for apps in 0..120 {
+                let row = SlotRow::fitting(apps, available);
+                assert!(row.apps() <= apps);
+                if available >= 44 {
+                    assert!(
+                        row.total_width() <= to_dips(available),
+                        "{apps} apps in {available}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_slot_is_found_under_its_own_center() {
+        for apps in [0, 7, 19, 33, 60] {
+            let row = SlotRow::fitting(apps, WIDE);
+            for index in 0..=row.apps() {
+                let area = row.area(index);
+                assert_eq!(row.at(area.left + area.width / 2.0), Some(index));
+            }
+        }
     }
 
     #[test]
@@ -609,7 +707,13 @@ mod tests {
 
     #[test]
     fn an_empty_dock_still_offers_start() {
-        let scene = dock_scene(&[], None, &Palette::dark(), &FixedWidthText);
+        let scene = dock_scene(
+            SlotRow::fitting(0, WIDE),
+            &[],
+            None,
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         assert!((scene.size.width - (PADDING_X * 2.0 + SLOT_WIDTH)).abs() < 0.01);
         assert_eq!(scene.hits.len(), 1);
         assert_eq!(scene.hits[0].action, Action::Dock(DockCommand::OpenStart));
@@ -631,7 +735,13 @@ mod tests {
                 initial: 'b',
             },
         ];
-        let scene = dock_scene(&slots, None, &Palette::dark(), &FixedWidthText);
+        let scene = dock_scene(
+            SlotRow::fitting(slots.len(), WIDE),
+            &slots,
+            None,
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         assert!((scene.size.width - (PADDING_X * 2.0 + SLOT_WIDTH * 3.0)).abs() < 0.01);
         let actions: Vec<&Action> = scene.hits.iter().map(|hit| &hit.action).collect();
         assert_eq!(
@@ -658,7 +768,13 @@ mod tests {
                 initial: 'x',
             })
             .collect();
-        let scene = dock_scene(&slots, Some(WindowId(2)), &Palette::dark(), &FixedWidthText);
+        let scene = dock_scene(
+            SlotRow::fitting(slots.len(), WIDE),
+            &slots,
+            Some(WindowId(2)),
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         assert_eq!(
             marks(&scene),
             vec![

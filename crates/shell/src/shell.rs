@@ -25,11 +25,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, Result, w};
 
-use refined_windows_core::dock::{DockCommand, DockPreview};
+use refined_windows_core::dock::{DockCommand, DockPreview, DockSpace};
 use refined_windows_core::hotkey::{Hotkey, Modifiers};
 use refined_windows_core::layout::{
     BandSpacing, Dpi, PillRequest, Rect, above_band, at_band_end, centered_in_band,
-    dividers_between, place_pills,
+    dividers_between, place_pills, popup_dpi, room_in_center,
 };
 use refined_windows_core::scene::{Action, Area, ColorMode, Point, Scene};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -338,9 +338,9 @@ impl State {
 
     fn refresh_dock(&mut self) {
         let mut views = if self.band_window.is_some() {
-            let monitors = self.dock_monitors();
+            let spaces = self.dock_spaces();
             self.presenter
-                .docks(self.glass.text(), &self.flashing, &monitors)
+                .docks(self.glass.text(), &self.flashing, &spaces)
         } else {
             Vec::new()
         }
@@ -350,9 +350,13 @@ impl State {
             secondary.set_dock_view(&self.glass, views.next());
         }
         if view != self.dock_view {
+            let spacing = self.pill_spacing();
             self.dock_view = view;
             if let Some(dock) = self.dock.as_mut() {
                 dock.set_view(self.dock_view.as_ref());
+            }
+            if self.owner.is_some() && self.pill_spacing() != spacing {
+                self.lay_out_pills();
             }
             self.place_dock();
             self.refresh_merge();
@@ -380,12 +384,32 @@ impl State {
         }
     }
 
-    fn dock_monitors(&self) -> Vec<Rect> {
+    fn dock_spaces(&self) -> Vec<DockSpace> {
+        let status_width = self
+            .status_view
+            .as_ref()
+            .map_or(0, |view| dips_to_whole(view.scene.size.width));
+        let space = |monitor: Rect, band: Rect, dpi: Dpi| DockSpace {
+            monitor,
+            width: room_in_center(band, dpi, BandSpacing::DEFAULT, status_width),
+        };
         taskbar::primary_band()
-            .map(|band| band.monitor)
+            .map(|band| space(band.monitor, band.rect, band.dpi))
             .into_iter()
-            .chain(self.secondaries.iter().map(SecondaryBand::monitor))
+            .chain(
+                self.secondaries
+                    .iter()
+                    .map(|secondary| space(secondary.monitor(), secondary.rect(), secondary.dpi())),
+            )
             .collect()
+    }
+
+    fn pill_spacing(&self) -> BandSpacing {
+        let dock_width = self
+            .dock_view
+            .as_ref()
+            .map_or(0, |view| dips_to_whole(view.scene.size.width));
+        BandSpacing::DEFAULT.leaving_center(dock_width)
     }
 
     fn dock_sent(&self, sender: WPARAM) -> Option<usize> {
@@ -648,9 +672,11 @@ impl State {
         let dock = self.hover_dock;
         let source = self.hover_point.map(|point| (dock, point));
         let preview = source.and_then(|(dock, point)| self.presenter.dock_preview(dock, point));
-        if preview.is_some() {
-            self.preview_source = source;
+        if preview.is_none() {
+            self.fade_away_preview();
+            return;
         }
+        self.preview_source = source;
         self.place_preview(dock, preview);
     }
 
@@ -671,9 +697,9 @@ impl State {
             }
             return;
         };
-        let scale = scale_of(dpi);
         let anchor_center = preview.anchor.left + preview.anchor.width / 2.0;
-        let center_x = dock_rect.left + whole_pixels(origin_x + anchor_center * scale);
+        let center_x = dock_rect.left + whole_pixels(origin_x + anchor_center * scale_of(dpi));
+        let dpi = popup_dpi(band, dpi, dips_to_whole(preview.scene.size.width));
         let rect = above_band(
             band,
             dpi,
@@ -869,7 +895,7 @@ impl State {
         for ((index, _), rect) in
             shown
                 .into_iter()
-                .zip(place_pills(band, dpi, BandSpacing::DEFAULT, &requests))
+                .zip(place_pills(band, dpi, self.pill_spacing(), &requests))
         {
             placements[index] = rect;
         }

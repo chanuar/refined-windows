@@ -4,13 +4,12 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
-use refined_windows_core::dock::{AppId, DockCommand, DockMenu, DockPreview};
+use refined_windows_core::dock::{AppId, DockCommand, DockMenu, DockPreview, DockSpace};
 use refined_windows_core::media::{MediaCommand, NowPlaying};
 use refined_windows_core::system::SystemUsage;
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::hotkey::Hotkey;
-use refined_windows_core::layout::Rect;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{Action, Color, ColorMode, Point, Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
@@ -436,13 +435,13 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         &mut self,
         metrics: &dyn TextMetrics,
         flashing: &[u64],
-        monitors: &[Rect],
+        spaces: &[DockSpace],
     ) -> Vec<PillView> {
         if !self.settings.own_taskbar {
             return Vec::new();
         }
         self.load_pins();
-        let scenes = self.dock.scenes(&self.palette, metrics, flashing, monitors);
+        let scenes = self.dock.scenes(&self.palette, metrics, flashing, spaces);
         self.take_imported_pins();
         scenes
             .into_iter()
