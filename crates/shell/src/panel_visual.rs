@@ -311,7 +311,7 @@ fn outline(context: &ID2D1DeviceContext, width: f32, height: f32, scale: f32) ->
     Ok(())
 }
 
-fn animations_enabled() -> bool {
+pub(crate) fn animations_enabled() -> bool {
     let mut enabled = BOOL::from(true);
     // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL into `enabled`, which outlives the call.
     let read = unsafe {

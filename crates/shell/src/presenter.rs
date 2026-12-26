@@ -41,6 +41,10 @@ pub trait Presenter {
         false
     }
 
+    fn taskbar_islands(&self) -> bool {
+        false
+    }
+
     fn dock(&mut self, _metrics: &dyn TextMetrics, _flashing: &[u64]) -> Option<PillView> {
         None
     }

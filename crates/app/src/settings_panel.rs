@@ -22,10 +22,15 @@ const CHIP_FILL: Color = Color::white(26);
 const LABEL: Color = Color::white(219);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is the state of one switch row"
+)]
 pub(crate) struct SettingsPanel {
     pub(crate) start_with_windows: bool,
     pub(crate) usage_alerts: bool,
     pub(crate) own_taskbar: bool,
+    pub(crate) taskbar_islands: bool,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) hotkey: String,
     pub(crate) hotkey_state: HotkeyState,
@@ -67,6 +72,14 @@ pub(crate) fn settings_panel(panel: &SettingsPanel, metrics: &dyn TextMetrics) -
         panel.own_taskbar,
         Preference::OwnTaskbar,
     );
+    if panel.own_taskbar {
+        switch_row(
+            &mut column,
+            "Islas cuando ninguna ventana toca la barra",
+            panel.taskbar_islands,
+            Preference::TaskbarIslands,
+        );
+    }
     hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state);
     column.gap(SECTION_GAP);
     column.divider();
@@ -199,6 +212,7 @@ mod tests {
             start_with_windows: false,
             usage_alerts: true,
             own_taskbar: false,
+            taskbar_islands: false,
             pills: vec![
                 PillSwitch {
                     pill: 0,
@@ -269,6 +283,20 @@ mod tests {
             })
             .collect();
         assert_eq!(tracks, vec![TRACK, MINT, TRACK, MINT, TRACK]);
+    }
+
+    #[test]
+    fn the_islands_row_appears_with_the_own_taskbar() {
+        let mut state = panel(HotkeyState::Idle);
+        let islands = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .any(|hit| hit.action == Action::Toggle(Preference::TaskbarIslands))
+        };
+        assert!(!islands(&settings_panel(&state, &FixedWidthText)));
+        state.own_taskbar = true;
+        assert!(islands(&settings_panel(&state, &FixedWidthText)));
     }
 
     #[test]

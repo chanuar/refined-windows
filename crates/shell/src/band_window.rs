@@ -1,4 +1,5 @@
 use windows::Foundation::Numerics::{Vector2, Vector3};
+use windows::Foundation::TimeSpan;
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{CompositionColorBrush, ContainerVisual, SpriteVisual};
@@ -36,6 +37,9 @@ const DIVIDER: Color = Color {
     B: 255,
 };
 const DIVIDER_HEIGHT: f32 = 24.0;
+const MERGE_DURATION: TimeSpan = TimeSpan {
+    duration: 2_000_000,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 struct Layout {
@@ -47,6 +51,7 @@ struct Layout {
 pub(crate) struct BandWindow {
     hwnd: HWND,
     _target: DesktopWindowTarget,
+    root: ContainerVisual,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     edge: SpriteVisual,
@@ -115,6 +120,7 @@ impl BandWindow {
         Ok(Self {
             hwnd,
             _target: target,
+            root,
             backdrop,
             tint,
             edge,
@@ -134,6 +140,18 @@ impl BandWindow {
             Look::Solid => self.backdrop.SetBrush(&glass.solid_fill)?,
         }
         self.tint.SetIsVisible(look == Look::Glass)
+    }
+
+    pub(crate) fn fade(&self, glass: &Glass, shown: bool, animate: bool) -> Result<()> {
+        let opacity = if shown { 1.0 } else { 0.0 };
+        if !animate {
+            self.root.StopAnimation(&"Opacity".into())?;
+            return self.root.SetOpacity(opacity);
+        }
+        let fade = glass.compositor.CreateScalarKeyFrameAnimation()?;
+        fade.InsertKeyFrame(1.0, opacity)?;
+        fade.SetDuration(MERGE_DURATION)?;
+        self.root.StartAnimation(&"Opacity".into(), &fade)
     }
 
     pub(crate) fn show_at(&mut self, glass: &Glass, rect: Rect, dpi: Dpi, dividers: Vec<i32>) {

@@ -3,5 +3,6 @@ pub enum Preference {
     StartWithWindows,
     UsageAlerts,
     OwnTaskbar,
+    TaskbarIslands,
     ShowPill(usize),
 }
