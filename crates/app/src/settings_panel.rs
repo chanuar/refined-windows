@@ -25,6 +25,7 @@ const LABEL: Color = Color::white(219);
 pub(crate) struct SettingsPanel {
     pub(crate) start_with_windows: bool,
     pub(crate) usage_alerts: bool,
+    pub(crate) own_taskbar: bool,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) hotkey: String,
     pub(crate) hotkey_state: HotkeyState,
@@ -59,6 +60,12 @@ pub(crate) fn settings_panel(panel: &SettingsPanel, metrics: &dyn TextMetrics) -
         "Avisar al pasar del 80 % de uso",
         panel.usage_alerts,
         Preference::UsageAlerts,
+    );
+    switch_row(
+        &mut column,
+        "Barra de tareas propia (en pruebas)",
+        panel.own_taskbar,
+        Preference::OwnTaskbar,
     );
     hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state);
     column.gap(SECTION_GAP);
@@ -191,6 +198,7 @@ mod tests {
         SettingsPanel {
             start_with_windows: false,
             usage_alerts: true,
+            own_taskbar: false,
             pills: vec![
                 PillSwitch {
                     pill: 0,
@@ -228,6 +236,7 @@ mod tests {
             vec![
                 &Action::Toggle(Preference::StartWithWindows),
                 &Action::Toggle(Preference::UsageAlerts),
+                &Action::Toggle(Preference::OwnTaskbar),
                 &Action::RecordHotkey,
                 &Action::Toggle(Preference::ShowPill(0)),
                 &Action::Toggle(Preference::ShowPill(1)),
@@ -259,7 +268,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(tracks, vec![TRACK, MINT, MINT, TRACK]);
+        assert_eq!(tracks, vec![TRACK, MINT, TRACK, MINT, TRACK]);
     }
 
     #[test]

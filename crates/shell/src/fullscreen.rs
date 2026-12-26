@@ -2,16 +2,13 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
-use windows::Win32::UI::Accessibility::{
-    HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent, WINEVENTPROC,
-};
 use windows::Win32::UI::Shell::{
     ABM_NEW, ABM_REMOVE, APPBARDATA, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
     SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, IsZoomed, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WS_CAPTION,
+    GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsZoomed,
+    WM_APP, WS_CAPTION,
 };
 
 use refined_windows_core::fullscreen::{Foreground, WindowKind};
@@ -50,34 +47,6 @@ impl Drop for Appbar {
     fn drop(&mut self) {
         // SAFETY: `data` is the same APPBARDATA that registered the appbar.
         let _removed = unsafe { SHAppBarMessage(ABM_REMOVE, &raw mut self.data) };
-    }
-}
-
-pub(crate) struct ForegroundHook(HWINEVENTHOOK);
-
-impl ForegroundHook {
-    pub(crate) fn install(callback: WINEVENTPROC) -> Option<Self> {
-        // SAFETY: an out-of-context hook runs `callback` on this thread from its message loop,
-        // and the hook is removed in Drop before the callback could be unloaded.
-        let hook = unsafe {
-            SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_FOREGROUND,
-                None,
-                callback,
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-            )
-        };
-        (!hook.is_invalid()).then_some(Self(hook))
-    }
-}
-
-impl Drop for ForegroundHook {
-    fn drop(&mut self) {
-        // SAFETY: the hook was installed by `install` and is removed only here.
-        let _removed = unsafe { UnhookWinEvent(self.0) };
     }
 }
 

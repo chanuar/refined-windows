@@ -32,6 +32,7 @@ use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
 use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
+use crate::taskbar_guard::TaskbarGuard;
 use crate::theme::{AMBER, MINT, RED, TRANSPARENT, level_color};
 use crate::toast;
 use crate::usage_alerts;
@@ -74,6 +75,7 @@ pub(crate) struct AppPresenter<C> {
     alerts: AlertMemory,
     alerts_path: Option<PathBuf>,
     timings_path: Option<PathBuf>,
+    guard: TaskbarGuard,
 }
 
 impl<C: Clock> AppPresenter<C> {
@@ -97,11 +99,17 @@ impl<C: Clock> AppPresenter<C> {
             alerts: AlertMemory::default(),
             alerts_path: None,
             timings_path: None,
+            guard: TaskbarGuard::default(),
         }
     }
 
     pub(crate) fn with_timings(mut self, path: Option<PathBuf>) -> Self {
         self.timings_path = path;
+        self
+    }
+
+    pub(crate) fn with_guard(mut self, guard: TaskbarGuard) -> Self {
+        self.guard = guard;
         self
     }
 
@@ -203,6 +211,7 @@ impl<C: Clock> AppPresenter<C> {
         SettingsPanel {
             start_with_windows: self.settings.start_with_windows,
             usage_alerts: self.settings.usage_alerts,
+            own_taskbar: self.settings.own_taskbar,
             pills: PILL_SWITCHES
                 .iter()
                 .map(|&(pill, id, label)| PillSwitch {
@@ -245,6 +254,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         (pill == MEDIA_PILL).then_some(Action::Media(MediaCommand::TogglePlayPause))
     }
 
+    fn own_taskbar(&self) -> bool {
+        self.settings.own_taskbar
+    }
+
     fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
         Some(settings_panel(&self.settings_panel(), metrics))
     }
@@ -264,6 +277,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.settings.start_with_windows = !self.settings.start_with_windows;
             }
             Preference::UsageAlerts => self.settings.usage_alerts = !self.settings.usage_alerts,
+            Preference::OwnTaskbar => {
+                self.settings.own_taskbar = !self.settings.own_taskbar;
+                if self.settings.own_taskbar {
+                    self.guard.start();
+                }
+            }
             Preference::ShowPill(pill) => {
                 if let Some((_, id, _)) = PILL_SWITCHES.iter().find(|(index, _, _)| *index == pill)
                 {

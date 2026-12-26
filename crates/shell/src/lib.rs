@@ -1,5 +1,7 @@
 mod appearance;
+mod band_window;
 mod control;
+mod event_hook;
 mod fullscreen;
 mod glass;
 mod notifier;
@@ -18,3 +20,4 @@ pub use appearance::Material;
 pub use notifier::Notifier;
 pub use presenter::{PillView, Pills, Presenter};
 pub use shell::{Shell, ask_running_instance_to_quit};
+pub use taskbar::restore_windows_taskbar;

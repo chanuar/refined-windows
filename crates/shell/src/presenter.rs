@@ -35,6 +35,10 @@ pub trait Presenter {
     fn space_action(&self, _pill: usize) -> Option<Action> {
         None
     }
+
+    fn own_taskbar(&self) -> bool {
+        false
+    }
 }
 
 pub struct Pills<'a> {
