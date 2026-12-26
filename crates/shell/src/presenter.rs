@@ -28,6 +28,8 @@ pub trait Presenter {
 
     fn hotkey_recording(&mut self, _recording: bool) {}
 
+    fn panel_opened(&mut self, _pill: Option<usize>, _elapsed: Duration) {}
+
     fn hotkey_changed(&mut self, _hotkey: Hotkey, _registered: bool) {}
 
     fn space_action(&self, _pill: usize) -> Option<Action> {

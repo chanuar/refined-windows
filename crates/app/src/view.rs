@@ -14,7 +14,8 @@ use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter};
 use refined_windows_sources::github::{
-    CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList,
+    CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList, RunConclusion,
+    WorkflowRun,
 };
 
 use crate::data_thread::Update;
@@ -32,6 +33,7 @@ use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_pan
 use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
 use crate::theme::{AMBER, MINT, RED, TRANSPARENT, level_color};
+use crate::toast;
 use crate::usage_alerts;
 
 pub(crate) const GITHUB_PILL: usize = 0;
@@ -71,6 +73,7 @@ pub(crate) struct AppPresenter<C> {
     media: Option<MediaWatcher>,
     alerts: AlertMemory,
     alerts_path: Option<PathBuf>,
+    timings_path: Option<PathBuf>,
 }
 
 impl<C: Clock> AppPresenter<C> {
@@ -93,7 +96,13 @@ impl<C: Clock> AppPresenter<C> {
             media: None,
             alerts: AlertMemory::default(),
             alerts_path: None,
+            timings_path: None,
         }
+    }
+
+    pub(crate) fn with_timings(mut self, path: Option<PathBuf>) -> Self {
+        self.timings_path = path;
+        self
     }
 
     pub(crate) fn with_media(mut self, media: Option<MediaWatcher>) -> Self {
@@ -274,8 +283,33 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
     }
 
+    fn panel_opened(&mut self, pill: Option<usize>, elapsed: std::time::Duration) {
+        let Some(path) = self.timings_path.clone() else {
+            return;
+        };
+        let name = pill
+            .and_then(|pill| PILL_SWITCHES.iter().find(|(index, _, _)| *index == pill))
+            .map_or("settings", |(_, id, _)| id);
+        let line = format!("panel_open_ms {name} {}\n", elapsed.as_millis());
+        let _writer = std::thread::Builder::new()
+            .name("timings".to_owned())
+            .spawn(move || {
+                use std::io::Write;
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    let _written = file.write_all(line.as_bytes());
+                }
+            });
+    }
+
     fn hotkey_changed(&mut self, hotkey: Hotkey, registered: bool) {
         if !registered {
+            if self.hotkey_state != HotkeyState::Recording {
+                warn_about_hotkey(hotkey);
+            }
             self.hotkey_state = HotkeyState::Failed(hotkey.to_string());
             return;
         }
@@ -303,6 +337,14 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             _ => None,
         }
     }
+}
+
+fn warn_about_hotkey(hotkey: Hotkey) {
+    let title = format!("No se pudo usar {hotkey}");
+    let body = "Puede que otra aplicación ya lo use. Elige otro en los ajustes: clic derecho en una píldora.".to_owned();
+    let _sender = std::thread::Builder::new()
+        .name("hotkey warning".to_owned())
+        .spawn(move || toast::show(&title, &body));
 }
 
 #[derive(Debug, Default)]
@@ -418,16 +460,18 @@ impl View {
                     "Pendientes de tu revisión",
                     &snapshot.review_requests,
                     REVIEWS_URL,
+                    now,
                     |_| AMBER,
                 ),
                 pull_request_list(
                     "Tus PRs abiertas",
                     &snapshot.authored_pull_requests,
                     PULLS_URL,
+                    now,
                     |pull| check_color(pull.checks),
                 ),
             ],
-            right_lists: vec![failure_list(snapshot)],
+            right_lists: vec![failure_list(snapshot, now), last_run_list(snapshot, now)],
             repositories: snapshot
                 .month_commits
                 .top_repositories
@@ -604,8 +648,14 @@ fn service_note(
         });
     };
     let fresh = reading.freshness(source, now) != Freshness::Stale;
+    let read_at = to_local(reading.read_at)?;
+    let text = if source == Source::Claude && !fresh {
+        format::waiting_for_claude_code(local, read_at)
+    } else {
+        format::updated_text(local, read_at, reading.age(now), fresh)
+    };
     Some(Note {
-        text: format::updated_text(local, to_local(reading.read_at)?, reading.age(now), fresh),
+        text,
         warning: !fresh,
     })
 }
@@ -674,6 +724,7 @@ fn pull_request_list(
     title: &'static str,
     list: &PullRequestList,
     all_url: &str,
+    now: Timestamp,
     dot: impl Fn(&PullRequest) -> refined_windows_core::scene::Color,
 ) -> RowList {
     let rows: Vec<Row> = list
@@ -682,7 +733,15 @@ fn pull_request_list(
         .take(MAX_ROWS)
         .map(|pull| Row {
             title: pull.title.clone(),
-            meta: format!("{} #{}", pull.repository, pull.number),
+            meta: match pull.updated_at {
+                Some(updated) => format!(
+                    "{} #{} · {}",
+                    pull.repository,
+                    pull.number,
+                    format::ago(now.elapsed_since(Timestamp::from_unix_seconds(updated)))
+                ),
+                None => format!("{} #{}", pull.repository, pull.number),
+            },
             dot: dot(pull),
             url: pull.url.clone(),
         })
@@ -701,10 +760,21 @@ fn pull_request_list(
     }
 }
 
-fn failure_list(snapshot: &GitHubSnapshot) -> RowList {
-    RowList {
-        title: "GitHub Actions fallidas",
-        rows: snapshot
+fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
+    let runs: Vec<Row> = snapshot
+        .actions
+        .failed_runs
+        .iter()
+        .take(MAX_ROWS)
+        .map(|run| Row {
+            title: run.workflow.clone(),
+            meta: run_meta(run, now),
+            dot: RED,
+            url: run.url.clone(),
+        })
+        .collect();
+    let rows = if runs.is_empty() {
+        snapshot
             .failing_default_branches()
             .take(MAX_ROWS)
             .map(|branch| Row {
@@ -713,9 +783,60 @@ fn failure_list(snapshot: &GitHubSnapshot) -> RowList {
                 dot: RED,
                 url: format!("{}/actions", branch.repository_url),
             })
-            .collect(),
-        empty: "Ningún fallo en las ramas principales",
+            .collect()
+    } else {
+        runs
+    };
+    RowList {
+        title: "GitHub Actions fallidas",
+        rows,
+        empty: "Ningún fallo esta semana",
         more: None,
+    }
+}
+
+fn last_run_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
+    RowList {
+        title: "Última ejecución",
+        rows: snapshot
+            .actions
+            .latest_run
+            .iter()
+            .map(|run| Row {
+                title: run.workflow.clone(),
+                meta: run_meta(run, now),
+                dot: conclusion_color(run.conclusion),
+                url: run.url.clone(),
+            })
+            .collect(),
+        empty: "Ninguna esta semana",
+        more: None,
+    }
+}
+
+fn run_meta(run: &WorkflowRun, now: Timestamp) -> String {
+    let when = format::ago(now.elapsed_since(Timestamp::from_unix_seconds(run.updated_at)));
+    let outcome = match run.conclusion {
+        RunConclusion::Success => "correcta",
+        RunConclusion::Failure => "falló",
+        RunConclusion::Cancelled => "cancelada",
+        RunConclusion::Skipped => "omitida",
+        RunConclusion::InProgress => "en curso",
+        RunConclusion::Other => "terminada",
+    };
+    let job = run
+        .failed_job
+        .as_ref()
+        .map_or_else(String::new, |job| format!(" en {job}"));
+    format!("{} · {outcome}{job} {when}", run.repository)
+}
+
+const fn conclusion_color(conclusion: RunConclusion) -> refined_windows_core::scene::Color {
+    match conclusion {
+        RunConclusion::Success => MINT,
+        RunConclusion::Failure => RED,
+        RunConclusion::InProgress => AMBER,
+        RunConclusion::Cancelled | RunConclusion::Skipped | RunConclusion::Other => NO_CHECKS,
     }
 }
 

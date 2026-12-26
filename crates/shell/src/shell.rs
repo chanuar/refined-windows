@@ -377,6 +377,7 @@ impl State {
     }
 
     fn open_panel(&mut self, content: PanelContent) {
+        let started = Instant::now();
         let pill = content.anchor_pill();
         let (Some(anchor), Some(owner)) = (self.anchor(pill), self.owner) else {
             return;
@@ -402,6 +403,11 @@ impl State {
                 }
                 PanelContent::Settings { .. } => panel.set_accessible_name(SETTINGS_NAME),
             }
+            let opened = match content {
+                PanelContent::Pill(pill) => Some(pill),
+                PanelContent::Settings { .. } => None,
+            };
+            self.presenter.panel_opened(opened, started.elapsed());
             self.panel = Some(panel);
         }
     }

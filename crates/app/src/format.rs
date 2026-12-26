@@ -70,6 +70,14 @@ pub(crate) fn updated_text(
     }
 }
 
+pub(crate) fn waiting_for_claude_code(now: LocalDateTime, read_at: LocalDateTime) -> String {
+    let time = clock(read_at);
+    match day_before_time(now, read_at) {
+        None => format!("Sin datos desde las {time}. Llegan al usar Claude Code."),
+        Some(day) => format!("Sin datos desde {day} a las {time}. Llegan al usar Claude Code."),
+    }
+}
+
 pub(crate) fn last_read_github(
     now: LocalDateTime,
     read_at: LocalDateTime,

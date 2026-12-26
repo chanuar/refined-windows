@@ -41,6 +41,8 @@ use crate::single_instance::SingleInstance;
 use crate::view::{AppPresenter, PILL_PRIORITIES};
 
 const SOLID_PILLS_VARIABLE: &str = "REFINED_WINDOWS_SOLID_PILLS";
+const TIMINGS_VARIABLE: &str = "REFINED_WINDOWS_TIMINGS";
+const TIMINGS_FILE: &str = "timings.log";
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args().skip(1);
@@ -73,6 +75,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     let saver = store.sender().ok_or("the settings store has no sender")?;
     let hotkey = settings.hotkey();
     let alerts_path = folder.join(usage_alerts::FILE_NAME);
+    let timings_path = std::env::var_os(TIMINGS_VARIABLE).map(|_| folder.join(TIMINGS_FILE));
     let wake_on_media: Arc<OnceLock<Notifier>> = Arc::default();
     let media = MediaWatcher::start({
         let wake = Arc::clone(&wake_on_media);
@@ -90,7 +93,8 @@ fn start() -> Result<(), Box<dyn Error>> {
         Box::new(
             AppPresenter::new(inbox, SystemClock, settings, saver)
                 .with_media(media)
-                .with_alerts(usage_alerts::load(&alerts_path), alerts_path),
+                .with_alerts(usage_alerts::load(&alerts_path), alerts_path)
+                .with_timings(timings_path),
         ),
     )?;
     let _set = wake_on_media.set(shell.notifier());
