@@ -103,6 +103,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     let data = DataThread::spawn(folder, shell.notifier(), updates)?;
     let result = shell.run();
     data.stop();
+    drop(shell);
     drop(store);
     result?;
     Ok(())
