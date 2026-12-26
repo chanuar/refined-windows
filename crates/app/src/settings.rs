@@ -2,10 +2,9 @@ use std::io;
 use std::path::Path;
 
 use refined_windows_core::hotkey::Hotkey;
-use serde::Deserialize;
+use toml::{Table, Value};
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each flag is an independent on or off setting in the file"
@@ -36,10 +35,17 @@ impl Default for Settings {
 
 impl Settings {
     pub(crate) const FILE_NAME: &str = "settings.toml";
+    pub(crate) const BROKEN_COPY_NAME: &str = "settings.invalid.toml";
 
     pub(crate) fn load_or_create(path: &Path) -> io::Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Ok(Self::parse_or_default(&text)),
+            Ok(text) => {
+                let parsed = Self::parse(&text);
+                if parsed.broken {
+                    let _kept = std::fs::write(path.with_file_name(Self::BROKEN_COPY_NAME), &text);
+                }
+                Ok(parsed.settings)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 std::fs::write(path, Self::default().to_toml())?;
                 Ok(Self::default())
@@ -89,9 +95,69 @@ impl Settings {
         )
     }
 
-    fn parse_or_default(text: &str) -> Self {
-        toml::from_str(text).unwrap_or_default()
+    fn parse(text: &str) -> Parsed {
+        match text.parse::<Table>() {
+            Ok(table) => Parsed {
+                settings: Self::from_table(&table),
+                broken: false,
+            },
+            Err(_) => Parsed {
+                settings: Self::from_table(&readable_lines(text)),
+                broken: true,
+            },
+        }
     }
+
+    fn from_table(table: &Table) -> Self {
+        let mut settings = Self::default();
+        read_flag(
+            table,
+            "start_with_windows",
+            &mut settings.start_with_windows,
+        );
+        read_flag(table, "usage_alerts", &mut settings.usage_alerts);
+        read_flag(table, "own_taskbar", &mut settings.own_taskbar);
+        read_flag(table, "taskbar_islands", &mut settings.taskbar_islands);
+        if let Some(hotkey) = table.get("hotkey").and_then(Value::as_str) {
+            hotkey.clone_into(&mut settings.hotkey);
+        }
+        if let Some(hidden) = text_list(table, "hidden_pills") {
+            settings.hidden_pills = hidden;
+        }
+        if let Some(pinned) = text_list(table, "pinned_apps") {
+            settings.pinned_apps = Some(pinned);
+        }
+        settings
+    }
+}
+
+struct Parsed {
+    settings: Settings,
+    broken: bool,
+}
+
+fn readable_lines(text: &str) -> Table {
+    text.lines()
+        .filter_map(|line| line.parse::<Table>().ok())
+        .flatten()
+        .collect()
+}
+
+fn read_flag(table: &Table, key: &str, flag: &mut bool) {
+    if let Some(value) = table.get(key).and_then(Value::as_bool) {
+        *flag = value;
+    }
+}
+
+fn text_list(table: &Table, key: &str) -> Option<Vec<String>> {
+    let items = table.get(key)?.as_array()?;
+    Some(
+        items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    )
 }
 
 fn quoted(text: &str) -> String {
@@ -110,23 +176,24 @@ fn quoted(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn parsed(text: &str) -> Settings {
+        Settings::parse(text).settings
+    }
+
     #[test]
     fn default_file_parses_to_the_defaults() {
-        assert_eq!(
-            Settings::parse_or_default(&Settings::default().to_toml()),
-            Settings::default()
-        );
+        assert_eq!(parsed(&Settings::default().to_toml()), Settings::default());
     }
 
     #[test]
     fn start_with_windows_is_read() {
-        let settings = Settings::parse_or_default("start_with_windows = true");
+        let settings = parsed("start_with_windows = true");
         assert!(settings.start_with_windows);
     }
 
     #[test]
     fn the_hotkey_is_read_as_written() {
-        let settings = Settings::parse_or_default("hotkey = \"Win+Shift+F9\"");
+        let settings = parsed("hotkey = \"Win+Shift+F9\"");
         assert_eq!(settings.hotkey, "Win+Shift+F9");
     }
 
@@ -147,14 +214,14 @@ mod tests {
         settings.set_pill_shown("github", false);
         settings.set_pill_shown("limits", false);
         settings.set_pill_shown("limits", true);
-        assert_eq!(Settings::parse_or_default(&settings.to_toml()), settings);
+        assert_eq!(parsed(&settings.to_toml()), settings);
         assert!(!settings.shows_pill("github"));
         assert!(settings.shows_pill("limits"));
     }
 
     #[test]
     fn an_unreadable_hotkey_falls_back_to_the_default() {
-        let settings = Settings::parse_or_default("hotkey = \"Shift+B\"");
+        let settings = parsed("hotkey = \"Shift+B\"");
         assert_eq!(settings.hotkey(), Hotkey::DEFAULT);
     }
 
@@ -167,25 +234,72 @@ mod tests {
 
     #[test]
     fn missing_keys_take_their_default() {
-        assert_eq!(Settings::parse_or_default(""), Settings::default());
+        assert_eq!(parsed(""), Settings::default());
     }
 
     #[test]
     fn unknown_keys_are_ignored() {
-        let settings = Settings::parse_or_default("start_with_windows = true\ntheme = \"dark\"");
+        let settings = parsed("start_with_windows = true\ntheme = \"dark\"");
         assert!(settings.start_with_windows);
     }
 
     #[test]
-    fn a_broken_file_falls_back_to_the_defaults() {
-        assert_eq!(
-            Settings::parse_or_default("start_with_windows = "),
-            Settings::default()
+    fn a_value_of_the_wrong_type_keeps_only_that_default() {
+        let settings =
+            parsed("start_with_windows = \"yes\"\nusage_alerts = false\nown_taskbar = false");
+        assert!(!settings.start_with_windows);
+        assert!(!settings.usage_alerts);
+        assert!(!settings.own_taskbar);
+    }
+
+    #[test]
+    fn a_broken_line_keeps_the_readable_lines() {
+        let parsed = Settings::parse(
+            "usage_alerts = false\nstart_with_windows = \nhidden_pills = [\"github\"]\nhotkey = \"Ctrl+Alt+K",
         );
+        assert!(parsed.broken);
+        assert!(!parsed.settings.usage_alerts);
+        assert!(!parsed.settings.start_with_windows);
+        assert!(!parsed.settings.shows_pill("github"));
+        assert_eq!(parsed.settings.hotkey, Hotkey::DEFAULT.to_string());
+    }
+
+    #[test]
+    fn a_valid_file_is_not_broken() {
+        assert!(!Settings::parse(&Settings::default().to_toml()).broken);
+    }
+
+    #[test]
+    fn a_broken_file_is_copied_before_anything_overwrites_it() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        let path = folder.join(Settings::FILE_NAME);
+        let broken = "own_taskbar = false\nhotkey = \"Ctrl+\n";
+        std::fs::write(&path, broken).expect("seeded");
+
+        let settings = Settings::load_or_create(&path).expect("read");
+
+        assert!(!settings.own_taskbar);
         assert_eq!(
-            Settings::parse_or_default("start_with_windows = \"yes\""),
-            Settings::default()
+            std::fs::read_to_string(folder.join(Settings::BROKEN_COPY_NAME)).expect("copied"),
+            broken
         );
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_valid_file_leaves_no_copy() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-valid-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        let path = folder.join(Settings::FILE_NAME);
+        std::fs::write(&path, "own_taskbar = false\n").expect("seeded");
+
+        let _settings = Settings::load_or_create(&path).expect("read");
+
+        assert!(!folder.join(Settings::BROKEN_COPY_NAME).exists());
+        std::fs::remove_dir_all(&folder).expect("cleanup");
     }
 
     #[test]
