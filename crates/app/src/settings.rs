@@ -43,7 +43,7 @@ impl Settings {
             Ok(bytes) => {
                 let loaded = Self::parse_bytes(&bytes);
                 if loaded.broken {
-                    keep_broken_copy(path, &bytes);
+                    let _retried_before_saving = keep_broken_copy(path, &bytes);
                 }
                 Ok(loaded)
             }
@@ -59,6 +59,7 @@ impl Settings {
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
+        keep_a_copy_if_broken(path)?;
         let draft = path.with_extension("toml.new");
         std::fs::write(&draft, self.to_toml())?;
         std::fs::rename(&draft, path)
@@ -113,7 +114,7 @@ impl Settings {
         match text.parse::<Table>() {
             Ok(table) => Loaded {
                 settings: Self::from_table(&table),
-                broken: false,
+                broken: has_unusable_values(&table),
             },
             Err(_) => Loaded {
                 settings: Self::from_table(&readable_lines(text)),
@@ -151,18 +152,56 @@ pub(crate) struct Loaded {
     pub(crate) broken: bool,
 }
 
-fn keep_broken_copy(path: &Path, bytes: &[u8]) {
+fn keep_a_copy_if_broken(path: &Path) -> io::Result<()> {
+    match std::fs::read(path) {
+        Ok(bytes) if Settings::parse_bytes(&bytes).broken => keep_broken_copy(path, &bytes),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn keep_broken_copy(path: &Path, bytes: &[u8]) -> io::Result<()> {
     for number in 1..=MAX_BROKEN_COPIES {
         let copy = path.with_file_name(broken_copy_name(number));
         match std::fs::read(&copy) {
-            Ok(kept) if kept == bytes => return,
+            Ok(kept) if kept == bytes => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let _kept = std::fs::write(&copy, bytes);
-                return;
+                return std::fs::write(&copy, bytes).inspect_err(|_| {
+                    let _removed = std::fs::remove_file(&copy);
+                });
             }
             Ok(_) | Err(_) => {}
         }
     }
+    Err(io::Error::other("every name for a copy is taken"))
+}
+
+fn has_unusable_values(table: &Table) -> bool {
+    let flags = [
+        "start_with_windows",
+        "usage_alerts",
+        "own_taskbar",
+        "taskbar_islands",
+    ];
+    let lists = ["hidden_pills", "pinned_apps"];
+    let unusable =
+        |key: &str, usable: fn(&Value) -> bool| table.get(key).is_some_and(|value| !usable(value));
+    flags.iter().any(|key| unusable(key, Value::is_bool))
+        || lists.iter().any(|key| unusable(key, is_text_list))
+        || unusable("hotkey", is_hotkey)
+}
+
+fn is_text_list(value: &Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|items| items.iter().all(Value::is_str))
+}
+
+fn is_hotkey(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| Hotkey::parse(text).is_ok())
 }
 
 fn broken_copy_name(number: u32) -> String {
@@ -344,6 +383,44 @@ mod tests {
         assert_eq!(copy(2).expect("second"), "hotkey = \"second\n");
         assert!(copy(3).is_err());
         std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_broken_file_is_not_replaced_until_a_copy_exists() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-no-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        let path = folder.join(Settings::FILE_NAME);
+        let broken = "hotkey = \"first\n";
+        std::fs::write(&path, broken).expect("seeded");
+        for number in 1..=MAX_BROKEN_COPIES {
+            std::fs::write(folder.join(broken_copy_name(number)), "taken").expect("seeded");
+        }
+
+        assert!(Settings::default().save(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("kept"), broken);
+
+        std::fs::remove_file(folder.join(broken_copy_name(7))).expect("freed");
+        Settings::default().save(&path).expect("saved");
+        assert_eq!(
+            std::fs::read_to_string(folder.join(broken_copy_name(7))).expect("copied"),
+            broken
+        );
+        assert!(!Settings::load_or_create(&path).expect("read").broken);
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_used_counts_as_broken() {
+        for text in [
+            "usage_alerts = \"yes\"",
+            "hotkey = \"Shift+B\"",
+            "pinned_apps = \"C:/app.exe\"",
+            "hidden_pills = [1]",
+        ] {
+            assert!(Settings::parse(text).broken, "{text}");
+        }
+        assert!(!Settings::parse("theme = 3").broken);
     }
 
     #[test]
