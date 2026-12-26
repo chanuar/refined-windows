@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use refined_windows_core::alerts::{Alert, AlertMemory, Notified, Service, WindowKind};
+use refined_windows_core::time::Timestamp;
 use refined_windows_core::usage::Level;
 use serde::{Deserialize, Serialize};
 
 use crate::format;
 use crate::local_time::to_local;
-use crate::toast;
+use crate::toast::{self, UsageToast};
 
 pub(crate) const FILE_NAME: &str = "alerts.json";
 
@@ -26,38 +27,47 @@ pub(crate) fn load(path: &Path) -> AlertMemory {
     AlertMemory::from_records(records.iter().filter_map(from_record))
 }
 
-pub(crate) fn notify(alert: Alert, memory: &AlertMemory, path: PathBuf) {
-    let (title, body) = message(alert);
+pub(crate) fn notify(
+    alert: Alert,
+    window_label: &str,
+    now: Timestamp,
+    memory: &AlertMemory,
+    path: PathBuf,
+) {
+    let toast = message(alert, window_label, now);
     let records: Vec<Record> = memory.records().iter().map(to_record).collect();
     let _sender = std::thread::Builder::new()
         .name("usage alert".to_owned())
         .spawn(move || {
-            let _shown = toast::show(&title, &body);
+            if let Some(folder) = path.parent() {
+                let _shown = toast::show_usage(folder, &toast);
+            }
             if let Ok(bytes) = serde_json::to_vec(&records) {
                 let _saved = std::fs::write(path, bytes);
             }
         });
 }
 
-pub(crate) fn message(alert: Alert) -> (String, String) {
+pub(crate) fn message(alert: Alert, window_label: &str, now: Timestamp) -> UsageToast {
     let service = match alert.service {
         Service::Codex => "Codex",
         Service::Claude => "Claude",
     };
-    let window = match alert.window {
-        WindowKind::Short => "Ventana corta",
-        WindowKind::Weekly => "Semana",
+    let percent = format::percent(alert.percent.value());
+    let reset = match (to_local(now), to_local(alert.resets_at)) {
+        (Some(local_now), Some(reset)) => {
+            format::reset_text(local_now, reset, alert.resets_at.elapsed_since(now))
+        }
+        _ => String::new(),
     };
-    let title = format!("{service} al {}", format::percent(alert.percent.value()));
-    let body = match to_local(alert.resets_at) {
-        Some(reset) => format!(
-            "{window}: se reinicia el {} a las {}.",
-            format::date(reset),
-            format::clock(reset)
-        ),
-        None => format!("{window}."),
-    };
-    (title, body)
+    UsageToast {
+        title: format!("{service} al {percent}"),
+        window_label: window_label.to_owned(),
+        fraction: alert.percent.value() / 100.0,
+        used: format!("{percent} usado"),
+        reset,
+        critical: alert.level == Level::Critical,
+    }
 }
 
 fn to_record(notified: &Notified) -> Record {
@@ -89,7 +99,7 @@ fn from_record(record: &Record) -> Option<Notified> {
             "weekly" => WindowKind::Weekly,
             _ => return None,
         },
-        resets_at: refined_windows_core::time::Timestamp::from_unix_seconds(record.resets_at),
+        resets_at: Timestamp::from_unix_seconds(record.resets_at),
         level: if record.critical {
             Level::Critical
         } else {
@@ -135,8 +145,46 @@ mod tests {
             percent: Percent::new(83.4).expect("valid"),
             resets_at: Timestamp::from_unix_seconds(1_900_000_000),
         };
-        let (title, body) = message(alert);
-        assert_eq!(title, "Codex al 83%");
-        assert!(body.starts_with("Ventana corta: se reinicia el "));
+        let now = Timestamp::from_unix_seconds(1_900_000_000 - 2 * 3600 - 600);
+        let toast = message(alert, "Ventana de 5 horas", now);
+        assert_eq!(toast.title, "Codex al 83%");
+        assert_eq!(toast.window_label, "Ventana de 5 horas");
+        assert_eq!(toast.used, "83% usado");
+        assert!((toast.fraction - 0.834).abs() < 1e-9);
+        assert!(!toast.critical);
+        assert!(
+            toast.reset.ends_with("dentro de 2 h 10 min"),
+            "{}",
+            toast.reset
+        );
+    }
+}
+
+#[cfg(test)]
+mod desktop {
+    use super::*;
+    use refined_windows_core::time::{Clock, SystemClock};
+    use refined_windows_core::usage::Percent;
+
+    #[test]
+    #[ignore = "shows real usage alerts on the desktop"]
+    fn shows_sample_usage_alerts() {
+        let folder = std::env::temp_dir().join("refined-windows-toast-sample");
+        std::fs::create_dir_all(&folder).expect("sample folder");
+        let now = SystemClock.now();
+        let alerts = [
+            (Level::Warning, 83.0, "Ventana de 5 horas", 130),
+            (Level::Critical, 94.0, "Semana", 3 * 24 * 60),
+        ];
+        for (level, percent, label, minutes_left) in alerts {
+            let alert = Alert {
+                service: Service::Codex,
+                window: WindowKind::Short,
+                level,
+                percent: Percent::new(percent).expect("valid"),
+                resets_at: now.plus(std::time::Duration::from_mins(minutes_left)),
+            };
+            toast::show_usage(&folder, &message(alert, label, now)).expect("toast shown");
+        }
     }
 }
