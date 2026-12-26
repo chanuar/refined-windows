@@ -92,13 +92,14 @@ struct SessionWindow {
 impl SessionWindow {
     fn into_usage_window(self, recorded_at: Timestamp) -> Option<UsageWindow> {
         let minutes = u64::try_from(self.window_minutes?).ok()?;
-        let resets_at = match (self.resets_at, self.resets_in_seconds) {
-            (Some(resets_at), _) => Timestamp::from_unix_seconds(resets_at),
-            (None, Some(seconds)) => {
-                recorded_at.plus(Duration::from_secs(u64::try_from(seconds).ok()?))
-            }
-            (None, None) => return None,
+        let counted_down = || {
+            let seconds = u64::try_from(self.resets_in_seconds?).ok()?;
+            Some(recorded_at.plus(Duration::from_secs(seconds)))
         };
+        let resets_at = self
+            .resets_at
+            .map(Timestamp::from_unix_seconds)
+            .or_else(counted_down);
         Some(UsageWindow {
             used: Percent::new(self.used_percent)?,
             length: Duration::from_mins(minutes),
@@ -166,7 +167,7 @@ mod tests {
         UsageWindow {
             used: Percent::new(used).expect("finite test value"),
             length: Duration::from_mins(minutes),
-            resets_at: Timestamp::from_unix_seconds(resets_at),
+            resets_at: Some(Timestamp::from_unix_seconds(resets_at)),
         }
     }
 

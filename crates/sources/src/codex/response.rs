@@ -146,7 +146,7 @@ impl RateLimitWindow {
         Some(UsageWindow {
             used: Percent::new(self.used_percent)?,
             length: Duration::from_mins(minutes),
-            resets_at: Timestamp::from_unix_seconds(self.resets_at?),
+            resets_at: self.resets_at.map(Timestamp::from_unix_seconds),
         })
     }
 }
@@ -179,7 +179,7 @@ mod tests {
         UsageWindow {
             used: Percent::new(used).expect("finite test value"),
             length: Duration::from_mins(minutes),
-            resets_at: Timestamp::from_unix_seconds(resets_at),
+            resets_at: Some(Timestamp::from_unix_seconds(resets_at)),
         }
     }
 
@@ -217,15 +217,24 @@ mod tests {
     }
 
     #[test]
-    fn a_window_without_reset_time_or_length_is_absent() {
+    fn a_window_needs_a_length_but_not_a_reset_time() {
         let json = response_with_snapshot(
             r#"{
                 "primary": { "usedPercent": 40, "windowDurationMins": 300, "resetsAt": null },
                 "secondary": { "usedPercent": 40, "resetsAt": 1900500000 }
             }"#,
         );
-        let error = parse_rate_limits_response(&json).expect_err("no usable window");
-        assert!(matches!(error, CodexError::MissingResult));
+        let limits = parse_rate_limits_response(&json)
+            .expect("one window")
+            .limits;
+        assert_eq!(
+            limits.short,
+            Some(UsageWindow {
+                resets_at: None,
+                ..window(40.0, 300, 0)
+            })
+        );
+        assert_eq!(limits.weekly, None);
     }
 
     #[test]

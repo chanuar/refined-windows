@@ -32,7 +32,9 @@ fn limits_with(
         Some(UsageWindow {
             used: reported.used,
             length,
-            resets_at: reset_instant(reported.resets, now, today, to_utc)?,
+            resets_at: reported
+                .resets
+                .and_then(|reset| reset_instant(reset, now, today, to_utc)),
         })
     };
     UsageLimits {
@@ -212,24 +214,39 @@ mod tests {
         let report = UsageReport {
             session: Some(ReportedWindow {
                 used: Percent::new(37.0).expect("finite"),
-                resets: dated(12, 26, 14, 0),
+                resets: Some(dated(12, 26, 14, 0)),
             }),
             week: Some(ReportedWindow {
                 used: Percent::new(12.0).expect("finite"),
-                resets: dated(12, 30, 9, 0),
+                resets: Some(dated(12, 30, 9, 0)),
             }),
         };
         let limits = limits_with(&report, now.0, now.1, &local_to_utc_plus_one);
         let short = limits.short.expect("session window");
         let weekly = limits.weekly.expect("week window");
         assert_eq!(
-            (short.used.value(), short.length, Some(short.resets_at)),
+            (short.used.value(), short.length, short.resets_at),
             (37.0, SHORT_WINDOW, expected(2026, 12, 26, 14, 0))
         );
         assert_eq!(
-            (weekly.used.value(), weekly.length, Some(weekly.resets_at)),
+            (weekly.used.value(), weekly.length, weekly.resets_at),
             (12.0, WEEKLY_WINDOW, expected(2026, 12, 30, 9, 0))
         );
+    }
+
+    #[test]
+    fn a_window_without_a_reset_keeps_its_percentage() {
+        let now = local(2026, 12, 26, 10, 0);
+        let report = UsageReport {
+            session: Some(ReportedWindow {
+                used: Percent::ZERO,
+                resets: None,
+            }),
+            week: None,
+        };
+        let limits = limits_with(&report, now.0, now.1, &local_to_utc_plus_one);
+        let short = limits.short.expect("session window");
+        assert_eq!((short.used, short.resets_at), (Percent::ZERO, None));
     }
 
     #[test]

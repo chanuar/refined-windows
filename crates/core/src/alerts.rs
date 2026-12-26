@@ -64,17 +64,19 @@ impl AlertMemory {
         if freshness == Freshness::Stale {
             return None;
         }
-        let WindowState::Active { used, .. } = usage.state_at(now) else {
+        let (WindowState::Active { used, .. }, Some(resets_at)) =
+            (usage.state_at(now), usage.resets_at)
+        else {
             return None;
         };
         let level = Level::of(used);
-        if level == Level::Normal || self.already_notified(service, window, usage, level) {
+        if level == Level::Normal || self.already_notified(service, window, resets_at, level) {
             return None;
         }
         self.remember(Notified {
             service,
             window,
-            resets_at: usage.resets_at,
+            resets_at,
             level,
         });
         Some(Alert {
@@ -82,7 +84,7 @@ impl AlertMemory {
             window,
             level,
             percent: used,
-            resets_at: usage.resets_at,
+            resets_at,
         })
     }
 
@@ -90,12 +92,11 @@ impl AlertMemory {
         &self,
         service: Service,
         window: WindowKind,
-        usage: &UsageWindow,
+        resets_at: Timestamp,
         level: Level,
     ) -> bool {
         self.find(service, window).is_some_and(|record| {
-            same_reset(record.resets_at, usage.resets_at)
-                && severity(record.level) >= severity(level)
+            same_reset(record.resets_at, resets_at) && severity(record.level) >= severity(level)
         })
     }
 
@@ -135,7 +136,7 @@ mod tests {
         UsageWindow {
             used: Percent::new(used).expect("finite test value"),
             length: Duration::from_hours(5),
-            resets_at: Timestamp::from_unix_seconds(resets_at),
+            resets_at: Some(Timestamp::from_unix_seconds(resets_at)),
         }
     }
 

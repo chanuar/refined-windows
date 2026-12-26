@@ -43,7 +43,7 @@ impl Level {
 pub struct UsageWindow {
     pub used: Percent,
     pub length: Duration,
-    pub resets_at: Timestamp,
+    pub resets_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -61,18 +61,19 @@ impl UsageLimits {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WindowState {
     Active { used: Percent, time_left: Duration },
+    Undated { used: Percent },
     Expired,
 }
 
 impl UsageWindow {
     pub fn state_at(&self, now: Timestamp) -> WindowState {
-        if now >= self.resets_at {
-            WindowState::Expired
-        } else {
-            WindowState::Active {
+        match self.resets_at {
+            None => WindowState::Undated { used: self.used },
+            Some(resets_at) if now >= resets_at => WindowState::Expired,
+            Some(resets_at) => WindowState::Active {
                 used: self.used,
-                time_left: self.resets_at.elapsed_since(now),
-            }
+                time_left: resets_at.elapsed_since(now),
+            },
         }
     }
 }
@@ -80,7 +81,7 @@ impl UsageWindow {
 impl WindowState {
     pub fn shown_percent(self) -> Percent {
         match self {
-            Self::Active { used, .. } => used,
+            Self::Active { used, .. } | Self::Undated { used } => used,
             Self::Expired => Percent::ZERO,
         }
     }
@@ -106,7 +107,7 @@ mod tests {
         UsageWindow {
             used: percent(used),
             length: Duration::from_hours(5),
-            resets_at: Timestamp::from_unix_seconds(resets_at),
+            resets_at: Some(Timestamp::from_unix_seconds(resets_at)),
         }
     }
 
@@ -152,6 +153,18 @@ mod tests {
             }
         );
         assert_eq!(state.level(), Level::Critical);
+        assert!(!state.is_pending_confirmation());
+    }
+
+    #[test]
+    fn a_window_without_a_reset_time_keeps_its_percent() {
+        let window = UsageWindow {
+            resets_at: None,
+            ..five_hour_window(85.0, 0)
+        };
+        let state = window.state_at(Timestamp::from_unix_seconds(9_000));
+        assert_eq!(state.shown_percent(), percent(85.0));
+        assert_eq!(state.level(), Level::Warning);
         assert!(!state.is_pending_confirmation());
     }
 

@@ -702,7 +702,7 @@ mod tests {
         UsageWindow {
             used: Percent::new(used).expect("finite"),
             length: Duration::from_hours(5),
-            resets_at: at(NOW + 3_600),
+            resets_at: Some(at(NOW + 3_600)),
         }
     }
 

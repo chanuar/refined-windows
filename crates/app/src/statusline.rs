@@ -191,7 +191,7 @@ mod tests {
         UsageWindow {
             used: Percent::new(used).expect("finite test value"),
             length: Duration::from_hours(5),
-            resets_at: Timestamp::from_unix_seconds(1_900_003_600),
+            resets_at: Some(Timestamp::from_unix_seconds(1_900_003_600)),
         }
     }
 
