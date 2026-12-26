@@ -3,12 +3,13 @@ use std::path::{Path, PathBuf};
 
 use refined_windows_core::dock::{AppId, DockWindow, WindowId, WindowTraits};
 use refined_windows_core::layout::Rect;
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
 use windows::Win32::System::Threading::{
@@ -31,6 +32,7 @@ const SHELL_CLASSES: [&str; 4] = [
     "Shell_SecondaryTrayWnd",
 ];
 const MAX_PATH_CHARACTERS: usize = 32_768;
+const MAX_USER_MODEL_ID_CHARACTERS: usize = 131;
 const EXPLORER_USER_MODEL_ID: &str = "Microsoft.Windows.Explorer";
 const WINDOW_APP_PREFIX: &str = "window:";
 
@@ -177,9 +179,13 @@ fn is_minimized(window: HWND) -> bool {
 }
 
 fn describe(window: HWND) -> OpenWindow {
-    let executable = executable(process_of(window));
+    let WindowProcess {
+        executable,
+        package_app,
+    } = window_process(process_of(window));
     let source = AppSource {
         user_model_id: user_model_id(window)
+            .or(package_app)
             .or_else(|| executable.as_deref().and_then(implicit_user_model_id)),
         executable,
     };
@@ -294,22 +300,51 @@ pub(crate) fn take_co_task_string(text: PWSTR) -> Option<String> {
     owned
 }
 
-fn executable(process: u32) -> Option<PathBuf> {
+#[derive(Default)]
+struct WindowProcess {
+    executable: Option<PathBuf>,
+    package_app: Option<String>,
+}
+
+fn window_process(process: u32) -> WindowProcess {
     // SAFETY: OpenProcess only reads its arguments; the handle is closed below.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) }.ok()?;
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process) })
+    else {
+        return WindowProcess::default();
+    };
+    let found = WindowProcess {
+        executable: executable(handle),
+        package_app: package_app(handle),
+    };
+    // SAFETY: `handle` is open and is not used after this call.
+    let _closed = unsafe { CloseHandle(handle) };
+    found
+}
+
+fn package_app(process: HANDLE) -> Option<String> {
+    let mut id = [0u16; MAX_USER_MODEL_ID_CHARACTERS];
+    let mut length = u32::try_from(id.len()).unwrap_or_default();
+    // SAFETY: `process` is open and `id` is writable for `length` characters.
+    let status = unsafe {
+        GetApplicationUserModelId(process, &raw mut length, Some(PWSTR(id.as_mut_ptr())))
+    };
+    status.ok().ok()?;
+    let length = usize::try_from(length).ok()?.saturating_sub(1);
+    Some(String::from_utf16_lossy(id.get(..length)?))
+}
+
+fn executable(process: HANDLE) -> Option<PathBuf> {
     let mut buffer = vec![0u16; MAX_PATH_CHARACTERS];
     let mut length = u32::try_from(buffer.len()).unwrap_or_default();
     // SAFETY: `buffer` is writable for `length` characters and `length` is a valid in/out pointer.
     let read = unsafe {
         QueryFullProcessImageNameW(
-            handle,
+            process,
             PROCESS_NAME_WIN32,
             PWSTR(buffer.as_mut_ptr()),
             &raw mut length,
         )
     };
-    // SAFETY: `handle` is open and is not used after this call.
-    let _closed = unsafe { CloseHandle(handle) };
     read.ok()?;
     buffer.truncate(usize::try_from(length).unwrap_or_default());
     Some(PathBuf::from(String::from_utf16_lossy(&buffer)))
