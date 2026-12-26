@@ -4,12 +4,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, ReleaseCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextW, IDC_ARROW,
-    LoadCursorW, MSG, RegisterClassW, SW_SHOWNORMAL, WNDCLASSW, WNDPROC,
+    LoadCursorW, MSG, RegisterClassW, WNDCLASSW, WNDPROC,
 };
-use windows::core::{Error, HSTRING, PCWSTR, Result, w};
+use windows::core::{Error, PCWSTR, Result};
 
 use refined_windows_core::layout::Rect;
 
@@ -137,22 +136,5 @@ pub(crate) const fn rect_to_win32(rect: Rect) -> RECT {
         top: rect.top,
         right: rect.right,
         bottom: rect.bottom,
-    }
-}
-
-pub(crate) fn open_in_browser(url: &str) {
-    if !url.starts_with("https://") {
-        return;
-    }
-    // SAFETY: every string outlives the call and no window or parameters are passed.
-    unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(url),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
     }
 }

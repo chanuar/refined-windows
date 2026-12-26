@@ -56,6 +56,7 @@ use crate::control::{
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
 use crate::glass::{Glass, PillShape, STANDARD_DPI};
+use crate::launch::launch_in_browser;
 use crate::notifier::{Notifier, WM_WAKE};
 use crate::panel_visual::animations_enabled;
 use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow, client_point};
@@ -66,7 +67,7 @@ use crate::secondary_band::{self, BandStyle, DockSpot, SecondaryBand};
 use crate::taskbar::{self, Band, HiddenTaskbar};
 use crate::watched_app::mark_taskbar_replaced;
 use crate::win32::{
-    is_foreground, module_instance, open_in_browser, register_class, run_message_loop, window_title,
+    is_foreground, module_instance, register_class, run_message_loop, window_title,
 };
 use crate::window_contact::any_window_touches;
 
@@ -1121,7 +1122,7 @@ impl State {
         match action {
             Action::OpenUrl(url) => {
                 self.close_panel();
-                open_in_browser(url);
+                launch_in_browser(url);
             }
             Action::Toggle(_) => {
                 self.presenter.act(action);

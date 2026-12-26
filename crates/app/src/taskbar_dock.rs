@@ -285,13 +285,15 @@ impl TaskbarDock {
             DockCommand::OpenNotifications => system_flyouts::open_notifications(),
             DockCommand::OpenTaskManager | DockCommand::OpenTaskbarSettings => {
                 if let Some(target) = system_target(command) {
-                    open_windows::launch(target);
+                    refined_windows_shell::launch(move || Some(target.to_owned()));
                 }
             }
             DockCommand::Launch(app) => {
-                if let Some(target) = self.launch_target(app) {
-                    open_windows::launch(&target);
-                }
+                let pinned = self.pinned_launch(app);
+                let source = self.sources.get(app).cloned();
+                refined_windows_shell::launch(move || {
+                    pinned.or_else(|| pinned_apps::launch_of(&source?))
+                });
             }
             DockCommand::CloseWindows(app) => {
                 let windows = self
@@ -309,7 +311,7 @@ impl TaskbarDock {
     pub(crate) fn launch_target(&self, app: &AppId) -> Option<String> {
         self.pinned_launch(app).or_else(|| {
             let source = self.sources.get(app)?;
-            pinned_apps::launch_for(source, pinned_apps::is_in_apps_folder)
+            pinned_apps::launch_of(source)
         })
     }
 

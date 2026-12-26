@@ -312,16 +312,17 @@ fn load_missing_icons(
 
 pub(crate) fn open_app(user_model_id: &str) {
     let app = AppId::new(user_model_id);
-    match open_windows::open_windows()
-        .iter()
-        .find(|open| open.dock.app == app)
-    {
-        Some(open) => open_windows::activate(open.dock.id),
-        None if app_icons::is_installed(user_model_id) => {
-            open_windows::launch(&format!("shell:AppsFolder\\{user_model_id}"));
-        }
-        None => {}
+    let open = open_windows::open_windows()
+        .into_iter()
+        .find(|open| open.dock.app == app);
+    if let Some(open) = open {
+        open_windows::activate(open.dock.id);
+        return;
     }
+    let id = user_model_id.to_owned();
+    refined_windows_shell::launch(move || {
+        app_icons::is_installed(&id).then(|| format!("shell:AppsFolder\\{id}"))
+    });
 }
 
 fn dismiss(ids: &[NotificationId]) {
