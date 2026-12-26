@@ -9,6 +9,7 @@ pub(crate) struct Chrome {
     pub(crate) solid_fill: Color,
     pub(crate) border: D2D1_COLOR_F,
     pub(crate) hover: D2D1_COLOR_F,
+    pub(crate) focus: D2D1_COLOR_F,
     pub(crate) highlight: Color,
     pub(crate) glow: Color,
     pub(crate) rim: Color,
@@ -41,6 +42,12 @@ const DARK: Chrome = Chrome {
         g: 1.0,
         b: 1.0,
         a: 0.08,
+    },
+    focus: D2D1_COLOR_F {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 0.8,
     },
     highlight: Color {
         A: 26,
@@ -99,6 +106,12 @@ const LIGHT: Chrome = Chrome {
         g: 0.0,
         b: 0.0,
         a: 0.06,
+    },
+    focus: D2D1_COLOR_F {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.8,
     },
     highlight: Color {
         A: 15,

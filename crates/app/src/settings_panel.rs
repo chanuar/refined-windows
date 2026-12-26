@@ -193,7 +193,7 @@ fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState) {
     finish_row(column, top, Action::RecordHotkey);
     let (note, color) = match state {
         HotkeyState::Idle => (
-            "Abre el primer panel. Haz clic para cambiarlo.".to_owned(),
+            "Abre el primer panel. Púlsalo para cambiarlo.".to_owned(),
             palette.secondary(),
         ),
         HotkeyState::Recording => ("Esc para cancelar.".to_owned(), palette.secondary()),

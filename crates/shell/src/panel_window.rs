@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DeleteObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MonitorFromRect, SetWindowRgn,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW,
@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
+use refined_windows_core::focus::{self, FocusStep};
 use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene};
@@ -28,7 +29,7 @@ use crate::control::{
     self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU,
 };
 use crate::glass::Glass;
-use crate::panel_visual::{MARGIN_DIPS, PanelVisual, scale_of};
+use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, scale_of};
 use crate::shell::dips_to_whole;
 use crate::win32::{WM_MOUSELEAVE, monitor_rect, rect_to_win32, register_class, track_leave};
 
@@ -37,6 +38,7 @@ const GAP_ABOVE_BAND_DIPS: f32 = 12.0;
 const EDGE_DIPS: f32 = 12.0;
 const PANEL_CORNER_DIPS: f32 = 22.0;
 const MENU_CORNER_DIPS: f32 = 16.0;
+const KEY_WAS_DOWN: isize = 1 << 30;
 
 thread_local! {
     static OVER_ACTION: Cell<bool> = const { Cell::new(false) };
@@ -81,6 +83,7 @@ pub(crate) struct PanelWindow {
     visual: PanelVisual,
     scene: Scene,
     hovered: Option<usize>,
+    focused: Option<usize>,
     pub(crate) anchor: Anchor,
     dpi: u32,
     pub(crate) content: PanelContent,
@@ -139,12 +142,13 @@ impl PanelWindow {
         let visual = PanelVisual::new(glass, hwnd, content.corner_dips())?;
         visual.apply_look(glass, look)?;
         let dpi = fitting_dpi(scene.size.height, anchor);
-        visual.draw(glass, &scene, None, dpi)?;
+        visual.draw(glass, &scene, Marked::default(), dpi)?;
         let panel = Self {
             hwnd,
             visual,
             scene,
             hovered: None,
+            focused: None,
             anchor: *anchor,
             dpi,
             content,
@@ -164,6 +168,9 @@ impl PanelWindow {
         let dpi = fitting_dpi(scene.size.height, anchor);
         let redraw = scene != self.scene || dpi != self.dpi;
         let hovered = self.hovered_area();
+        self.focused = self
+            .focused
+            .and_then(|focused| focus::kept(&self.scene.hits, &scene.hits, focused));
         self.scene = scene;
         self.anchor = *anchor;
         self.dpi = dpi;
@@ -171,8 +178,7 @@ impl PanelWindow {
             if self.hovered_area() != hovered {
                 self.hovered = None;
             }
-            self.visual
-                .draw(glass, &self.scene, self.hovered_area(), self.dpi)?;
+            self.draw(glass)?;
         }
         self.place(anchor)
     }
@@ -198,13 +204,35 @@ impl PanelWindow {
             return;
         }
         self.hovered = hovered;
-        let area = self.hovered_area();
-        let _drawn = self.visual.draw(glass, &self.scene, area, self.dpi);
+        let _drawn = self.draw(glass);
+    }
+
+    pub(crate) fn move_focus(&mut self, glass: &Glass, step: FocusStep) {
+        let focused = focus::moved(&self.scene.hits, self.focused, step);
+        if focused != self.focused {
+            self.focused = focused;
+            let _drawn = self.draw(glass);
+        }
+    }
+
+    pub(crate) fn focused_action(&self) -> Option<&Action> {
+        Some(&self.scene.hits.get(self.focused?)?.action)
+    }
+
+    fn draw(&self, glass: &Glass) -> Result<()> {
+        let marked = Marked {
+            hovered: self.hovered_area(),
+            focused: self.area_of(self.focused),
+        };
+        self.visual.draw(glass, &self.scene, marked, self.dpi)
     }
 
     fn hovered_area(&self) -> Option<Area> {
-        let hit = self.scene.hits.get(self.hovered?)?;
-        Some(hit.area)
+        self.area_of(self.hovered)
+    }
+
+    fn area_of(&self, hit: Option<usize>) -> Option<Area> {
+        Some(self.scene.hits.get(hit?)?.area)
     }
 
     pub(crate) fn click(&self, client: (i32, i32)) -> Click {
@@ -353,6 +381,11 @@ fn post_to_control(message: u32, panel: HWND, lparam: LPARAM) {
     control::post(message, WPARAM(panel.0 as usize), lparam);
 }
 
+fn is_held_press(key: WPARAM, details: LPARAM) -> bool {
+    let presses = [VK_RETURN, VK_SPACE].map(|key| usize::from(key.0));
+    presses.contains(&key.0) && details.0 & KEY_WAS_DOWN != 0
+}
+
 fn pressed_modifiers() -> Modifiers {
     let is_down = |key: VIRTUAL_KEY| {
         // SAFETY: GetKeyState only reads this thread's keyboard state.
@@ -378,6 +411,7 @@ extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
             post_to_control(WM_PANEL_CLOSE, hwnd, LPARAM(0));
             LRESULT(0)
         }
+        WM_KEYDOWN if is_held_press(wparam, lparam) => LRESULT(0),
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let modifiers = isize::from(pressed_modifiers().bits()) << 16;
             let key = isize::try_from(wparam.0 & 0xFFFF).unwrap_or_default();

@@ -1,0 +1,107 @@
+use crate::scene::HitArea;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusStep {
+    Next,
+    Previous,
+    First,
+    Last,
+}
+
+pub fn moved(hits: &[HitArea], focused: Option<usize>, step: FocusStep) -> Option<usize> {
+    let order = reading_order(hits);
+    let last = order.len().checked_sub(1)?;
+    let current = focused.and_then(|focused| order.iter().position(|index| *index == focused));
+    let position = match (step, current) {
+        (FocusStep::First, _) | (FocusStep::Next, None) => 0,
+        (FocusStep::Last, _) | (FocusStep::Previous, None) => last,
+        (FocusStep::Next, Some(current)) if current == last => 0,
+        (FocusStep::Next, Some(current)) => current + 1,
+        (FocusStep::Previous, Some(current)) => current.checked_sub(1).unwrap_or(last),
+    };
+    order.get(position).copied()
+}
+
+pub fn kept(before: &[HitArea], after: &[HitArea], focused: usize) -> Option<usize> {
+    let held = before.get(focused)?;
+    after
+        .iter()
+        .position(|hit| hit.action == held.action)
+        .or_else(|| {
+            let place = reading_order(before)
+                .iter()
+                .position(|index| *index == focused)?;
+            let order = reading_order(after);
+            order.get(place).or(order.last()).copied()
+        })
+}
+
+pub fn reading_order(hits: &[HitArea]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..hits.len()).collect();
+    order.sort_by(|first, second| {
+        let (first, second) = (hits[*first].area, hits[*second].area);
+        first
+            .top
+            .total_cmp(&second.top)
+            .then(first.left.total_cmp(&second.left))
+    });
+    order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{Action, Area};
+
+    fn hit(left: f32, top: f32, action: Action) -> HitArea {
+        HitArea {
+            area: Area::new(left, top, 10.0, 10.0),
+            action,
+        }
+    }
+
+    fn rows() -> Vec<HitArea> {
+        vec![
+            hit(80.0, 4.0, Action::DismissCard),
+            hit(0.0, 0.0, Action::OpenSettings),
+            hit(0.0, 40.0, Action::Quit),
+        ]
+    }
+
+    #[test]
+    fn focus_follows_the_reading_order_and_wraps_around() {
+        let rows = rows();
+        let next = |focused| moved(&rows, focused, FocusStep::Next);
+        assert_eq!(next(None), Some(1));
+        assert_eq!(next(Some(1)), Some(0));
+        assert_eq!(next(Some(0)), Some(2));
+        assert_eq!(next(Some(2)), Some(1));
+        assert_eq!(moved(&rows, Some(1), FocusStep::Previous), Some(2));
+        assert_eq!(moved(&rows, None, FocusStep::Previous), Some(2));
+        assert_eq!(moved(&rows, Some(0), FocusStep::First), Some(1));
+        assert_eq!(moved(&rows, Some(1), FocusStep::Last), Some(2));
+    }
+
+    #[test]
+    fn nothing_can_be_focused_without_actions() {
+        assert_eq!(moved(&[], None, FocusStep::Next), None);
+        assert_eq!(moved(&[], Some(3), FocusStep::Last), None);
+    }
+
+    #[test]
+    fn focus_stays_on_the_same_action_when_rows_move() {
+        let before = rows();
+        let mut after = rows();
+        after.insert(0, hit(0.0, 20.0, Action::ShowTray));
+        assert_eq!(kept(&before, &after, 2), Some(3));
+    }
+
+    #[test]
+    fn focus_takes_the_place_of_a_removed_row() {
+        let before = rows();
+        let after = vec![before[1].clone(), before[2].clone()];
+        assert_eq!(kept(&before, &after, 0), Some(1));
+        assert_eq!(kept(&before, &after[..1], 2), Some(0));
+        assert_eq!(kept(&before, &[], 2), None);
+    }
+}
