@@ -448,10 +448,8 @@ impl Worker {
     }
 
     fn is_newer_than_cached_codex(&self, read_at: Timestamp) -> bool {
-        self.cache
-            .codex
-            .as_ref()
-            .is_none_or(|cached| read_at > cached.read_at)
+        let shown_at = self.cache.codex.as_ref().map(|cached| cached.read_at);
+        is_newer(read_at, shown_at, SystemClock.now())
     }
 
     fn is_codex_high(&self, now: Timestamp) -> bool {
@@ -619,7 +617,7 @@ impl Worker {
     }
 
     fn offer_claude(&mut self, reading: Reading<UsageLimits>) {
-        if is_newer(reading.read_at, self.claude_read_at) {
+        if is_newer(reading.read_at, self.claude_read_at, SystemClock.now()) {
             self.claude_read_at = Some(reading.read_at);
             self.cache.claude = Some(reading.clone());
             self.save_cache();
@@ -677,8 +675,8 @@ fn first_run<T>(
     }
 }
 
-fn is_newer(read_at: Timestamp, shown_at: Option<Timestamp>) -> bool {
-    shown_at.is_none_or(|shown_at| read_at > shown_at)
+fn is_newer(read_at: Timestamp, shown_at: Option<Timestamp>, now: Timestamp) -> bool {
+    shown_at.is_none_or(|shown_at| read_at > shown_at || shown_at > now)
 }
 
 fn is_high(limits: &UsageLimits, now: Timestamp) -> bool {
@@ -808,10 +806,12 @@ mod tests {
 
     #[test]
     fn only_a_reading_newer_than_the_shown_one_replaces_it() {
-        assert!(is_newer(at(NOW), None));
-        assert!(is_newer(at(NOW + 1), Some(at(NOW))));
-        assert!(!is_newer(at(NOW), Some(at(NOW))));
-        assert!(!is_newer(at(NOW - 300), Some(at(NOW))));
+        let now = at(NOW + 1);
+        assert!(is_newer(at(NOW), None, now));
+        assert!(is_newer(at(NOW + 1), Some(at(NOW)), now));
+        assert!(!is_newer(at(NOW), Some(at(NOW)), now));
+        assert!(!is_newer(at(NOW - 300), Some(at(NOW)), now));
+        assert!(is_newer(at(NOW), Some(at(NOW + 7_200)), now));
     }
 
     #[test]
