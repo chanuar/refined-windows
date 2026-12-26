@@ -9,6 +9,7 @@ use serde::Deserialize;
 pub(crate) struct Settings {
     pub(crate) start_with_windows: bool,
     pub(crate) usage_alerts: bool,
+    pub(crate) own_taskbar: bool,
     pub(crate) hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
 }
@@ -18,6 +19,7 @@ impl Default for Settings {
         Self {
             start_with_windows: false,
             usage_alerts: true,
+            own_taskbar: false,
             hotkey: Hotkey::DEFAULT.to_string(),
             hidden_pills: Vec::new(),
         }
@@ -62,9 +64,10 @@ impl Settings {
     fn to_toml(&self) -> String {
         let hidden: Vec<String> = self.hidden_pills.iter().map(|id| quoted(id)).collect();
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nhotkey = {}\nhidden_pills = [{}]\n",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\nhotkey = {}\nhidden_pills = [{}]\n",
             self.start_with_windows,
             self.usage_alerts,
+            self.own_taskbar,
             quoted(&self.hotkey),
             hidden.join(", ")
         )
@@ -116,6 +119,7 @@ mod tests {
         let mut settings = Settings {
             start_with_windows: true,
             usage_alerts: false,
+            own_taskbar: true,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
             hidden_pills: Vec::new(),
         };

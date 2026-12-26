@@ -20,6 +20,7 @@ mod single_instance;
 mod statusline;
 mod system_monitor;
 mod system_scenes;
+mod taskbar_guard;
 mod theme;
 mod toast;
 mod usage_alerts;
@@ -38,6 +39,7 @@ use crate::media::MediaWatcher;
 use crate::settings::Settings;
 use crate::settings_store::SettingsStore;
 use crate::single_instance::SingleInstance;
+use crate::taskbar_guard::TaskbarGuard;
 use crate::view::{AppPresenter, PILL_PRIORITIES};
 
 const SOLID_PILLS_VARIABLE: &str = "REFINED_WINDOWS_SOLID_PILLS";
@@ -52,6 +54,8 @@ fn main() -> ExitCode {
         (Some("statusline"), None) => statusline::run(),
         (Some("statusline"), Some("install")) => claude_setup::install_command(),
         (Some("statusline"), Some("uninstall")) => claude_setup::uninstall_command(),
+        (Some("restore-taskbar"), None) => taskbar_guard::restore(),
+        (Some(taskbar_guard::COMMAND), Some(parent)) => taskbar_guard::run(parent),
         _ => ExitCode::from(2),
     }
 }
@@ -71,6 +75,12 @@ fn start() -> Result<(), Box<dyn Error>> {
     let settings_path = folder.join(Settings::FILE_NAME);
     let settings = Settings::load_or_create(&settings_path)?;
     autostart::apply(settings.start_with_windows)?;
+    let mut guard = TaskbarGuard::for_this_process();
+    if settings.own_taskbar {
+        guard.start();
+    } else {
+        refined_windows_shell::restore_windows_taskbar();
+    }
     let store = SettingsStore::start(settings_path)?;
     let saver = store.sender().ok_or("the settings store has no sender")?;
     let hotkey = settings.hotkey();
@@ -94,7 +104,8 @@ fn start() -> Result<(), Box<dyn Error>> {
             AppPresenter::new(inbox, SystemClock, settings, saver)
                 .with_media(media)
                 .with_alerts(usage_alerts::load(&alerts_path), alerts_path)
-                .with_timings(timings_path),
+                .with_timings(timings_path)
+                .with_guard(guard),
         ),
     )?;
     let _set = wake_on_media.set(shell.notifier());
