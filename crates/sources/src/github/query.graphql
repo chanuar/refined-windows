@@ -1,4 +1,9 @@
-query RefinedWindowsGitHub($calendarFrom: DateTime!, $monthFrom: DateTime!, $to: DateTime!) {
+query RefinedWindowsGitHub(
+  $calendarFrom: DateTime!
+  $monthFrom: DateTime!
+  $to: DateTime!
+  $actionsAppId: Int!
+) {
   viewer {
     login
     calendar: contributionsCollection(from: $calendarFrom, to: $to) {
@@ -45,6 +50,15 @@ query RefinedWindowsGitHub($calendarFrom: DateTime!, $monthFrom: DateTime!, $to:
               statusCheckRollup {
                 state
               }
+              history(first: 5) {
+                nodes {
+                  checkSuites(last: 10, filterBy: {appId: $actionsAppId}) {
+                    nodes {
+                      ...WorkflowRunSummary
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -63,6 +77,7 @@ query RefinedWindowsGitHub($calendarFrom: DateTime!, $monthFrom: DateTime!, $to:
   }
   rateLimit {
     cost
+    remaining
   }
 }
 
@@ -81,6 +96,26 @@ fragment PullRequestSummary on PullRequest {
           state
         }
       }
+    }
+  }
+}
+
+fragment WorkflowRunSummary on CheckSuite {
+  status
+  conclusion
+  workflowRun {
+    url
+    updatedAt
+    workflow {
+      name
+    }
+  }
+  checkRuns(
+    first: 1
+    filterBy: {checkType: LATEST, conclusions: [FAILURE, TIMED_OUT, STARTUP_FAILURE]}
+  ) {
+    nodes {
+      name
     }
   }
 }

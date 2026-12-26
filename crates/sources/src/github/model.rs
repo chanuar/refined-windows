@@ -10,6 +10,8 @@ pub struct GitHubSnapshot {
     pub authored_pull_requests: PullRequestList,
     pub review_requests: PullRequestList,
     pub default_branches: Vec<BranchChecks>,
+    #[serde(default)]
+    pub actions: ActionsSummary,
     pub warnings: Vec<String>,
 }
 
@@ -75,6 +77,32 @@ pub struct BranchChecks {
     pub checks: CheckState,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionsSummary {
+    pub failed_runs: Vec<WorkflowRun>,
+    pub latest_run: Option<Box<WorkflowRun>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowRun {
+    pub workflow: String,
+    pub repository: String,
+    pub url: String,
+    pub conclusion: RunConclusion,
+    pub updated_at: i64,
+    pub failed_job: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunConclusion {
+    Success,
+    Failure,
+    Cancelled,
+    Skipped,
+    InProgress,
+    Other,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckState {
     Success,
@@ -87,7 +115,7 @@ pub enum CheckState {
 mod tests {
     use super::*;
 
-    const SNAPSHOT_SAVED_BEFORE_UPDATE_TIMES: &str = r#"{
+    const SNAPSHOT_SAVED_BEFORE_ACTIONS: &str = r#"{
         "login": "ana-sample",
         "calendar": { "total": 0, "weeks": [] },
         "month_commits": { "total": 0, "top_repositories": [] },
@@ -108,8 +136,8 @@ mod tests {
 
     #[test]
     fn a_snapshot_saved_by_an_older_version_still_loads() {
-        let snapshot: GitHubSnapshot =
-            serde_json::from_str(SNAPSHOT_SAVED_BEFORE_UPDATE_TIMES).unwrap();
+        let snapshot: GitHubSnapshot = serde_json::from_str(SNAPSHOT_SAVED_BEFORE_ACTIONS).unwrap();
         assert_eq!(snapshot.authored_pull_requests.items[0].updated_at, None);
+        assert_eq!(snapshot.actions, ActionsSummary::default());
     }
 }

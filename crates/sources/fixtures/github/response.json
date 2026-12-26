@@ -73,12 +73,43 @@
           {
             "nameWithOwner": "ana-sample/lantern",
             "url": "https://github.com/ana-sample/lantern",
-            "defaultBranchRef": { "name": "main", "target": { "statusCheckRollup": { "state": "FAILURE" } } }
+            "defaultBranchRef": {
+              "name": "main",
+              "target": {
+                "statusCheckRollup": { "state": "FAILURE" },
+                "history": {
+                  "nodes": [
+                    { "checkSuites": { "nodes": [
+                      { "status": "COMPLETED", "conclusion": "FAILURE", "workflowRun": { "url": "https://github.com/ana-sample/lantern/actions/runs/9001", "updatedAt": "2026-12-24T09:15:00Z", "workflow": { "name": "CI" } }, "checkRuns": { "nodes": [{ "name": "test (windows-latest)" }] } },
+                      { "status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": null, "checkRuns": { "nodes": [] } }
+                    ] } },
+                    null,
+                    { "checkSuites": { "nodes": [
+                      { "status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": { "url": "https://github.com/ana-sample/lantern/actions/runs/9000", "updatedAt": "2026-12-23T18:30:00Z", "workflow": { "name": "CI" } }, "checkRuns": { "nodes": [] } },
+                      { "status": "COMPLETED", "conclusion": "FAILURE", "workflowRun": { "url": "https://github.com/ana-sample/lantern/actions/runs/8800", "updatedAt": "2026-12-10T08:00:00Z", "workflow": { "name": "CI" } }, "checkRuns": { "nodes": [{ "name": "lint" }] } }
+                    ] } }
+                  ]
+                }
+              }
+            }
           },
           {
             "nameWithOwner": "ana-sample/tidepool",
             "url": "https://github.com/ana-sample/tidepool",
-            "defaultBranchRef": { "name": "main", "target": { "statusCheckRollup": { "state": "SUCCESS" } } }
+            "defaultBranchRef": {
+              "name": "main",
+              "target": {
+                "statusCheckRollup": { "state": "SUCCESS" },
+                "history": {
+                  "nodes": [
+                    { "checkSuites": { "nodes": [
+                      { "status": "IN_PROGRESS", "conclusion": null, "workflowRun": { "url": "https://github.com/ana-sample/tidepool/actions/runs/9100", "updatedAt": "2026-12-25T12:40:00Z", "workflow": { "name": "Release" } }, "checkRuns": { "nodes": [] } },
+                      { "status": "COMPLETED", "conclusion": "CANCELLED", "workflowRun": { "url": "https://github.com/ana-sample/tidepool/actions/runs/9050", "updatedAt": "2026-12-22T11:00:00Z", "workflow": { "name": "Release" } }, "checkRuns": { "nodes": [] } }
+                    ] } }
+                  ]
+                }
+              }
+            }
           },
           {
             "nameWithOwner": "ana-sample/empty-idea",
@@ -93,7 +124,20 @@
           {
             "nameWithOwner": "ana-sample/dotfiles",
             "url": "https://github.com/ana-sample/dotfiles",
-            "defaultBranchRef": { "name": "main", "target": { "statusCheckRollup": { "state": "ERROR" } } }
+            "defaultBranchRef": {
+              "name": "main",
+              "target": {
+                "statusCheckRollup": { "state": "ERROR" },
+                "history": {
+                  "nodes": [
+                    { "checkSuites": { "nodes": [
+                      { "status": "COMPLETED", "conclusion": "TIMED_OUT", "workflowRun": { "url": "https://github.com/ana-sample/dotfiles/actions/runs/9200", "updatedAt": "2026-12-20T06:05:00Z", "workflow": { "name": "Nightly lint" } }, "checkRuns": { "nodes": [] } },
+                      null
+                    ] } }
+                  ]
+                }
+              }
+            }
           },
           {
             "nameWithOwner": "ana-sample/sketches",
@@ -117,6 +161,6 @@
         {}
       ]
     },
-    "rateLimit": { "cost": 1 }
+    "rateLimit": { "cost": 7, "remaining": 4993 }
   }
 }
