@@ -45,6 +45,7 @@
             "title": "Add dark theme toggle",
             "number": 42,
             "url": "https://github.com/ana-sample/lantern/pull/42",
+            "updatedAt": "2026-12-24T16:20:00Z",
             "repository": { "nameWithOwner": "ana-sample/lantern" },
             "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] }
           },
@@ -53,6 +54,7 @@
             "title": "Retry uploads on timeout",
             "number": 7,
             "url": "https://github.com/ana-sample/tidepool/pull/7",
+            "updatedAt": "2026-12-21T09:00:00Z",
             "repository": { "nameWithOwner": "ana-sample/tidepool" },
             "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE" } } }] }
           },
@@ -60,6 +62,7 @@
             "title": "Document the export endpoint",
             "number": 318,
             "url": "https://github.com/northwind-labs/api/pull/318",
+            "updatedAt": "2026-11-30T23:59:59Z",
             "repository": { "nameWithOwner": "northwind-labs/api" },
             "commits": { "nodes": [] }
           }
@@ -70,12 +73,43 @@
           {
             "nameWithOwner": "ana-sample/lantern",
             "url": "https://github.com/ana-sample/lantern",
-            "defaultBranchRef": { "name": "main", "target": { "statusCheckRollup": { "state": "FAILURE" } } }
+            "defaultBranchRef": {
+              "name": "main",
+              "target": {
+                "statusCheckRollup": { "state": "FAILURE" },
+                "history": {
+                  "nodes": [
+                    { "checkSuites": { "nodes": [
+                      { "status": "COMPLETED", "conclusion": "FAILURE", "workflowRun": { "url": "https://github.com/ana-sample/lantern/actions/runs/9001", "updatedAt": "2026-12-24T09:15:00Z", "workflow": { "name": "CI" } }, "checkRuns": { "nodes": [{ "name": "test (windows-latest)" }] } },
+                      { "status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": null, "checkRuns": { "nodes": [] } }
+                    ] } },
+                    null,
+                    { "checkSuites": { "nodes": [
+                      { "status": "COMPLETED", "conclusion": "SUCCESS", "workflowRun": { "url": "https://github.com/ana-sample/lantern/actions/runs/9000", "updatedAt": "2026-12-23T18:30:00Z", "workflow": { "name": "CI" } }, "checkRuns": { "nodes": [] } },
+                      { "status": "COMPLETED", "conclusion": "FAILURE", "workflowRun": { "url": "https://github.com/ana-sample/lantern/actions/runs/8800", "updatedAt": "2026-12-10T08:00:00Z", "workflow": { "name": "CI" } }, "checkRuns": { "nodes": [{ "name": "lint" }] } }
+                    ] } }
+                  ]
+                }
+              }
+            }
           },
           {
             "nameWithOwner": "ana-sample/tidepool",
             "url": "https://github.com/ana-sample/tidepool",
-            "defaultBranchRef": { "name": "main", "target": { "statusCheckRollup": { "state": "SUCCESS" } } }
+            "defaultBranchRef": {
+              "name": "main",
+              "target": {
+                "statusCheckRollup": { "state": "SUCCESS" },
+                "history": {
+                  "nodes": [
+                    { "checkSuites": { "nodes": [
+                      { "status": "IN_PROGRESS", "conclusion": null, "workflowRun": { "url": "https://github.com/ana-sample/tidepool/actions/runs/9100", "updatedAt": "2026-12-25T12:40:00Z", "workflow": { "name": "Release" } }, "checkRuns": { "nodes": [] } },
+                      { "status": "COMPLETED", "conclusion": "CANCELLED", "workflowRun": { "url": "https://github.com/ana-sample/tidepool/actions/runs/9050", "updatedAt": "2026-12-22T11:00:00Z", "workflow": { "name": "Release" } }, "checkRuns": { "nodes": [] } }
+                    ] } }
+                  ]
+                }
+              }
+            }
           },
           {
             "nameWithOwner": "ana-sample/empty-idea",
@@ -90,7 +124,20 @@
           {
             "nameWithOwner": "ana-sample/dotfiles",
             "url": "https://github.com/ana-sample/dotfiles",
-            "defaultBranchRef": { "name": "main", "target": { "statusCheckRollup": { "state": "ERROR" } } }
+            "defaultBranchRef": {
+              "name": "main",
+              "target": {
+                "statusCheckRollup": { "state": "ERROR" },
+                "history": {
+                  "nodes": [
+                    { "checkSuites": { "nodes": [
+                      { "status": "COMPLETED", "conclusion": "TIMED_OUT", "workflowRun": { "url": "https://github.com/ana-sample/dotfiles/actions/runs/9200", "updatedAt": "2026-12-20T06:05:00Z", "workflow": { "name": "Nightly lint" } }, "checkRuns": { "nodes": [] } },
+                      null
+                    ] } }
+                  ]
+                }
+              }
+            }
           },
           {
             "nameWithOwner": "ana-sample/sketches",
@@ -107,12 +154,13 @@
           "title": "Paginate the orders list",
           "number": 321,
           "url": "https://github.com/northwind-labs/api/pull/321",
+          "updatedAt": "2026-12-25T08:45:00Z",
           "repository": { "nameWithOwner": "northwind-labs/api" },
           "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "PENDING" } } }] }
         },
         {}
       ]
     },
-    "rateLimit": { "cost": 1 }
+    "rateLimit": { "cost": 7, "remaining": 4993 }
   }
 }

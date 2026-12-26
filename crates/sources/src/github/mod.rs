@@ -11,8 +11,9 @@ pub use client::{
 };
 pub use date::CalendarDate;
 pub use model::{
-    BranchChecks, CheckState, ContributionCalendar, ContributionDay, ContributionWeek,
-    GitHubSnapshot, MonthCommits, PullRequest, PullRequestList, RepositoryCommits,
+    ActionsSummary, BranchChecks, CheckState, ContributionCalendar, ContributionDay,
+    ContributionWeek, GitHubSnapshot, MonthCommits, PullRequest, PullRequestList,
+    RepositoryCommits, RunConclusion, WorkflowRun,
 };
 pub use parse::{GraphQlError, ParseError, parse_response};
 pub use request::{QueryWindow, request_body};

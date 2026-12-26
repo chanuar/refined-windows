@@ -5,11 +5,14 @@ use super::date::{CalendarDate, iso_date_time_utc};
 
 const QUERY: &str = include_str!("query.graphql");
 const CALENDAR_DAYS_BEFORE_TODAY: i64 = 364;
+const WORKFLOW_RUN_LOOKBACK_SECONDS: i64 = 7 * 86_400;
+const GITHUB_ACTIONS_APP_ID: i64 = 15_368;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryWindow {
     calendar_from: Timestamp,
     month_from: Timestamp,
+    runs_from: Timestamp,
     to: Timestamp,
 }
 
@@ -19,6 +22,10 @@ impl QueryWindow {
         Self {
             calendar_from: today.days_before(CALENDAR_DAYS_BEFORE_TODAY).start_utc(),
             month_from: today.first_of_month().start_utc(),
+            runs_from: Timestamp::from_unix_seconds(
+                now.unix_seconds()
+                    .saturating_sub(WORKFLOW_RUN_LOOKBACK_SECONDS),
+            ),
             to: now,
         }
     }
@@ -29,6 +36,10 @@ impl QueryWindow {
 
     pub const fn month_from(self) -> Timestamp {
         self.month_from
+    }
+
+    pub const fn runs_from(self) -> Timestamp {
+        self.runs_from
     }
 
     pub const fn to(self) -> Timestamp {
@@ -43,6 +54,7 @@ pub fn request_body(window: QueryWindow) -> String {
             "calendarFrom": iso_date_time_utc(window.calendar_from),
             "monthFrom": iso_date_time_utc(window.month_from),
             "to": iso_date_time_utc(window.to),
+            "actionsAppId": GITHUB_ACTIONS_APP_ID,
         },
     })
     .to_string()
@@ -92,6 +104,14 @@ mod tests {
     }
 
     #[test]
+    fn workflow_runs_cover_the_last_seven_days() {
+        assert_eq!(
+            window().runs_from(),
+            Timestamp::from_unix_seconds(CHRISTMAS_2026_AT_13_02_03_UTC - 7 * 86_400)
+        );
+    }
+
+    #[test]
     fn the_window_ends_now() {
         assert_eq!(
             window().to(),
@@ -106,6 +126,7 @@ mod tests {
         assert_eq!(body["variables"]["calendarFrom"], "2025-12-26T00:00:00Z");
         assert_eq!(body["variables"]["monthFrom"], "2026-12-01T00:00:00Z");
         assert_eq!(body["variables"]["to"], "2026-12-25T13:02:03Z");
+        assert_eq!(body["variables"]["actionsAppId"], 15_368);
     }
 
     #[test]
@@ -113,5 +134,6 @@ mod tests {
         for variable in ["$calendarFrom", "$monthFrom", "$to"] {
             assert!(QUERY.contains(&format!("{variable}: DateTime!")));
         }
+        assert!(QUERY.contains("$actionsAppId: Int!"));
     }
 }
