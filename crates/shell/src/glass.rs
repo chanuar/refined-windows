@@ -101,6 +101,7 @@ pub(crate) struct PillVisual {
     tint: SpriteVisual,
     surface: CompositionDrawingSurface,
     scene: Option<Scene>,
+    flat: bool,
 }
 
 impl PillVisual {
@@ -140,7 +141,14 @@ impl PillVisual {
             tint,
             surface,
             scene: None,
+            flat: false,
         })
+    }
+
+    pub(crate) fn set_flat(&mut self, flat: bool) -> Result<()> {
+        self.flat = flat;
+        self.backdrop.SetIsVisible(!flat)?;
+        self.tint.SetIsVisible(!flat)
     }
 
     pub(crate) const fn scene(&self) -> Option<&Scene> {
@@ -156,12 +164,13 @@ impl PillVisual {
             Look::Glass => self.backdrop.SetBrush(&glass.blurred_backdrop)?,
             Look::Solid => self.backdrop.SetBrush(&glass.solid_fill)?,
         }
-        self.tint.SetIsVisible(look == Look::Glass)
+        self.tint.SetIsVisible(look == Look::Glass && !self.flat)
     }
 
     pub(crate) fn resize(&self, glass: &Glass, width: i32, height: i32, dpi: u32) -> Result<()> {
         let size = Vector2::new(to_f32(width), to_f32(height));
-        let radius = Vector2::new(size.y / 2.0, size.y / 2.0);
+        let corner = if self.flat { 0.0 } else { size.y / 2.0 };
+        let radius = Vector2::new(corner, corner);
         self.root.SetSize(size)?;
         self.clip.SetRight(size.x)?;
         self.clip.SetBottom(size.y)?;
@@ -222,11 +231,15 @@ impl PillVisual {
         // SAFETY: as above, `context` is valid until EndDraw; clearing with no color clears to
         // transparent black.
         unsafe { context.Clear(None) };
-        let border_color = BORDER;
-        // SAFETY: as above, and the color is a local that outlives the call.
-        let border = unsafe { context.CreateSolidColorBrush(&raw const border_color, None) }?;
-        // SAFETY: as above, `outline` outlives the call and no stroke style is used.
-        unsafe { context.DrawRoundedRectangle(&raw const outline, &border, border_width, None) };
+        if !self.flat {
+            let border_color = BORDER;
+            // SAFETY: as above, and the color is a local that outlives the call.
+            let border = unsafe { context.CreateSolidColorBrush(&raw const border_color, None) }?;
+            // SAFETY: as above, `outline` outlives the call and no stroke style is used.
+            unsafe {
+                context.DrawRoundedRectangle(&raw const outline, &border, border_width, None);
+            };
+        }
         let Some(scene) = &self.scene else {
             return Ok(());
         };

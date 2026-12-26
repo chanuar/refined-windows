@@ -11,15 +11,17 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, FindWindowW, KillTimer,
-    PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, EVENT_OBJECT_SHOW,
+    EVENT_SYSTEM_FOREGROUND, FindWindowW, KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage,
+    RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
 use refined_windows_core::hotkey::{Hotkey, Modifiers};
-use refined_windows_core::layout::{BandSpacing, Dpi, PillRequest, Rect, place_pills};
+use refined_windows_core::layout::{
+    BandSpacing, Dpi, PillRequest, Rect, dividers_between, place_pills,
+};
 use refined_windows_core::scene::{Action, Scene};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VIRTUAL_KEY, VK_ESCAPE,
@@ -27,17 +29,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::appearance::{Look, Material};
+use crate::band_window::BandWindow;
 use crate::control::{
     self, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY,
-    WM_PILL_CLICK, WM_PILL_MENU,
+    WM_PILL_CLICK, WM_PILL_MENU, WM_TASKBAR_SHOWN,
 };
-use crate::fullscreen::{self, Appbar, ForegroundHook, WM_APPBAR};
+use crate::event_hook::EventHook;
+use crate::fullscreen::{self, Appbar, WM_APPBAR};
 use crate::glass::Glass;
 use crate::notifier::{Notifier, WM_WAKE};
 use crate::panel_window::{Anchor, Click, PanelContent, PanelWindow, client_point};
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
-use crate::taskbar;
+use crate::taskbar::{self, HiddenTaskbar};
 use crate::win32::{module_instance, open_in_browser, register_class, run_message_loop};
 
 const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
@@ -66,7 +70,11 @@ struct State {
     taskbar_created: u32,
     control: HWND,
     appbar: Option<Appbar>,
-    _foreground_hook: Option<ForegroundHook>,
+    _foreground_hook: Option<EventHook>,
+    own_taskbar: bool,
+    band_window: Option<BandWindow>,
+    hidden_taskbar: Option<HiddenTaskbar>,
+    taskbar_show_hook: Option<EventHook>,
     fullscreen: bool,
     presenter: Box<dyn Presenter>,
     panel: Option<PanelWindow>,
@@ -110,25 +118,56 @@ impl State {
 
     fn lay_out_pills(&mut self) {
         let Some(band) = taskbar::primary_band() else {
-            self.pills.iter_mut().for_each(PillWindow::hide);
+            self.hide_everything();
             return;
         };
-        if self.owner != Some(band.window) || !self.pills.iter().all(PillWindow::is_alive) {
-            self.attach_to(band.window);
-        }
+        let own_taskbar = self.presenter.own_taskbar();
+        let reopen = (self.owner != Some(band.window)
+            || self.own_taskbar != own_taskbar
+            || !self.pills.iter().all(PillWindow::is_alive))
+        .then(|| self.attach_to(band.window, own_taskbar))
+        .flatten();
         self.fullscreen = fullscreen::foreground_hides_pills(band.window);
         if self.fullscreen {
             self.close_panel();
-            self.pills.iter_mut().for_each(PillWindow::hide);
+            self.hide_everything();
             return;
         }
         self.refresh_look();
         let placements = self.placements(band.rect, band.dpi);
+        if let Some(band_window) = self.band_window.as_mut() {
+            band_window.show_at(
+                &self.glass,
+                band.rect,
+                band.dpi,
+                dividers_between(&placements),
+            );
+        }
         for (pill, rect) in self.pills.iter_mut().zip(placements) {
             match rect {
                 Some(rect) => pill.show_at(&self.glass, rect, band.dpi),
                 None => pill.hide(),
             }
+        }
+        if let Some(content) = reopen {
+            self.open_panel(content);
+        }
+    }
+
+    fn hide_everything(&mut self) {
+        self.pills.iter_mut().for_each(PillWindow::hide);
+        if let Some(band_window) = self.band_window.as_mut() {
+            band_window.hide();
+        }
+    }
+
+    fn taskbar_shown(&self, sender: WPARAM) {
+        if let Some(hidden) = self
+            .hidden_taskbar
+            .as_ref()
+            .filter(|hidden| hidden.sent(sender))
+        {
+            hidden.hide_again();
         }
     }
 
@@ -217,6 +256,7 @@ impl State {
             Action::Toggle(_) => {
                 self.presenter.act(action);
                 self.wake();
+                self.relayout();
                 self.refresh_panel();
             }
             Action::RecordHotkey => self.start_recording(),
@@ -379,9 +419,10 @@ impl State {
     fn open_panel(&mut self, content: PanelContent) {
         let started = Instant::now();
         let pill = content.anchor_pill();
-        let (Some(anchor), Some(owner)) = (self.anchor(pill), self.owner) else {
+        let (Some(anchor), Some(taskbar)) = (self.anchor(pill), self.owner) else {
             return;
         };
+        let owner = self.band_window.as_ref().map_or(taskbar, BandWindow::hwnd);
         let Some(scene) = self.panel_scene(content) else {
             return;
         };
@@ -479,30 +520,61 @@ impl State {
             .pills
             .iter()
             .all(|pill| pill.apply_look(&self.glass, look).is_ok());
+        let band_applied = self
+            .band_window
+            .as_ref()
+            .is_none_or(|band| band.apply_look(&self.glass, look).is_ok());
         if let Some(panel) = &self.panel {
             let _applied = panel.apply_look(&self.glass, look);
         }
-        self.look = applied.then_some(look);
+        self.look = (applied && band_applied).then_some(look);
     }
 
-    fn attach_to(&mut self, taskbar: HWND) {
+    fn attach_to(&mut self, taskbar: HWND, own_taskbar: bool) -> Option<PanelContent> {
+        let open = self.panel.as_ref().map(|panel| panel.content);
+        self.close_panel();
         self.pills.clear();
+        self.taskbar_show_hook = None;
+        self.hidden_taskbar = None;
+        self.band_window = None;
         self.appbar = None;
         self.appbar = Appbar::register(self.control);
         self.owner = None;
         self.look = None;
+        self.own_taskbar = own_taskbar;
+        let pill_owner = if own_taskbar {
+            self.take_over(taskbar)
+        } else {
+            taskbar
+        };
+        let flat = self.band_window.is_some();
         let created: Result<Vec<_>> = self
             .views
             .iter()
-            .map(|_| PillWindow::create(self.instance, taskbar, &self.glass))
+            .map(|_| PillWindow::create(self.instance, pill_owner, &self.glass))
             .collect();
         if let Ok(mut pills) = created {
             for (pill, view) in pills.iter_mut().zip(&self.views) {
+                let _flat = pill.set_flat(flat);
                 pill.set_view(view.as_ref());
             }
             self.pills = pills;
             self.owner = Some(taskbar);
         }
+        open
+    }
+
+    fn take_over(&mut self, taskbar: HWND) -> HWND {
+        let Ok(band_window) = BandWindow::create(self.instance, &self.glass) else {
+            return taskbar;
+        };
+        let pill_owner = band_window.hwnd();
+        self.band_window = Some(band_window);
+        let hidden = HiddenTaskbar::hide(taskbar);
+        self.taskbar_show_hook =
+            EventHook::install(EVENT_OBJECT_SHOW, hidden.process(), Some(on_window_shown));
+        self.hidden_taskbar = Some(hidden);
+        pill_owner
     }
 }
 
@@ -528,6 +600,7 @@ impl Shell {
         )?;
         PillWindow::register(instance)?;
         PanelWindow::register(instance)?;
+        BandWindow::register(instance)?;
         let control = create_control_window(instance)?;
         listen_for_energy_saver(control);
         control::remember(control);
@@ -548,7 +621,15 @@ impl Shell {
             taskbar_created,
             control,
             appbar: None,
-            _foreground_hook: ForegroundHook::install(Some(on_foreground_changed)),
+            _foreground_hook: EventHook::install(
+                EVENT_SYSTEM_FOREGROUND,
+                0,
+                Some(on_foreground_changed),
+            ),
+            own_taskbar: false,
+            band_window: None,
+            hidden_taskbar: None,
+            taskbar_show_hook: None,
             fullscreen: false,
             presenter,
             panel: None,
@@ -664,6 +745,20 @@ extern "system" fn on_foreground_changed(
     control::post(WM_FOREGROUND_CHANGED, WPARAM(0), LPARAM(0));
 }
 
+extern "system" fn on_window_shown(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    window: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object == OBJID_WINDOW.0 && child == 0 {
+        control::post(WM_TASKBAR_SHOWN, WPARAM(window.0 as usize), LPARAM(0));
+    }
+}
+
 fn with_state(action: impl FnOnce(&mut State)) {
     STATE.with(|cell| {
         if let Ok(mut state) = cell.try_borrow_mut()
@@ -747,6 +842,10 @@ extern "system" fn control_proc(
         WM_APPBAR if wparam.0 == usize::try_from(ABN_FULLSCREENAPP).unwrap_or(usize::MAX) => {
             with_state(State::refresh_fullscreen);
             schedule_relayout(hwnd);
+            LRESULT(0)
+        }
+        WM_TASKBAR_SHOWN => {
+            with_state(|state| state.taskbar_shown(wparam));
             LRESULT(0)
         }
         WM_FOREGROUND_CHANGED => {

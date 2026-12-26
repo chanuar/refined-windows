@@ -120,6 +120,12 @@ impl PillWindow {
         self.drawn_at = drawn.is_ok().then_some(placement);
     }
 
+    pub(crate) fn set_flat(&mut self, flat: bool) -> Result<()> {
+        self.drawn_at = None;
+        self.shown_at = None;
+        self.visual.set_flat(flat)
+    }
+
     pub(crate) fn set_view(&mut self, view: Option<&PillView>) {
         self.visual.set_scene(view.map(|view| view.scene.clone()));
         self.drawn_at = None;
@@ -188,7 +194,11 @@ fn set_accessible_name(hwnd: HWND, label: &str) {
     let _set = unsafe { SetWindowTextW(hwnd, &HSTRING::from(label)) };
 }
 
-fn set_window_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) -> Result<()> {
+pub(crate) fn set_window_attribute<T>(
+    hwnd: HWND,
+    attribute: DWMWINDOWATTRIBUTE,
+    value: &T,
+) -> Result<()> {
     // SAFETY: `value` points to a live value of the type DWM expects for `attribute`, and its
     // exact size is passed.
     unsafe {
