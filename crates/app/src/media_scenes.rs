@@ -27,14 +27,30 @@ const PADDING_BOTTOM: f32 = 14.0;
 const DISABLED_ALPHA: u8 = 77;
 const NOTE_ICON_ALPHA: u8 = 140;
 
-pub(crate) fn track(now: &NowPlaying) -> Track {
-    let subtitle = if now.artist.is_empty() {
-        now.app_name.clone()
-    } else if now.app_name.is_empty() {
-        now.artist.clone()
+fn subtitle(title: &str, artist: &str, app_name: &str) -> String {
+    match (artist.is_empty(), app_name.is_empty()) {
+        (false, true) => artist.to_owned(),
+        (false, false) => format!("{artist} · {app_name}"),
+        (true, _) if same_text(app_name, title) => String::new(),
+        (true, _) => app_name.to_owned(),
+    }
+}
+
+fn app_line(title: &str, subtitle: &str, app_name: &str) -> String {
+    if same_text(app_name, title) || same_text(app_name, subtitle) {
+        String::new()
     } else {
-        format!("{} · {}", now.artist, now.app_name)
-    };
+        app_name.to_owned()
+    }
+}
+
+fn same_text(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
+}
+
+pub(crate) fn track(now: &NowPlaying) -> Track {
+    let subtitle = subtitle(&now.title, &now.artist, &now.app_name);
+    let app = app_line(&now.title, &subtitle, &now.app_name);
     let progress = match (now.position, now.duration) {
         (Some(position), Some(duration)) if !duration.is_zero() => Some(Progress {
             fraction: (position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0),
@@ -46,7 +62,7 @@ pub(crate) fn track(now: &NowPlaying) -> Track {
     Track {
         title: now.title.clone(),
         subtitle,
-        app: now.app_name.clone(),
+        app,
         playing: now.playing,
         artwork: now.artwork.clone(),
         progress,
@@ -116,15 +132,21 @@ pub(crate) fn media_pill(track: &Track, palette: &Palette, metrics: &dyn TextMet
     let title_style = style(13.0, Weight::Semibold, palette.text());
     let subtitle_style = style(11.0, Weight::Regular, palette.secondary());
     let title_size = metrics.measure(&track.title, title_style);
-    let subtitle_size = metrics.measure(&track.subtitle, subtitle_style);
-    let top = (MIDDLE - f32::midpoint(title_size.height, subtitle_size.height)).round();
+    let subtitle_height = if track.subtitle.is_empty() {
+        0.0
+    } else {
+        metrics.measure(&track.subtitle, subtitle_style).height
+    };
+    let top = (MIDDLE - f32::midpoint(title_size.height, subtitle_height)).round();
     shapes.push(trimmed(&track.title, title_style, text_left, top));
-    shapes.push(trimmed(
-        &track.subtitle,
-        subtitle_style,
-        text_left,
-        top + title_size.height,
-    ));
+    if !track.subtitle.is_empty() {
+        shapes.push(trimmed(
+            &track.subtitle,
+            subtitle_style,
+            text_left,
+            top + title_size.height,
+        ));
+    }
     let mut x = text_left + PILL_TEXT_WIDTH + 6.0;
     let buttons = [
         (
@@ -165,27 +187,33 @@ pub(crate) fn media_panel(track: &Track, palette: &Palette, metrics: &dyn TextMe
     );
     let text_left = art.left + art.width + 14.0;
     let room = column.right - text_left;
-    let lines = [
-        (&track.title, style(15.0, Weight::Semibold, palette.text())),
+    let lines: Vec<_> = [
+        (
+            &track.title,
+            style(15.0, Weight::Semibold, palette.text()),
+            0.0,
+        ),
         (
             &track.subtitle,
             style(13.0, Weight::Regular, palette.secondary()),
+            0.0,
         ),
         (
             &track.app,
             style(11.0, Weight::Regular, palette.secondary()),
+            4.0,
         ),
-    ];
+    ]
+    .into_iter()
+    .filter(|(content, ..)| !content.is_empty())
+    .collect();
     let height: f32 = lines
         .iter()
-        .map(|(content, line_style)| metrics.measure(content, *line_style).height)
-        .sum::<f32>()
-        + 4.0;
+        .map(|(content, line_style, gap)| metrics.measure(content, *line_style).height + gap)
+        .sum();
     column.y = top + ((PANEL_ART - height) / 2.0).max(0.0);
-    for (index, (content, line_style)) in lines.into_iter().enumerate() {
-        if index == 2 {
-            column.gap(4.0);
-        }
+    for (content, line_style, gap) in lines {
+        column.gap(gap);
         let size = column.text_at(content, line_style, text_left, Some(room));
         column.y += size.height;
     }
@@ -407,6 +435,78 @@ mod tests {
             .count()
     }
 
+    fn texts(scene: &Scene) -> Vec<&str> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_artist_leads_the_subtitle() {
+        assert_eq!(subtitle("Canción", "Artista", ""), "Artista");
+        assert_eq!(
+            subtitle("Canción", "Artista", "Reproductor"),
+            "Artista · Reproductor"
+        );
+    }
+
+    #[test]
+    fn without_artist_the_subtitle_names_the_app() {
+        assert_eq!(subtitle("Canción", "", "Reproductor"), "Reproductor");
+    }
+
+    #[test]
+    fn without_artist_or_a_new_app_name_there_is_no_subtitle() {
+        assert_eq!(subtitle("Canción", "", ""), "");
+        assert_eq!(subtitle("Lanzador", "", "Lanzador"), "");
+        assert_eq!(subtitle("Lanzador ", "", "lanzador"), "");
+    }
+
+    #[test]
+    fn the_app_line_does_not_repeat_other_lines() {
+        assert_eq!(app_line("Canción", "Artista", "Reproductor"), "Reproductor");
+        assert_eq!(app_line("Canción", "Reproductor", "Reproductor"), "");
+        assert_eq!(app_line("Lanzador", "", "Lanzador"), "");
+        assert_eq!(app_line("Canción", "Artista", ""), "");
+    }
+
+    #[test]
+    fn a_pill_without_subtitle_centers_the_title_alone() {
+        let lone = Track {
+            subtitle: String::new(),
+            app: String::new(),
+            ..track(true)
+        };
+        let scene = media_pill(&lone, &Palette::dark(), &FixedWidthText);
+        assert_eq!(texts(&scene), vec!["Canción"]);
+        let centered_top = (MIDDLE - 13.0 * 1.3 / 2.0).round();
+        let title_top = scene
+            .shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text { origin, .. } => Some(origin.y),
+                _ => None,
+            })
+            .unwrap();
+        assert!((title_top - centered_top).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_panel_skips_empty_lines() {
+        let lone = Track {
+            subtitle: String::new(),
+            app: String::new(),
+            ..track(true)
+        };
+        let scene = media_panel(&lone, &Palette::dark(), &FixedWidthText);
+        assert!(!texts(&scene).contains(&""));
+    }
+
     #[test]
     fn the_pill_buttons_toggle_and_skip() {
         let scene = media_pill(&track(true), &Palette::dark(), &FixedWidthText);
@@ -450,14 +550,7 @@ mod tests {
     #[test]
     fn the_panel_shows_the_track_times() {
         let scene = media_panel(&track(true), &Palette::dark(), &FixedWidthText);
-        let texts: Vec<&str> = scene
-            .shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                Shape::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let texts = texts(&scene);
         assert!(texts.contains(&"1:00"));
         assert!(texts.contains(&"2:00"));
     }

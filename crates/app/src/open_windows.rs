@@ -243,7 +243,7 @@ pub(crate) fn stored_user_model_id(store: &IPropertyStore) -> Option<String> {
     text.filter(|text| !text.is_empty())
 }
 
-fn take_co_task_string(text: PWSTR) -> Option<String> {
+pub(crate) fn take_co_task_string(text: PWSTR) -> Option<String> {
     // SAFETY: `text` is a null-terminated string allocated by the system with CoTaskMemAlloc.
     let owned = unsafe { text.to_string() }.ok();
     // SAFETY: the string is freed once, here, and not read afterwards.
