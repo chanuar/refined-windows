@@ -115,7 +115,7 @@ impl PillWindow {
 
     pub(crate) fn show_at(&mut self, glass: &Glass, rect: Rect, dpi: Dpi) {
         let placement = Placement { rect, dpi };
-        if self.shown_at == Some(placement) {
+        if self.shown_at == Some(placement) && self.drawn_at.is_some() {
             return;
         }
         self.redraw_if_needed(glass, placement);
