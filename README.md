@@ -2,7 +2,7 @@
 
 Glass pills on the Windows 11 taskbar for the numbers you check all day: GitHub activity, Codex and Claude usage limits, system usage and what is playing. Click a pill to open its panel.
 
-It can also replace the Windows taskbar with its own: a centered dock with pinned apps and open windows, live previews on hover, and network, volume and the clock at the end. It follows light and dark mode, auto-hide and every monitor.
+It can also replace the Windows taskbar with its own: a centered dock with pinned apps and open windows, unread counts, live previews on hover, and tray icons, network, volume and the clock at the end. It follows light and dark mode, auto-hide and every monitor.
 
 Native Rust, no WebView. Idle, it uses under 30 MB of memory and close to no CPU, and it gets out of the way while a fullscreen game runs.
 
@@ -25,6 +25,7 @@ It needs Windows 11 and no administrator rights.
 - Turn on **Contar las notificaciones junto al reloj** in the settings to see how many notifications you have. Click the number to read, open or delete them. They are read from Windows, kept in memory only and never saved.
 - Right click a pill for settings: start with Windows, usage alerts at 80 %, the own taskbar, which pills to show, the keyboard shortcut and **Salir de Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
 - With the own taskbar, right click an app in the dock to open, pin, unpin or close it. Drag an app to reorder it: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu.
+- The arrow next to the clock lists the tray icons of your apps. Click one to open it, right click for its menu.
 
 The app is in Spanish for now.
 
