@@ -43,7 +43,7 @@ use crate::status_scenes::{StatusReading, status_scene};
 use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
 use crate::taskbar_dock::TaskbarDock;
-use crate::taskbar_guard::{self, TaskbarGuard};
+use crate::taskbar_guard::TaskbarGuard;
 use crate::theme::{Palette, TRANSPARENT};
 use crate::toast;
 use crate::usage_alerts::AlertSender;
@@ -355,7 +355,10 @@ impl<C: Clock> AppPresenter<C> {
                 .collect(),
             hotkey: self.settings.hotkey().to_string(),
             hotkey_state: self.hotkey_state.clone(),
-            problems: problems(self.save_report),
+            problems: problems(
+                self.save_report,
+                self.settings.own_taskbar && self.guard.has_given_up(),
+            ),
         }
     }
 }
@@ -503,7 +506,6 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.settings.own_taskbar = !self.settings.own_taskbar;
                 if self.settings.own_taskbar {
                     self.guard.start_by_hand();
-                    self.guard.wait_until_ready(taskbar_guard::TOGGLE_WAIT);
                 }
             }
             Preference::TaskbarIslands => {
@@ -600,11 +602,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 }
 
-fn problems(report: SaveReport) -> Vec<&'static str> {
+fn problems(report: SaveReport, no_guard: bool) -> Vec<&'static str> {
     let unsaved = (!report.saved).then_some("No se han podido guardar los ajustes");
     let startup =
         (!report.startup_applied).then_some("No se ha podido cambiar el inicio con Windows");
-    unsaved.into_iter().chain(startup).collect()
+    let taskbar = no_guard.then_some("No se ha podido activar la barra de tareas propia");
+    unsaved.into_iter().chain(startup).chain(taskbar).collect()
 }
 
 fn warn_about_hotkey(hotkey: Hotkey) {

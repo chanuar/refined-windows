@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,46 +12,81 @@ use windows::Win32::System::Threading::{
 
 pub(crate) const COMMAND: &str = "guard";
 pub(crate) const STARTUP_WAIT: Duration = Duration::from_secs(3);
-pub(crate) const TOGGLE_WAIT: Duration = Duration::from_millis(500);
 
 const READY: &str = "ready";
 const RESTART_PAUSE: Duration = Duration::from_secs(30);
+const STEADY_AFTER: Duration = Duration::from_mins(10);
 const MAX_STARTS: u8 = 3;
 
-#[derive(Default)]
+type OnChange = Arc<dyn Fn() + Send + Sync>;
+
 pub(crate) struct TaskbarGuard {
-    enabled: bool,
-    child: Option<Child>,
-    ready: Option<Receiver<bool>>,
-    confirmed: bool,
+    spawn: fn() -> Option<Child>,
+    on_change: OnChange,
+    restart_pause: Duration,
+    watched: Option<Watched>,
     starts: u8,
     last_start: Option<Instant>,
 }
 
+struct Watched {
+    child: Child,
+    ready: Receiver<()>,
+    confirmed: bool,
+}
+
+impl Watched {
+    fn hear(&mut self, news: Result<(), RecvTimeoutError>) -> bool {
+        self.confirmed |= news.is_ok();
+        news != Err(RecvTimeoutError::Disconnected) && matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+impl Default for TaskbarGuard {
+    fn default() -> Self {
+        Self::new(|| None, Arc::new(|| {}))
+    }
+}
+
 impl TaskbarGuard {
-    pub(crate) fn for_this_process() -> Self {
+    pub(crate) fn for_this_process(on_change: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::new(spawn_guard, Arc::new(on_change))
+    }
+
+    fn new(spawn: fn() -> Option<Child>, on_change: OnChange) -> Self {
         Self {
-            enabled: true,
-            ..Self::default()
+            spawn,
+            on_change,
+            restart_pause: RESTART_PAUSE,
+            watched: None,
+            starts: 0,
+            last_start: None,
         }
     }
 
     pub(crate) fn start(&mut self) {
-        if !self.enabled || self.child.is_some() || self.starts >= MAX_STARTS {
+        if self.watched.is_some() || self.starts >= MAX_STARTS {
             return;
         }
         self.starts += 1;
         self.last_start = Some(Instant::now());
-        self.confirmed = false;
-        let Some(mut child) = spawn_guard() else {
+        let Some(mut child) = (self.spawn)() else {
             return;
         };
-        let Some(receiver) = child.stdout.take().and_then(watch_for_ready) else {
-            stop(child);
-            return;
-        };
-        self.child = Some(child);
-        self.ready = Some(receiver);
+        match child
+            .stdout
+            .take()
+            .and_then(|stdout| listen(stdout, Arc::clone(&self.on_change)))
+        {
+            Some(ready) => {
+                self.watched = Some(Watched {
+                    child,
+                    ready,
+                    confirmed: false,
+                });
+            }
+            None => stop(child),
+        }
     }
 
     pub(crate) fn start_by_hand(&mut self) {
@@ -60,51 +96,52 @@ impl TaskbarGuard {
     }
 
     pub(crate) fn wait_until_ready(&mut self, timeout: Duration) -> bool {
-        let outcome = self
-            .ready
-            .as_ref()
-            .map(|receiver| receiver.recv_timeout(timeout));
-        match outcome {
-            Some(Ok(ready)) => self.settle(ready),
-            Some(Err(RecvTimeoutError::Disconnected)) => self.settle(false),
-            Some(Err(RecvTimeoutError::Timeout)) | None => {}
+        if let Some(watched) = &mut self.watched
+            && !watched.confirmed
+        {
+            let news = watched.ready.recv_timeout(timeout);
+            if !watched.hear(news) {
+                self.give_up_on_this_one();
+            }
         }
         self.is_watching()
     }
 
     pub(crate) fn is_watching(&mut self) -> bool {
-        let outcome = self.ready.as_ref().map(Receiver::try_recv);
-        match outcome {
-            Some(Ok(ready)) => self.settle(ready),
-            Some(Err(TryRecvError::Disconnected)) => self.settle(false),
-            Some(Err(TryRecvError::Empty)) | None => {}
+        let Some(watched) = &mut self.watched else {
+            return false;
+        };
+        let news = watched.ready.try_recv().map_err(|error| match error {
+            TryRecvError::Empty => RecvTimeoutError::Timeout,
+            TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+        });
+        if watched.hear(news) {
+            return watched.confirmed;
         }
-        let alive = self
-            .child
-            .as_mut()
-            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
-        if !alive {
-            self.child = None;
-            self.ready = None;
-            self.confirmed = false;
-        }
-        self.confirmed && alive
+        self.give_up_on_this_one();
+        false
     }
 
     pub(crate) fn keep_alive(&mut self) {
-        let paused = self
-            .last_start
-            .is_some_and(|started| started.elapsed() < RESTART_PAUSE);
-        if !self.is_watching() && self.ready.is_none() && !paused {
+        let running_for = self.last_start.map(|started| started.elapsed());
+        let waited_enough = running_for.is_none_or(|elapsed| elapsed >= self.restart_pause);
+        if self.is_watching() {
+            if running_for.is_some_and(|elapsed| elapsed >= STEADY_AFTER) {
+                self.starts = 0;
+            }
+        } else if waited_enough {
+            self.give_up_on_this_one();
             self.start();
         }
     }
 
-    fn settle(&mut self, ready: bool) {
-        self.ready = None;
-        self.confirmed = ready;
-        if !ready && let Some(child) = self.child.take() {
-            stop(child);
+    pub(crate) fn has_given_up(&self) -> bool {
+        self.watched.is_none() && self.starts >= MAX_STARTS
+    }
+
+    fn give_up_on_this_one(&mut self) {
+        if let Some(watched) = self.watched.take() {
+            stop(watched.child);
         }
     }
 }
@@ -121,17 +158,26 @@ fn spawn_guard() -> Option<Child> {
         .ok()
 }
 
-fn watch_for_ready(stdout: ChildStdout) -> Option<Receiver<bool>> {
+fn listen(stdout: ChildStdout, on_change: OnChange) -> Option<Receiver<()>> {
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
-        .name("taskbar-guard-ready".to_owned())
+        .name("taskbar-guard".to_owned())
         .spawn(move || {
-            let mut line = String::new();
-            let read = BufReader::new(stdout).read_line(&mut line);
-            sender.send(read.is_ok() && line.trim() == READY).ok();
+            report_until_closed(BufReader::new(stdout), &sender, &*on_change);
+            drop(sender);
+            on_change();
         })
         .ok()?;
     Some(receiver)
+}
+
+fn report_until_closed(mut output: impl BufRead, ready: &Sender<()>, on_change: &dyn Fn()) {
+    let mut line = String::new();
+    if output.read_line(&mut line).is_err() || line.trim() != READY || ready.send(()).is_err() {
+        return;
+    }
+    on_change();
+    let _closed = output.read_to_end(&mut Vec::new());
 }
 
 fn stop(mut child: Child) {
@@ -173,4 +219,157 @@ fn wait_for_exit(process: u32) -> bool {
 fn report_ready() {
     let mut stdout = std::io::stdout();
     let _reported = writeln!(stdout, "{READY}").and_then(|()| stdout.flush());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::process::CommandExt;
+    use std::sync::mpsc::RecvTimeoutError;
+
+    use super::*;
+
+    const SOON: Duration = Duration::from_secs(10);
+    const BRIEFLY: Duration = Duration::from_millis(100);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    fn cmd(script: &str) -> Option<Child> {
+        Command::new(r"C:\Windows\System32\cmd.exe")
+            .raw_arg(format!("/d /c {script}"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .ok()
+    }
+
+    fn ready_at_once() -> Option<Child> {
+        cmd("echo ready& set /p stay=")
+    }
+
+    fn ready_after_a_line() -> Option<Child> {
+        cmd("set /p go=& echo ready& set /p stay=")
+    }
+
+    fn silent() -> Option<Child> {
+        cmd("set /p stay=")
+    }
+
+    fn ends_at_once() -> Option<Child> {
+        cmd("exit 1")
+    }
+
+    fn says_something_else() -> Option<Child> {
+        cmd("echo hello& set /p stay=")
+    }
+
+    fn guard(spawn: fn() -> Option<Child>) -> (TaskbarGuard, Receiver<()>) {
+        let (sender, changes) = mpsc::channel();
+        let on_change = move || {
+            let _sent = sender.send(());
+        };
+        (TaskbarGuard::new(spawn, Arc::new(on_change)), changes)
+    }
+
+    fn child_of(guard: &mut TaskbarGuard) -> &mut Child {
+        &mut guard.watched.as_mut().expect("running").child
+    }
+
+    #[test]
+    fn a_confirmed_guard_watches() {
+        let (mut guard, _changes) = guard(ready_at_once);
+        assert!(!guard.is_watching());
+        guard.start();
+        assert!(guard.wait_until_ready(SOON));
+        assert!(guard.is_watching());
+        guard.give_up_on_this_one();
+    }
+
+    #[test]
+    fn a_guard_that_cannot_start_never_watches() {
+        for spawn in [|| None, ends_at_once, says_something_else] {
+            let (mut guard, _changes) = guard(spawn);
+            guard.start();
+            assert!(!guard.wait_until_ready(SOON));
+            assert!(guard.watched.is_none());
+        }
+    }
+
+    #[test]
+    fn a_late_confirmation_is_announced_and_counts() {
+        let (mut guard, changes) = guard(ready_after_a_line);
+        guard.start();
+        assert!(!guard.wait_until_ready(BRIEFLY));
+        assert_eq!(
+            changes.recv_timeout(BRIEFLY),
+            Err(RecvTimeoutError::Timeout)
+        );
+        let input = child_of(&mut guard).stdin.as_mut().expect("piped");
+        input.write_all(b"go\r\n").expect("written");
+        changes.recv_timeout(SOON).expect("announced");
+        assert!(guard.is_watching());
+        guard.give_up_on_this_one();
+    }
+
+    #[test]
+    fn a_guard_that_dies_is_announced_and_stops_watching() {
+        let (mut guard, changes) = guard(ready_at_once);
+        guard.start();
+        assert!(guard.wait_until_ready(SOON));
+        changes.recv_timeout(SOON).expect("ready announced");
+        child_of(&mut guard).kill().expect("killed");
+        changes.recv_timeout(SOON).expect("death announced");
+        assert!(!guard.is_watching());
+        assert!(guard.watched.is_none());
+    }
+
+    #[test]
+    fn a_dead_guard_restarts_only_after_the_pause() {
+        let (mut guard, _changes) = guard(ends_at_once);
+        guard.start();
+        assert!(!guard.wait_until_ready(SOON));
+        guard.keep_alive();
+        assert_eq!(guard.starts, 1);
+        guard.restart_pause = Duration::ZERO;
+        guard.spawn = ready_at_once;
+        guard.keep_alive();
+        assert_eq!(guard.starts, 2);
+        assert!(guard.wait_until_ready(SOON));
+        guard.give_up_on_this_one();
+    }
+
+    #[test]
+    fn a_guard_that_never_answers_is_replaced_after_the_pause() {
+        let (mut guard, _changes) = guard(silent);
+        guard.start();
+        let first = child_of(&mut guard).id();
+        guard.keep_alive();
+        assert_eq!(child_of(&mut guard).id(), first);
+        guard.restart_pause = Duration::ZERO;
+        guard.keep_alive();
+        assert_ne!(child_of(&mut guard).id(), first);
+        guard.give_up_on_this_one();
+    }
+
+    #[test]
+    fn retries_run_out_until_it_is_started_by_hand() {
+        let (mut guard, _changes) = guard(|| None);
+        guard.restart_pause = Duration::ZERO;
+        for _ in 0..5 {
+            assert_eq!(guard.has_given_up(), guard.starts == MAX_STARTS);
+            guard.keep_alive();
+        }
+        assert_eq!(guard.starts, MAX_STARTS);
+        assert!(guard.has_given_up());
+        guard.spawn = ready_at_once;
+        guard.start_by_hand();
+        assert!(guard.wait_until_ready(SOON));
+        assert!(!guard.has_given_up());
+        guard.give_up_on_this_one();
+    }
+
+    #[test]
+    fn a_wrong_parent_is_refused() {
+        assert_eq!(run("not a process"), ExitCode::from(2));
+    }
 }

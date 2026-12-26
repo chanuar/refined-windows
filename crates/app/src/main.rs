@@ -115,14 +115,21 @@ fn start() -> Result<(), Box<dyn Error>> {
         saved: true,
         startup_applied: autostart::apply(settings.start_with_windows).is_ok(),
     };
-    let mut guard = TaskbarGuard::for_this_process();
+    let wake_when_ready: Arc<OnceLock<Notifier>> = Arc::default();
+    let mut guard = TaskbarGuard::for_this_process({
+        let wake = Arc::clone(&wake_when_ready);
+        move || {
+            if let Some(notifier) = wake.get() {
+                notifier.notify();
+            }
+        }
+    });
     if settings.own_taskbar {
         guard.start();
     }
     if !(settings.own_taskbar && guard.wait_until_ready(taskbar_guard::STARTUP_WAIT)) {
         refined_windows_shell::restore_windows_taskbar();
     }
-    let wake_when_ready: Arc<OnceLock<Notifier>> = Arc::default();
     let (report, reports) = mpsc::channel();
     let store = SettingsStore::start(settings_path, {
         let wake = Arc::clone(&wake_when_ready);
