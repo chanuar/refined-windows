@@ -114,6 +114,7 @@ pub(crate) struct AppPresenter<C> {
     settings_file_broken: bool,
     save_report: SaveReport,
     save_reports: Option<Receiver<SaveReport>>,
+    startup_is_blocked: fn() -> bool,
     palette: Palette,
 }
 
@@ -156,6 +157,7 @@ impl<C: Clock> AppPresenter<C> {
                 startup_applied: true,
             },
             save_reports: None,
+            startup_is_blocked: || false,
             palette: Palette::default(),
         }
     }
@@ -198,6 +200,15 @@ impl<C: Clock> AppPresenter<C> {
         self.save_report = first;
         self.save_reports = Some(reports);
         self
+    }
+
+    pub(crate) fn with_startup_check(mut self, startup_is_blocked: fn() -> bool) -> Self {
+        self.startup_is_blocked = startup_is_blocked;
+        self
+    }
+
+    fn startup_blocked(&self) -> bool {
+        self.settings.start_with_windows && (self.startup_is_blocked)()
     }
 
     fn take_save_reports(&mut self) {
@@ -448,8 +459,10 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn settings_panel(&self) -> SettingsPanel {
+        let startup_blocked = self.startup_blocked();
         SettingsPanel {
-            start_with_windows: self.settings.start_with_windows,
+            start_with_windows: self.settings.start_with_windows && !startup_blocked,
+            startup_blocked,
             usage_alerts: self.settings.usage_alerts,
             own_taskbar: self.settings.own_taskbar,
             taskbar_islands: self.settings.taskbar_islands,
@@ -679,7 +692,8 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         };
         match *preference {
             Preference::StartWithWindows => {
-                self.settings.start_with_windows = !self.settings.start_with_windows;
+                self.settings.start_with_windows =
+                    !self.settings.start_with_windows || self.startup_blocked();
             }
             Preference::UsageAlerts => self.settings.usage_alerts = !self.settings.usage_alerts,
             Preference::OwnTaskbar => {
@@ -1679,6 +1693,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![false, true, true, true]
         );
+    }
+
+    #[test]
+    fn a_startup_entry_disabled_in_windows_is_shown_as_off() {
+        let (presenter, saved) = presenter();
+        let mut presenter = presenter.with_startup_check(|| true);
+        assert!(!presenter.settings_panel().startup_blocked);
+        for _ in 0..2 {
+            presenter.act(&Action::Toggle(Preference::StartWithWindows));
+            assert!(saved.try_iter().last().expect("saved").start_with_windows);
+            assert!(!presenter.settings_panel().start_with_windows);
+            assert!(presenter.settings_panel().startup_blocked);
+        }
+        let mut presenter = presenter.with_startup_check(|| false);
+        assert!(presenter.settings_panel().start_with_windows);
+        presenter.act(&Action::Toggle(Preference::StartWithWindows));
+        assert!(!saved.try_iter().last().expect("saved").start_with_windows);
     }
 
     #[test]

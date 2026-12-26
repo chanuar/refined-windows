@@ -20,6 +20,10 @@ const KNOB_INSET: f32 = 2.0;
 const CHIP_PADDING_X: f32 = 8.0;
 const CHIP_HEIGHT: f32 = 22.0;
 const CHIP_FILL_ALPHA: u8 = 26;
+const STARTUP_BLOCKED_NOTE: [&str; 2] = [
+    "Windows lo tiene desactivado. Actívalo en",
+    "Configuración > Aplicaciones > Inicio.",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -28,6 +32,7 @@ const CHIP_FILL_ALPHA: u8 = 26;
 )]
 pub(crate) struct SettingsPanel {
     pub(crate) start_with_windows: bool,
+    pub(crate) startup_blocked: bool,
     pub(crate) usage_alerts: bool,
     pub(crate) own_taskbar: bool,
     pub(crate) taskbar_islands: bool,
@@ -76,6 +81,11 @@ pub(crate) fn settings_panel(
         panel.start_with_windows,
         Preference::StartWithWindows,
     );
+    if panel.startup_blocked {
+        for line in STARTUP_BLOCKED_NOTE {
+            column.line(line, style(11.0, Weight::Regular, palette.amber_text));
+        }
+    }
     switch_row(
         &mut column,
         "Avisar al pasar del 80 % de uso",
@@ -259,6 +269,7 @@ mod tests {
     fn panel(state: HotkeyState) -> SettingsPanel {
         SettingsPanel {
             start_with_windows: false,
+            startup_blocked: false,
             usage_alerts: true,
             own_taskbar: false,
             taskbar_islands: false,
@@ -317,6 +328,18 @@ mod tests {
         let scene = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
         assert!(texts(&scene).contains(&"No se han podido guardar los ajustes"));
         assert!(texts(&scene).contains(&"Sin datos: falta GitHub CLI (gh)"));
+    }
+
+    #[test]
+    fn a_blocked_startup_says_where_to_turn_it_on() {
+        let mut state = panel(HotkeyState::Idle);
+        let explained = |state: &SettingsPanel| {
+            let scene = settings_panel(state, &Palette::dark(), &FixedWidthText);
+            texts(&scene).contains(&"Configuración > Aplicaciones > Inicio.")
+        };
+        assert!(!explained(&state));
+        state.startup_blocked = true;
+        assert!(explained(&state));
     }
 
     #[test]
