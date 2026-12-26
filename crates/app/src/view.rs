@@ -34,7 +34,6 @@ use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
-use crate::pinned_apps;
 use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
 use crate::settings_store::SaveReport;
@@ -319,14 +318,28 @@ impl<C: Clock> AppPresenter<C> {
             return;
         }
         self.pins_loaded = true;
-        if self.settings.pinned_apps.is_none() {
-            self.settings.pinned_apps = Some(pinned_apps::windows_pins());
-            if !self.settings_file_broken {
-                self.save_settings();
-            }
+        match self.settings.pinned_apps.as_deref() {
+            Some(pins) => self.dock.set_pins(pins),
+            None => self.dock.import_windows_pins(),
         }
-        self.dock
-            .set_pins(self.settings.pinned_apps.as_deref().unwrap_or_default());
+    }
+
+    fn take_imported_pins(&mut self) {
+        let Some(mut pins) = self.dock.take_imported_pins() else {
+            return;
+        };
+        if let Some(pinned_meanwhile) = self.settings.pinned_apps.take() {
+            let new_pins: Vec<String> = pinned_meanwhile
+                .into_iter()
+                .filter(|pin| !pins.contains(pin))
+                .collect();
+            pins.extend(new_pins);
+            self.dock.set_pins(&pins);
+        }
+        self.settings.pinned_apps = Some(pins);
+        if !self.settings_file_broken {
+            self.save_settings();
+        }
     }
 
     fn save_settings(&self) {
@@ -419,8 +432,9 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             return Vec::new();
         }
         self.load_pins();
-        self.dock
-            .scenes(&self.palette, metrics, flashing, monitors)
+        let scenes = self.dock.scenes(&self.palette, metrics, flashing, monitors);
+        self.take_imported_pins();
+        scenes
             .into_iter()
             .map(|scene| PillView {
                 scene,

@@ -9,7 +9,7 @@ use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Point, Scene, TextMetrics};
 
 use crate::app_icons::AppIcons;
-use crate::dock_loader::{DockLoader, Loaded, Request};
+use crate::dock_loader::{self, DockLoader, Loaded, Request};
 use crate::dock_scenes::{
     DockSlot, MAX_PREVIEWS, PreviewWindow, START_SLOTS, dock_scene, menu_scene, preview_scene,
     slot_area, slot_at,
@@ -27,6 +27,7 @@ pub(crate) struct TaskbarDock {
     order: WindowOrder,
     icons: AppIcons,
     pinned: Vec<PinnedApp>,
+    imported_pins: Option<Vec<String>>,
     sources: HashMap<AppId, AppSource>,
     shown: Vec<Vec<DockItem>>,
     menu_dock: usize,
@@ -41,15 +42,24 @@ impl TaskbarDock {
     }
 
     pub(crate) fn set_pins(&mut self, launches: &[String]) {
+        self.load(|| Request::Pins(launches.to_vec()));
+    }
+
+    pub(crate) fn import_windows_pins(&mut self) {
+        self.load(|| Request::ImportPins);
+    }
+
+    pub(crate) fn take_imported_pins(&mut self) -> Option<Vec<String>> {
+        self.imported_pins.take()
+    }
+
+    fn load(&mut self, request: impl Fn() -> Request) {
         let requested = self
             .loader
             .as_ref()
-            .is_some_and(|loader| loader.request(Request::Pins(launches.to_vec())));
+            .is_some_and(|loader| loader.request(request()));
         if !requested {
-            self.pinned = launches
-                .iter()
-                .filter_map(|launch| pinned_apps::resolve(launch))
-                .collect();
+            self.accept(dock_loader::load(request()));
         }
     }
 
@@ -59,10 +69,18 @@ impl TaskbarDock {
             .as_ref()
             .map_or_else(Vec::new, DockLoader::take_loaded);
         for item in loaded {
-            match item {
-                Loaded::Pins(pinned) => self.pinned = pinned,
-                other => self.icons.accept(other),
+            self.accept(item);
+        }
+    }
+
+    fn accept(&mut self, loaded: Loaded) {
+        match loaded {
+            Loaded::Pins(pinned) => self.pinned = pinned,
+            Loaded::ImportedPins(launches, pinned) => {
+                self.pinned = pinned;
+                self.imported_pins = Some(launches);
             }
+            other => self.icons.accept(other),
         }
     }
 

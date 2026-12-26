@@ -41,7 +41,14 @@ pub(crate) fn windows_pins() -> Vec<String> {
     links
 }
 
-pub(crate) fn resolve(launch: &str) -> Option<PinnedApp> {
+pub(crate) fn resolve_all(launches: &[String]) -> Vec<PinnedApp> {
+    launches
+        .iter()
+        .filter_map(|launch| resolve(launch))
+        .collect()
+}
+
+fn resolve(launch: &str) -> Option<PinnedApp> {
     let source = if let Some(user_model_id) = launch.strip_prefix(APPS_FOLDER_PREFIX) {
         AppSource {
             user_model_id: Some(user_model_id.to_owned()),

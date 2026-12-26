@@ -10,12 +10,14 @@ use crate::open_windows::AppSource;
 use crate::pinned_apps::{self, PinnedApp};
 
 pub(crate) enum Request {
+    ImportPins,
     Pins(Vec<String>),
     AppIcon(AppId, AppSource),
     WindowIcon(WindowId),
 }
 
 pub(crate) enum Loaded {
+    ImportedPins(Vec<String>, Vec<PinnedApp>),
     Pins(Vec<PinnedApp>),
     AppIcon(AppId, Option<Artwork>),
     WindowIcon(WindowId, Option<Artwork>),
@@ -62,12 +64,12 @@ impl DockLoader {
 
 pub(crate) fn load(request: Request) -> Loaded {
     match request {
-        Request::Pins(launches) => Loaded::Pins(
-            launches
-                .iter()
-                .filter_map(|launch| pinned_apps::resolve(launch))
-                .collect(),
-        ),
+        Request::ImportPins => {
+            let launches = pinned_apps::windows_pins();
+            let pinned = pinned_apps::resolve_all(&launches);
+            Loaded::ImportedPins(launches, pinned)
+        }
+        Request::Pins(launches) => Loaded::Pins(pinned_apps::resolve_all(&launches)),
         Request::AppIcon(app, source) => Loaded::AppIcon(app, app_icons::load(&source)),
         Request::WindowIcon(window) => Loaded::WindowIcon(window, app_icons::load_window(window)),
     }
