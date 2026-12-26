@@ -12,7 +12,7 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, MA_NOACTIVATE, SWP_HIDEWINDOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_RBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, Interface, PCWSTR, Result, w};
@@ -20,10 +20,11 @@ use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 use refined_windows_core::layout::{Dpi, Rect};
 
 use crate::appearance::Look;
-use crate::control::{self, WM_BAND_CLICK};
+use crate::control::{self, WM_BAND_CLICK, WM_PILL_HOVER};
 use crate::glass::{Glass, STANDARD_DPI, filling_sprite, to_f32};
 use crate::pill_window::set_window_attribute;
-use crate::win32::register_class;
+use crate::slide::{Slide, slide};
+use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Band");
 const EDGE: Color = Color {
@@ -156,6 +157,12 @@ impl BandWindow {
         self.root.StartAnimation(&"Opacity".into(), &fade)
     }
 
+    pub(crate) fn slide(&self, glass: &Glass, distance: f32, direction: Slide, animate: bool) {
+        if let Ok(visual) = self.root.cast() {
+            let _slid = slide(glass, &visual, distance, direction, animate);
+        }
+    }
+
     pub(crate) fn show_at(&mut self, glass: &Glass, rect: Rect, dpi: Dpi, dividers: Vec<i32>) {
         let layout = Layout {
             rect,
@@ -232,6 +239,15 @@ impl Drop for BandWindow {
 extern "system" fn band_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_MOUSEACTIVATE {
         return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default());
+    }
+    if message == WM_MOUSEMOVE {
+        track_leave(hwnd);
+        control::post(WM_PILL_HOVER, WPARAM(hwnd.0 as usize), lparam);
+        return LRESULT(0);
+    }
+    if message == WM_MOUSELEAVE {
+        control::post(WM_PILL_HOVER, WPARAM(hwnd.0 as usize), LPARAM(-1));
+        return LRESULT(0);
     }
     if message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN {
         control::post(WM_BAND_CLICK, WPARAM(0), LPARAM(0));

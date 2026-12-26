@@ -33,6 +33,7 @@ use refined_windows_core::scene::{Point, Scene};
 use crate::appearance::Look;
 use crate::paint::Painter;
 use crate::saturation::saturated;
+use crate::slide::{Slide, slide};
 use crate::text::Text;
 
 const TINT: Color = Color {
@@ -169,6 +170,12 @@ impl PillVisual {
         let flat = shape == PillShape::Flat;
         self.backdrop.SetIsVisible(!flat)?;
         self.tint.SetIsVisible(!flat)
+    }
+
+    pub(crate) fn slide(&self, glass: &Glass, distance: f32, direction: Slide, animate: bool) {
+        if let Ok(visual) = self.root.cast() {
+            let _slid = slide(glass, &visual, distance, direction, animate);
+        }
     }
 
     pub(crate) const fn scene(&self) -> Option<&Scene> {

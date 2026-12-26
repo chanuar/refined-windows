@@ -1,4 +1,7 @@
 use windows::Win32::Foundation::{HWND, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, SW_SHOWNA,
@@ -6,14 +9,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use refined_windows_core::autohide::docked_at_bottom;
 use refined_windows_core::layout::{Dpi, Rect};
 
 use crate::win32::rect_from_win32;
 
+#[derive(Clone, Copy)]
 pub(crate) struct Band {
     pub(crate) window: HWND,
     pub(crate) rect: Rect,
     pub(crate) dpi: Dpi,
+    pub(crate) monitor: Rect,
+}
+
+impl Band {
+    pub(crate) fn docked(self) -> Self {
+        Self {
+            rect: docked_at_bottom(self.rect, self.monitor),
+            ..self
+        }
+    }
 }
 
 pub(crate) fn primary_band() -> Option<Band> {
@@ -23,11 +38,29 @@ pub(crate) fn primary_band() -> Option<Band> {
     unsafe { GetWindowRect(taskbar, &raw mut rect) }.ok()?;
     // SAFETY: GetDpiForWindow only reads from the handle and returns 0 if it is invalid.
     let dpi = unsafe { GetDpiForWindow(taskbar) };
-    (dpi != 0).then(|| Band {
+    if dpi == 0 {
+        return None;
+    }
+    Some(Band {
         window: taskbar,
         rect: rect_from_win32(rect),
         dpi: Dpi::new(dpi),
+        monitor: monitor_of(taskbar)?,
     })
+}
+
+fn monitor_of(window: HWND) -> Option<Rect> {
+    // SAFETY: MonitorFromWindow only reads from the handle and always returns a monitor here.
+    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
+        ..MONITORINFO::default()
+    };
+    // SAFETY: `monitor` was just returned by MonitorFromWindow and `info` has its size set.
+    unsafe { GetMonitorInfoW(monitor, &raw mut info) }
+        .ok()
+        .ok()?;
+    Some(rect_from_win32(info.rcMonitor))
 }
 
 fn primary_taskbar() -> Option<HWND> {
