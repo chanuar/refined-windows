@@ -6,6 +6,7 @@ mod cache;
 mod claude_setup;
 mod claude_usage;
 mod data_thread;
+mod dock_loader;
 mod dock_scenes;
 mod format;
 mod github_panel;
@@ -45,6 +46,7 @@ use refined_windows_shell::{Material, Notifier, Shell};
 use refined_windows_core::time::SystemClock;
 
 use crate::data_thread::{DataThread, Demand};
+use crate::dock_loader::DockLoader;
 use crate::media::MediaWatcher;
 use crate::settings::Settings;
 use crate::settings_store::SettingsStore;
@@ -107,6 +109,14 @@ fn start() -> Result<(), Box<dyn Error>> {
         }
     })
     .ok();
+    let dock_loader = DockLoader::start({
+        let wake = Arc::clone(&wake_on_media);
+        move || {
+            if let Some(notifier) = wake.get() {
+                notifier.dock_changed();
+            }
+        }
+    });
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);
     let shell = Shell::create(
@@ -115,6 +125,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         Box::new(
             AppPresenter::new(inbox, SystemClock, settings, saver)
                 .with_media(media)
+                .with_dock_loader(dock_loader)
                 .with_alerts(usage_alerts::load(&alerts_path), alerts_path)
                 .with_timings(timings_path)
                 .with_demand(Arc::clone(&demand))
@@ -122,6 +133,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         ),
     )?;
     let _set = wake_on_media.set(shell.notifier());
+    shell.notifier().dock_changed();
     shell.notifier().notify();
     let _hotkey_registered = shell.use_hotkey(hotkey);
     let data = DataThread::spawn(folder, shell.notifier(), updates, demand)?;

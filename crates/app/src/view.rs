@@ -22,6 +22,7 @@ use refined_windows_sources::github::{
 };
 
 use crate::data_thread::{Demand, Update};
+use crate::dock_loader::DockLoader;
 use crate::format;
 use crate::github_panel::{
     GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
@@ -145,6 +146,11 @@ impl<C: Clock> AppPresenter<C> {
 
     pub(crate) fn with_guard(mut self, guard: TaskbarGuard) -> Self {
         self.guard = guard;
+        self
+    }
+
+    pub(crate) fn with_dock_loader(mut self, loader: Option<DockLoader>) -> Self {
+        self.dock = std::mem::take(&mut self.dock).with_loader(loader);
         self
     }
 

@@ -9,6 +9,7 @@ use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Point, Scene, TextMetrics};
 
 use crate::app_icons::AppIcons;
+use crate::dock_loader::{DockLoader, Loaded, Request};
 use crate::dock_scenes::{
     DockSlot, MAX_PREVIEWS, PreviewWindow, START_SLOTS, dock_scene, menu_scene, preview_scene,
     slot_area, slot_at,
@@ -27,14 +28,39 @@ pub(crate) struct TaskbarDock {
     shown: Vec<Vec<DockItem>>,
     menu_dock: usize,
     seen: Vec<WindowState>,
+    loader: Option<DockLoader>,
 }
 
 impl TaskbarDock {
+    pub(crate) fn with_loader(mut self, loader: Option<DockLoader>) -> Self {
+        self.loader = loader;
+        self
+    }
+
     pub(crate) fn set_pins(&mut self, launches: &[String]) {
-        self.pinned = launches
-            .iter()
-            .filter_map(|launch| pinned_apps::resolve(launch))
-            .collect();
+        let requested = self
+            .loader
+            .as_ref()
+            .is_some_and(|loader| loader.request(Request::Pins(launches.to_vec())));
+        if !requested {
+            self.pinned = launches
+                .iter()
+                .filter_map(|launch| pinned_apps::resolve(launch))
+                .collect();
+        }
+    }
+
+    fn take_loaded(&mut self) {
+        let loaded = self
+            .loader
+            .as_ref()
+            .map_or_else(Vec::new, DockLoader::take_loaded);
+        for item in loaded {
+            match item {
+                Loaded::Pins(pinned) => self.pinned = pinned,
+                other => self.icons.accept(other),
+            }
+        }
     }
 
     pub(crate) fn outdated(&self) -> bool {
@@ -48,6 +74,7 @@ impl TaskbarDock {
         flashing: &[u64],
         monitors: &[Rect],
     ) -> Vec<Scene> {
+        self.take_loaded();
         let foreground = open_windows::foreground();
         let mut monitor_of: HashMap<WindowId, Option<Rect>> = HashMap::new();
         let open = open_windows::open_windows();
@@ -106,10 +133,11 @@ impl TaskbarDock {
                     item,
                     icon: source
                         .as_ref()
-                        .and_then(|source| self.icons.icon(&item.app, source))
+                        .and_then(|source| self.icons.icon(&item.app, source, self.loader.as_ref()))
                         .or_else(|| {
-                            open_windows::window_of_app(&item.app)
-                                .and_then(|window| self.icons.window_icon(window))
+                            open_windows::window_of_app(&item.app).and_then(|window| {
+                                self.icons.window_icon(window, self.loader.as_ref())
+                            })
                         }),
                     initial: source.as_ref().map_or('?', initial_of),
                 }
