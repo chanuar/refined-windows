@@ -1,4 +1,10 @@
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::Instant;
+
+use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
+use refined_windows_core::media::{MediaCommand, NowPlaying};
+use refined_windows_core::system::SystemUsage;
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::hotkey::Hotkey;
@@ -17,15 +23,25 @@ use crate::github_panel::{
     GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
 };
 use crate::local_time::{LocalDateTime, to_local};
+use crate::media::MediaWatcher;
+use crate::media_scenes::{self, media_panel, media_pill};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
 use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
+use crate::system_monitor::SystemMonitor;
+use crate::system_scenes::{self, system_panel, system_pill};
 use crate::theme::{AMBER, MINT, RED, TRANSPARENT, level_color};
+use crate::usage_alerts;
 
 pub(crate) const GITHUB_PILL: usize = 0;
 pub(crate) const LIMITS_PILL: usize = 1;
+pub(crate) const SYSTEM_PILL: usize = 2;
+pub(crate) const MEDIA_PILL: usize = 3;
 pub(crate) const PILL_PRIORITIES: [u8; 4] = [3, 4, 2, 1];
+const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
+const PLAYBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 const MINI_GRID_WEEKS: usize = 8;
 const MIN_WEEKS_FOR_FIRST_MONTH: usize = 3;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -35,9 +51,11 @@ const REVIEWS_URL: &str = "https://github.com/pulls/review-requested";
 const NO_CHECKS: refined_windows_core::scene::Color = refined_windows_core::scene::Color::white(89);
 const FIVE_HOURS: std::time::Duration = std::time::Duration::from_hours(5);
 
-const PILL_SWITCHES: [(usize, &str, &str); 2] = [
+const PILL_SWITCHES: [(usize, &str, &str); 4] = [
     (GITHUB_PILL, "github", "GitHub"),
     (LIMITS_PILL, "limits", "Límites de Codex y Claude"),
+    (SYSTEM_PILL, "system", "Sistema"),
+    (MEDIA_PILL, "media", "Música"),
 ];
 
 pub(crate) struct AppPresenter<C> {
@@ -47,6 +65,12 @@ pub(crate) struct AppPresenter<C> {
     settings: Settings,
     saver: Sender<Settings>,
     hotkey_state: HotkeyState,
+    system: SystemMonitor,
+    usage: Option<SystemUsage>,
+    sampled_at: Option<Instant>,
+    media: Option<MediaWatcher>,
+    alerts: AlertMemory,
+    alerts_path: Option<PathBuf>,
 }
 
 impl<C: Clock> AppPresenter<C> {
@@ -63,6 +87,95 @@ impl<C: Clock> AppPresenter<C> {
             settings,
             saver,
             hotkey_state: HotkeyState::Idle,
+            system: SystemMonitor::new(),
+            usage: None,
+            sampled_at: None,
+            media: None,
+            alerts: AlertMemory::default(),
+            alerts_path: None,
+        }
+    }
+
+    pub(crate) fn with_media(mut self, media: Option<MediaWatcher>) -> Self {
+        self.media = media;
+        self
+    }
+
+    pub(crate) fn with_alerts(mut self, alerts: AlertMemory, path: PathBuf) -> Self {
+        self.alerts = alerts;
+        self.alerts_path = Some(path);
+        self
+    }
+
+    fn now_playing(&self) -> Option<NowPlaying> {
+        self.media
+            .as_ref()
+            .filter(|_| self.shows(MEDIA_PILL))
+            .and_then(MediaWatcher::now_playing)
+    }
+
+    fn sample_system(&mut self) {
+        if !self.shows(SYSTEM_PILL) {
+            self.usage = None;
+            self.sampled_at = None;
+            return;
+        }
+        if self
+            .sampled_at
+            .is_none_or(|at| at.elapsed() >= SYSTEM_RESAMPLE_AFTER)
+        {
+            self.usage = Some(self.system.sample());
+            self.sampled_at = Some(Instant::now());
+        }
+    }
+
+    fn system_pill(&self, metrics: &dyn TextMetrics) -> Option<PillView> {
+        let usage = self.usage.as_ref()?;
+        let meters = system_scenes::meters(usage);
+        if meters.is_empty() {
+            return None;
+        }
+        Some(PillView {
+            scene: system_pill(&meters, metrics),
+            name: system_scenes::accessible_name(usage),
+        })
+    }
+
+    fn media_pill(&self, metrics: &dyn TextMetrics) -> Option<PillView> {
+        let playing = self.now_playing()?;
+        Some(PillView {
+            scene: media_pill(&media_scenes::track(&playing), metrics),
+            name: media_scenes::accessible_name(&playing),
+        })
+    }
+
+    fn check_alerts(&mut self, now: Timestamp) {
+        if !self.settings.usage_alerts {
+            return;
+        }
+        let services = [
+            (Service::Codex, Source::Codex, self.view.codex.clone()),
+            (Service::Claude, Source::Claude, self.view.claude.clone()),
+        ];
+        for (service, source, reading) in services {
+            let Some(reading) = reading else {
+                continue;
+            };
+            let freshness = reading.freshness(source, now);
+            let windows = [
+                (WindowKind::Short, reading.value.short),
+                (WindowKind::Weekly, reading.value.weekly),
+            ];
+            for (kind, window) in windows {
+                let Some(window) = window else {
+                    continue;
+                };
+                if let Some(alert) = self.alerts.check(service, kind, &window, now, freshness)
+                    && let Some(path) = &self.alerts_path
+                {
+                    usage_alerts::notify(alert, &self.alerts, path.clone());
+                }
+            }
         }
     }
 
@@ -106,6 +219,21 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             to_local(now).and_then(|local| self.view.github_pill(now, local, pills.metrics()));
         pills.set(LIMITS_PILL, limits.filter(|_| self.shows(LIMITS_PILL)));
         pills.set(GITHUB_PILL, github.filter(|_| self.shows(GITHUB_PILL)));
+        self.check_alerts(now);
+        self.sample_system();
+        pills.set(SYSTEM_PILL, self.system_pill(pills.metrics()));
+        pills.set(MEDIA_PILL, self.media_pill(pills.metrics()));
+    }
+
+    fn tick(&self) -> Option<std::time::Duration> {
+        if self.now_playing().is_some_and(|playing| playing.playing) {
+            return Some(PLAYBACK_EVERY);
+        }
+        self.shows(SYSTEM_PILL).then_some(SYSTEM_EVERY)
+    }
+
+    fn space_action(&self, pill: usize) -> Option<Action> {
+        (pill == MEDIA_PILL).then_some(Action::Media(MediaCommand::TogglePlayPause))
     }
 
     fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
@@ -113,6 +241,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn act(&mut self, action: &Action) {
+        if let Action::Media(command) = action {
+            if let Some(media) = &self.media {
+                media.send(*command);
+            }
+            return;
+        }
         let Action::Toggle(preference) = action else {
             return;
         };
@@ -159,6 +293,13 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         match pill {
             LIMITS_PILL => self.view.limits_panel(now, local, metrics),
             GITHUB_PILL => self.view.github_panel(now, local, metrics),
+            SYSTEM_PILL => self
+                .usage
+                .as_ref()
+                .map(|usage| system_panel(&system_scenes::panel(usage), metrics)),
+            MEDIA_PILL => self
+                .now_playing()
+                .map(|playing| media_panel(&media_scenes::track(&playing), metrics)),
             _ => None,
         }
     }
@@ -792,7 +933,7 @@ mod tests {
                 .iter()
                 .map(|pill| pill.shown)
                 .collect::<Vec<_>>(),
-            vec![false, true]
+            vec![false, true, true, true]
         );
     }
 

@@ -8,11 +8,8 @@ mod format;
 mod github_panel;
 mod kernel;
 mod local_time;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the media pill is not wired yet")
-)]
 mod media;
+mod media_scenes;
 mod panel_scenes;
 mod paths;
 mod pill_scenes;
@@ -21,28 +18,23 @@ mod settings_panel;
 mod settings_store;
 mod single_instance;
 mod statusline;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the system pill is not wired yet")
-)]
 mod system_monitor;
+mod system_scenes;
 mod theme;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "usage alerts are not wired yet")
-)]
 mod toast;
+mod usage_alerts;
 mod view;
 
 use std::error::Error;
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, OnceLock, mpsc};
 
-use refined_windows_shell::{Material, Shell};
+use refined_windows_shell::{Material, Notifier, Shell};
 
 use refined_windows_core::time::SystemClock;
 
 use crate::data_thread::DataThread;
+use crate::media::MediaWatcher;
 use crate::settings::Settings;
 use crate::settings_store::SettingsStore;
 use crate::single_instance::SingleInstance;
@@ -80,12 +72,29 @@ fn start() -> Result<(), Box<dyn Error>> {
     let store = SettingsStore::start(settings_path)?;
     let saver = store.sender().ok_or("the settings store has no sender")?;
     let hotkey = settings.hotkey();
+    let alerts_path = folder.join(usage_alerts::FILE_NAME);
+    let wake_on_media: Arc<OnceLock<Notifier>> = Arc::default();
+    let media = MediaWatcher::start({
+        let wake = Arc::clone(&wake_on_media);
+        move || {
+            if let Some(notifier) = wake.get() {
+                notifier.notify();
+            }
+        }
+    })
+    .ok();
     let (updates, inbox) = mpsc::channel();
     let shell = Shell::create(
         PILL_PRIORITIES.to_vec(),
         material(),
-        Box::new(AppPresenter::new(inbox, SystemClock, settings, saver)),
+        Box::new(
+            AppPresenter::new(inbox, SystemClock, settings, saver)
+                .with_media(media)
+                .with_alerts(usage_alerts::load(&alerts_path), alerts_path),
+        ),
     )?;
+    let _set = wake_on_media.set(shell.notifier());
+    shell.notifier().notify();
     let _hotkey_registered = shell.use_hotkey(hotkey);
     let data = DataThread::spawn(folder, shell.notifier(), updates)?;
     let result = shell.run();

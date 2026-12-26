@@ -5,7 +5,7 @@ use refined_windows_core::scene::{
 use crate::theme::{self, AMBER_TEXT, SECONDARY, TEXT, TRACK, dimmed, style};
 
 pub(crate) const PILL_HEIGHT: f32 = 36.0;
-const MIDDLE: f32 = PILL_HEIGHT / 2.0;
+pub(crate) const MIDDLE: f32 = PILL_HEIGHT / 2.0;
 const RING_RADIUS: f32 = 10.5;
 const RING_STROKE: f32 = 3.0;
 const RING_GAP: f32 = 7.0;
@@ -225,7 +225,7 @@ fn clock_icon(shapes: &mut Vec<Shape>, center: Point) {
     }
 }
 
-fn text(content: &str, style: TextStyle, origin: Point) -> Shape {
+pub(crate) fn text(content: &str, style: TextStyle, origin: Point) -> Shape {
     Shape::Text {
         origin,
         text: content.to_owned(),
@@ -234,7 +234,7 @@ fn text(content: &str, style: TextStyle, origin: Point) -> Shape {
     }
 }
 
-fn scene(width: f32, shapes: Vec<Shape>) -> Scene {
+pub(crate) fn scene(width: f32, shapes: Vec<Shape>) -> Scene {
     let mut scene = Scene::new(Size {
         width: width.ceil(),
         height: PILL_HEIGHT,

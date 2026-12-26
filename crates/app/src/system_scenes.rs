@@ -1,0 +1,305 @@
+use refined_windows_core::scene::{Color, Point, Scene, TextMetrics, Weight};
+use refined_windows_core::system::{Memory, SystemUsage};
+use refined_windows_core::usage::{Level, Percent};
+
+use crate::format;
+
+use crate::panel_scenes::Column;
+use crate::pill_scenes::{MIDDLE, scene, text};
+use crate::theme::{AMBER_TEXT, SECONDARY, TEXT, level_color, style};
+
+pub(crate) const SYSTEM_PANEL_WIDTH: f32 = 340.0;
+const PILL_LEFT: f32 = 14.0;
+const PILL_RIGHT: f32 = 16.0;
+const COLUMN_GAP: f32 = 14.0;
+const PADDING_X: f32 = 22.0;
+const PADDING_TOP: f32 = 20.0;
+const PADDING_BOTTOM: f32 = 18.0;
+const LABEL: Color = Color::white(219);
+const HOT_GPU_CELSIUS: u32 = 85;
+
+pub(crate) fn meters(usage: &SystemUsage) -> Vec<Meter> {
+    let cpu = usage.cpu.map(|cpu| Meter {
+        label: "CPU",
+        value: format::percent(cpu.value()),
+        widest: "100%",
+        color: pill_color(level_of(cpu)),
+    });
+    let memory = usage.memory.map(|memory| Meter {
+        label: "RAM",
+        value: format!("{} GB", format::gigabytes(memory.used_bytes)),
+        widest: "88,8 GB",
+        color: pill_color(memory.used_percent().map_or(Level::Normal, level_of)),
+    });
+    let gpu = temperature(usage).map(|celsius| Meter {
+        label: "GPU",
+        value: format!("{celsius} °C"),
+        widest: "100 °C",
+        color: if celsius >= HOT_GPU_CELSIUS {
+            AMBER_TEXT
+        } else {
+            TEXT
+        },
+    });
+    cpu.into_iter().chain(memory).chain(gpu).collect()
+}
+
+pub(crate) fn accessible_name(usage: &SystemUsage) -> String {
+    let mut parts = Vec::new();
+    if let Some(cpu) = usage.cpu {
+        parts.push(format!(
+            "procesador {}",
+            format::percent(cpu.value()).replace('%', " por ciento")
+        ));
+    }
+    if let Some(memory) = usage.memory {
+        parts.push(format!(
+            "memoria {} de {} gigas",
+            format::gigabytes(memory.used_bytes),
+            format::gigabytes(memory.total_bytes)
+        ));
+    }
+    if let Some(celsius) = temperature(usage) {
+        parts.push(format!("gráfica a {celsius} grados"));
+    }
+    format!("Uso del sistema: {}", parts.join(", "))
+}
+
+pub(crate) fn panel(usage: &SystemUsage) -> SystemPanel {
+    let cpu = usage.cpu.map(|cpu| MeterRow {
+        label: "Procesador",
+        value: format::percent(cpu.value()),
+        fraction: Some(fraction(cpu)),
+        color: level_color(level_of(cpu)),
+    });
+    let memory = usage.memory.map(|memory| memory_row("Memoria", memory));
+    let gpu = usage.gpu.as_ref();
+    let temperature_row = temperature(usage).map(|celsius| MeterRow {
+        label: "Temperatura",
+        value: format!("{celsius} °C"),
+        fraction: None,
+        color: if celsius >= HOT_GPU_CELSIUS {
+            AMBER_TEXT
+        } else {
+            TEXT
+        },
+    });
+    let video_memory = gpu.and_then(|gpu| {
+        Some(memory_row(
+            "Memoria de vídeo",
+            Memory {
+                used_bytes: gpu.memory_used_bytes?,
+                total_bytes: gpu.memory_total_bytes?,
+            },
+        ))
+    });
+    let gpu_rows: Vec<MeterRow> = temperature_row.into_iter().chain(video_memory).collect();
+    SystemPanel {
+        rows: cpu.into_iter().chain(memory).collect(),
+        gpu_name: gpu.filter(|_| !gpu_rows.is_empty()).map(|gpu| {
+            gpu.name
+                .clone()
+                .unwrap_or_else(|| "Tarjeta gráfica".to_owned())
+        }),
+        gpu_rows,
+    }
+}
+
+fn memory_row(label: &'static str, memory: Memory) -> MeterRow {
+    let used = memory.used_percent();
+    MeterRow {
+        label,
+        value: format!(
+            "{} de {} GB",
+            format::gigabytes(memory.used_bytes),
+            format::gigabytes(memory.total_bytes)
+        ),
+        fraction: used.map(fraction),
+        color: level_color(used.map_or(Level::Normal, level_of)),
+    }
+}
+
+fn temperature(usage: &SystemUsage) -> Option<u32> {
+    usage.gpu.as_ref().and_then(|gpu| gpu.temperature_celsius)
+}
+
+fn level_of(percent: Percent) -> Level {
+    match percent.value() {
+        value if value >= Level::CRITICAL_FROM => Level::Critical,
+        value if value >= Level::WARNING_FROM => Level::Warning,
+        _ => Level::Normal,
+    }
+}
+
+const fn pill_color(level: Level) -> Color {
+    match level {
+        Level::Critical => AMBER_TEXT,
+        Level::Normal | Level::Warning => TEXT,
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a percentage divided by 100 fits an f32 with room to spare"
+)]
+fn fraction(percent: Percent) -> f32 {
+    (percent.value() / 100.0) as f32
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Meter {
+    pub(crate) label: &'static str,
+    pub(crate) value: String,
+    pub(crate) widest: &'static str,
+    pub(crate) color: Color,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SystemPanel {
+    pub(crate) rows: Vec<MeterRow>,
+    pub(crate) gpu_name: Option<String>,
+    pub(crate) gpu_rows: Vec<MeterRow>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MeterRow {
+    pub(crate) label: &'static str,
+    pub(crate) value: String,
+    pub(crate) fraction: Option<f32>,
+    pub(crate) color: Color,
+}
+
+pub(crate) fn system_pill(meters: &[Meter], metrics: &dyn TextMetrics) -> Scene {
+    let label_style = style(11.0, Weight::Regular, SECONDARY);
+    let mut shapes = Vec::new();
+    let mut x = PILL_LEFT;
+    for (index, meter) in meters.iter().enumerate() {
+        if index > 0 {
+            x += COLUMN_GAP;
+        }
+        let value_style = style(13.0, Weight::Semibold, meter.color);
+        let label_size = metrics.measure(meter.label, label_style);
+        let value_size = metrics.measure(&meter.value, value_style);
+        let widest = metrics.measure(meter.widest, value_style);
+        let top = (MIDDLE - f32::midpoint(label_size.height, value_size.height)).round();
+        shapes.push(text(meter.label, label_style, Point { x, y: top }));
+        shapes.push(text(
+            &meter.value,
+            value_style,
+            Point {
+                x,
+                y: top + label_size.height,
+            },
+        ));
+        x += label_size.width.max(value_size.width).max(widest.width);
+    }
+    scene(x + PILL_RIGHT, shapes)
+}
+
+pub(crate) fn system_panel(panel: &SystemPanel, metrics: &dyn TextMetrics) -> Scene {
+    let mut column = Column::new(metrics, SYSTEM_PANEL_WIDTH, PADDING_X, PADDING_TOP);
+    column.line("Sistema", style(15.0, Weight::Semibold, TEXT));
+    column.gap(14.0);
+    meter_rows(&mut column, &panel.rows);
+    if let Some(name) = &panel.gpu_name {
+        column.gap(4.0);
+        column.divider();
+        column.gap(14.0);
+        column.line(name, style(13.0, Weight::Semibold, TEXT));
+        column.gap(10.0);
+        meter_rows(&mut column, &panel.gpu_rows);
+    }
+    column.gap(4.0);
+    column.line(
+        "Se actualiza cada 2 segundos mientras se ve la píldora.",
+        style(11.0, Weight::Regular, SECONDARY),
+    );
+    column.into_scene(SYSTEM_PANEL_WIDTH, PADDING_BOTTOM)
+}
+
+fn meter_rows(column: &mut Column<'_>, rows: &[MeterRow]) {
+    for row in rows {
+        column.spread(
+            row.label,
+            style(13.0, Weight::Regular, LABEL),
+            &row.value,
+            style(13.0, Weight::Semibold, row.color),
+        );
+        if let Some(fraction) = row.fraction {
+            column.gap(6.0);
+            column.bar(fraction, row.color);
+        }
+        column.gap(14.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use refined_windows_core::scene::Shape;
+
+    use super::*;
+    use crate::pill_scenes::tests::FixedWidthText;
+
+    fn meter(value: &str) -> Meter {
+        Meter {
+            label: "CPU",
+            value: value.to_owned(),
+            widest: "100%",
+            color: TEXT,
+        }
+    }
+
+    fn texts(scene: &Scene) -> Vec<&str> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_pill_keeps_its_width_as_values_change() {
+        let low = system_pill(&[meter("7%")], &FixedWidthText);
+        let high = system_pill(&[meter("100%")], &FixedWidthText);
+        assert!((low.size.width - high.size.width).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_pill_shows_each_label_above_its_value() {
+        let scene = system_pill(&[meter("7%")], &FixedWidthText);
+        assert_eq!(texts(&scene), vec!["CPU", "7%"]);
+    }
+
+    #[test]
+    fn the_panel_lists_the_graphics_card_only_when_known() {
+        let row = MeterRow {
+            label: "Procesador",
+            value: "7%".to_owned(),
+            fraction: Some(0.07),
+            color: TEXT,
+        };
+        let without = SystemPanel {
+            rows: vec![row.clone()],
+            gpu_name: None,
+            gpu_rows: Vec::new(),
+        };
+        let with = SystemPanel {
+            gpu_name: Some("Tarjeta".to_owned()),
+            gpu_rows: vec![row],
+            ..without.clone()
+        };
+        assert!(!texts(&system_panel(&without, &FixedWidthText)).contains(&"Tarjeta"));
+        let shown = system_panel(&with, &FixedWidthText);
+        assert!(texts(&shown).contains(&"Tarjeta"));
+        assert_eq!(
+            texts(&shown)
+                .iter()
+                .filter(|text| **text == "Procesador")
+                .count(),
+            2
+        );
+    }
+}
