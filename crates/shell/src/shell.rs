@@ -36,8 +36,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::appearance::{Look, Material};
 use crate::band_window::BandWindow;
 use crate::control::{
-    self, WM_DOCK_CHANGED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER,
-    WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
+    self, WM_BAND_CLICK, WM_DOCK_CHANGED, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE,
+    WM_PANEL_HOVER, WM_PANEL_KEY, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
+    WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
@@ -92,6 +93,7 @@ const MIN_TICK_MS: u32 = 250;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
 const SETTINGS_NAME: &str = "Ajustes de Refined Windows";
+const DOCK_MENU_NAME: &str = "Opciones de la app";
 const HOTKEY_ID: usize = 1;
 
 thread_local! {
@@ -119,6 +121,7 @@ struct State {
     dock_view: Option<PillView>,
     preview: Option<PreviewWindow>,
     hover_point: Option<Point>,
+    dock_menu_point: Option<Point>,
     status: Option<PillWindow>,
     status_view: Option<PillView>,
     band_mode: BandMode,
@@ -330,6 +333,9 @@ impl State {
             }
             return;
         }
+        if self.dock_menu_open() {
+            return;
+        }
         let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) else {
             return;
         };
@@ -357,6 +363,12 @@ impl State {
 
     fn preview_anchor(&self) -> Option<Area> {
         self.preview.as_ref().and_then(PreviewWindow::anchor)
+    }
+
+    fn dock_menu_open(&self) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|panel| panel.content == PanelContent::DockMenu)
     }
 
     fn show_preview(&mut self) {
@@ -584,11 +596,31 @@ impl State {
         }
     }
 
-    fn pill_menu(&mut self, sender: WPARAM) {
+    fn pill_menu(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) {
+            self.dock_menu_point = dock.scene_point(client_point(lparam));
+            self.hover_point = None;
+            self.cancel(PREVIEW_SHOW_TIMER);
+            self.hide_preview();
+            self.close_panel();
+            self.open_panel(PanelContent::DockMenu);
+            return;
+        }
         let Some(pill) = self.pills.iter().position(|window| window.sent(sender)) else {
             return;
         };
         self.toggle(PanelContent::Settings { above: pill });
+    }
+
+    fn pill_middle_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
+        let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) else {
+            return;
+        };
+        let point = dock.scene_point(client_point(lparam));
+        self.hide_preview();
+        if let Some(action) = point.and_then(|point| self.presenter.dock_new_window(point)) {
+            self.perform(&action);
+        }
     }
 
     fn perform(&mut self, action: &Action) {
@@ -605,6 +637,7 @@ impl State {
             }
             Action::RecordHotkey => self.start_recording(),
             Action::Dock(_) => {
+                self.close_panel();
                 self.presenter.act(action);
                 schedule_dock_refresh(self.control);
             }
@@ -757,21 +790,49 @@ impl State {
         self.open_panel(content);
     }
 
-    fn panel_scene(&mut self, content: PanelContent) -> Option<Scene> {
+    fn panel_parts(&mut self, content: PanelContent) -> Option<(Anchor, Scene)> {
         match content {
-            PanelContent::Pill(pill) => self.presenter.panel(pill, self.glass.text()),
-            PanelContent::Settings { .. } => self.presenter.settings(self.glass.text()),
+            PanelContent::Pill(pill) => Some((
+                self.anchor(pill)?,
+                self.presenter.panel(pill, self.glass.text())?,
+            )),
+            PanelContent::Settings { above } => Some((
+                self.anchor(above)?,
+                self.presenter.settings(self.glass.text())?,
+            )),
+            PanelContent::DockMenu => {
+                let menu = self.presenter.dock_menu(self.dock_menu_point?)?;
+                Some((self.dock_anchor(menu.anchor)?, menu.scene))
+            }
         }
+    }
+
+    fn dock_anchor(&self, slot: Area) -> Option<Anchor> {
+        let band = taskbar::primary_band()?;
+        let dock = self.dock.as_ref()?;
+        let rect = dock.shown_rect()?;
+        let (origin_x, _) = dock.scene_origin()?;
+        let scale = scale_of(band.dpi);
+        let left = rect.left + whole_pixels(origin_x + slot.left * scale);
+        Some(Anchor {
+            pill: Rect {
+                left,
+                top: rect.top,
+                right: left + whole_pixels(slot.width * scale),
+                bottom: rect.bottom,
+            },
+            band: band.rect,
+            dpi: band.dpi.value(),
+        })
     }
 
     fn open_panel(&mut self, content: PanelContent) {
         let started = Instant::now();
-        let pill = content.anchor_pill();
-        let (Some(anchor), Some(taskbar)) = (self.anchor(pill), self.owner) else {
+        let Some(taskbar) = self.owner else {
             return;
         };
         let owner = self.band_window.as_ref().map_or(taskbar, BandWindow::hwnd);
-        let Some(scene) = self.panel_scene(content) else {
+        let Some((anchor, scene)) = self.panel_parts(content) else {
             return;
         };
         let look = self.material.current_look();
@@ -791,10 +852,11 @@ impl State {
                     }
                 }
                 PanelContent::Settings { .. } => panel.set_accessible_name(SETTINGS_NAME),
+                PanelContent::DockMenu => panel.set_accessible_name(DOCK_MENU_NAME),
             }
             let opened = match content {
                 PanelContent::Pill(pill) => Some(pill),
-                PanelContent::Settings { .. } => None,
+                PanelContent::Settings { .. } | PanelContent::DockMenu => None,
             };
             self.presenter.panel_opened(opened, started.elapsed());
             self.panel = Some(panel);
@@ -805,10 +867,7 @@ impl State {
         let Some(content) = self.panel.as_ref().map(|panel| panel.content) else {
             return;
         };
-        let (Some(anchor), Some(scene)) = (
-            self.anchor(content.anchor_pill()),
-            self.panel_scene(content),
-        ) else {
+        let Some((anchor, scene)) = self.panel_parts(content) else {
             self.close_panel();
             return;
         };
@@ -1040,6 +1099,7 @@ impl Shell {
             dock_view: None,
             preview: None,
             hover_point: None,
+            dock_menu_point: None,
             status: None,
             status_view: None,
             band_mode: BandMode::Merged,
@@ -1300,7 +1360,15 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_PILL_MENU => {
-            with_state(|state| state.pill_menu(wparam));
+            with_state(|state| state.pill_menu(wparam, lparam));
+            LRESULT(0)
+        }
+        WM_BAND_CLICK => {
+            with_state(State::close_panel);
+            LRESULT(0)
+        }
+        WM_PILL_MIDDLE => {
+            with_state(|state| state.pill_middle_clicked(wparam, lparam));
             LRESULT(0)
         }
         WM_PANEL_KEY => {

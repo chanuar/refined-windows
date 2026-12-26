@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use refined_windows_core::dock::{
-    AppId, DockCommand, DockItem, DockPreview, DockWindow, WindowId, WindowOrder, dock_items,
+    AppId, DockCommand, DockItem, DockMenu, DockPreview, DockWindow, WindowId, WindowOrder,
+    dock_items,
 };
 use refined_windows_core::scene::{Point, Scene, TextMetrics};
 
 use crate::app_icons::AppIcons;
 use crate::dock_scenes::{
-    DockSlot, MAX_PREVIEWS, PreviewWindow, START_SLOTS, dock_scene, preview_scene, slot_area,
-    slot_at,
+    DockSlot, MAX_PREVIEWS, PreviewWindow, START_SLOTS, dock_scene, menu_scene, preview_scene,
+    slot_area, slot_at,
 };
 use crate::open_windows::{self, AppSource};
 use crate::pinned_apps::{self, PinnedApp};
@@ -74,7 +75,7 @@ impl TaskbarDock {
     }
 
     pub(crate) fn preview(&self, point: Point) -> Option<DockPreview> {
-        let index = slot_at(point.x, self.shown.len() + START_SLOTS)?.checked_sub(START_SLOTS)?;
+        let index = self.item_at(point)?;
         let windows: Vec<PreviewWindow> = self.shown[index]
             .windows
             .iter()
@@ -100,18 +101,47 @@ impl TaskbarDock {
             DockCommand::OpenQuickSettings => system_flyouts::open_quick_settings(),
             DockCommand::OpenNotifications => system_flyouts::open_notifications(),
             DockCommand::Launch(app) => {
-                let pinned = self
-                    .pinned
-                    .iter()
-                    .find(|pinned| pinned.source.app_id().as_ref() == Some(app))
-                    .map(|pinned| pinned.launch.clone());
-                let target =
-                    pinned.or_else(|| self.sources.get(app).and_then(pinned_apps::launch_for));
-                if let Some(target) = target {
+                if let Some(target) = self.launch_target(app) {
                     open_windows::launch(&target);
                 }
             }
+            DockCommand::CloseWindows(app) => {
+                let windows = self.shown.iter().find(|item| item.app == *app);
+                for &window in windows.map_or(&[][..], |item| &item.windows) {
+                    open_windows::close(window);
+                }
+            }
+            DockCommand::Pin(_) | DockCommand::Unpin(_) => {}
         }
+    }
+
+    pub(crate) fn launch_target(&self, app: &AppId) -> Option<String> {
+        self.pinned_launch(app)
+            .or_else(|| self.sources.get(app).and_then(pinned_apps::launch_for))
+    }
+
+    pub(crate) fn pinned_launch(&self, app: &AppId) -> Option<String> {
+        self.pinned
+            .iter()
+            .find(|pinned| pinned.source.app_id().as_ref() == Some(app))
+            .map(|pinned| pinned.launch.clone())
+    }
+
+    pub(crate) fn menu(&self, point: Point) -> Option<DockMenu> {
+        let index = self.item_at(point)?;
+        Some(DockMenu {
+            anchor: slot_area(index + START_SLOTS),
+            scene: menu_scene(&self.shown[index]),
+        })
+    }
+
+    pub(crate) fn new_window_at(&self, point: Point) -> Option<DockCommand> {
+        let index = self.item_at(point)?;
+        Some(DockCommand::Launch(self.shown[index].app.clone()))
+    }
+
+    fn item_at(&self, point: Point) -> Option<usize> {
+        slot_at(point.x, self.shown.len() + START_SLOTS)?.checked_sub(START_SLOTS)
     }
 
     fn source_of(&self, app: &AppId) -> Option<&AppSource> {

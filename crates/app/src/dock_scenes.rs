@@ -80,6 +80,64 @@ fn draw_start(scene: &mut Scene, slot: Area) {
     }
 }
 
+const MENU_WIDTH: f32 = 236.0;
+const MENU_PADDING_X: f32 = 14.0;
+const MENU_PADDING_Y: f32 = 8.0;
+const MENU_ROW_HEIGHT: f32 = 32.0;
+
+pub(crate) fn menu_scene(item: &DockItem) -> Scene {
+    let open = if item.running() {
+        "Abrir otra ventana"
+    } else {
+        "Abrir"
+    };
+    let mut rows = vec![(open, DockCommand::Launch(item.app.clone()))];
+    rows.push(if item.pinned {
+        (
+            "Desanclar de la barra",
+            DockCommand::Unpin(item.app.clone()),
+        )
+    } else {
+        ("Anclar a la barra", DockCommand::Pin(item.app.clone()))
+    });
+    match item.windows.len() {
+        0 => {}
+        1 => rows.push((
+            "Cerrar ventana",
+            DockCommand::CloseWindows(item.app.clone()),
+        )),
+        _ => rows.push((
+            "Cerrar todas las ventanas",
+            DockCommand::CloseWindows(item.app.clone()),
+        )),
+    }
+    let height = MENU_PADDING_Y * 2.0
+        + MENU_ROW_HEIGHT * f32::from(u8::try_from(rows.len()).unwrap_or(u8::MAX));
+    let mut scene = Scene::new(Size {
+        width: MENU_WIDTH,
+        height,
+    });
+    let label = style(13.0, Weight::Regular, TEXT);
+    let mut top = MENU_PADDING_Y;
+    for (text, command) in rows {
+        scene.shapes.push(Shape::Text {
+            origin: Point {
+                x: MENU_PADDING_X,
+                y: top + (MENU_ROW_HEIGHT - label.size * 1.3) / 2.0,
+            },
+            text: text.to_owned(),
+            style: label,
+            max_width: Some(MENU_WIDTH - MENU_PADDING_X * 2.0),
+        });
+        scene.hits.push(HitArea {
+            area: Area::new(4.0, top, MENU_WIDTH - 8.0, MENU_ROW_HEIGHT),
+            action: Action::Dock(command),
+        });
+        top += MENU_ROW_HEIGHT;
+    }
+    scene
+}
+
 pub(crate) fn slot_at(x: f32, count: usize) -> Option<usize> {
     (0..count).find(|&index| {
         let area = slot_area(index);
@@ -238,6 +296,36 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_menu_offers_what_fits_the_app() {
+        let actions = |item: &DockItem| -> Vec<Action> {
+            menu_scene(item)
+                .hits
+                .iter()
+                .map(|hit| hit.action.clone())
+                .collect()
+        };
+        let editor = AppId::new("editor");
+        let pinned_idle = item("editor", &[], false, false);
+        assert_eq!(
+            actions(&pinned_idle),
+            vec![
+                Action::Dock(DockCommand::Launch(editor.clone())),
+                Action::Dock(DockCommand::Unpin(editor.clone())),
+            ]
+        );
+        let mut running = item("editor", &[1, 2], false, false);
+        running.pinned = false;
+        assert_eq!(
+            actions(&running),
+            vec![
+                Action::Dock(DockCommand::Launch(editor.clone())),
+                Action::Dock(DockCommand::Pin(editor.clone())),
+                Action::Dock(DockCommand::CloseWindows(editor)),
+            ]
+        );
     }
 
     #[test]

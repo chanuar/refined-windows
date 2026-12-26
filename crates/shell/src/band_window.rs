@@ -11,14 +11,16 @@ use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, MA_NOACTIVATE, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, WM_MOUSEACTIVATE,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, WM_LBUTTONDOWN,
+    WM_MOUSEACTIVATE, WM_RBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 
 use refined_windows_core::layout::{Dpi, Rect};
 
 use crate::appearance::Look;
+use crate::control::{self, WM_BAND_CLICK};
 use crate::glass::{Glass, STANDARD_DPI, filling_sprite, to_f32};
 use crate::pill_window::set_window_attribute;
 use crate::win32::register_class;
@@ -230,6 +232,10 @@ impl Drop for BandWindow {
 extern "system" fn band_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_MOUSEACTIVATE {
         return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default());
+    }
+    if message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN {
+        control::post(WM_BAND_CLICK, WPARAM(0), LPARAM(0));
+        return LRESULT(0);
     }
     // SAFETY: the arguments are passed through unchanged from the system.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }

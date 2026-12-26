@@ -3,7 +3,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
-use refined_windows_core::dock::DockPreview;
+use refined_windows_core::dock::{AppId, DockCommand, DockMenu, DockPreview};
 use refined_windows_core::media::{MediaCommand, NowPlaying};
 use refined_windows_core::system::SystemUsage;
 
@@ -217,6 +217,33 @@ impl<C: Clock> AppPresenter<C> {
             .is_none_or(|(_, id, _)| self.settings.shows_pill(id))
     }
 
+    fn pin(&mut self, app: &AppId) {
+        let Some(launch) = self.dock.launch_target(app) else {
+            return;
+        };
+        let pins = self.settings.pinned_apps.get_or_insert_with(Vec::new);
+        if !pins.contains(&launch) {
+            pins.push(launch);
+        }
+        self.save_pins();
+    }
+
+    fn unpin(&mut self, app: &AppId) {
+        let Some(launch) = self.dock.pinned_launch(app) else {
+            return;
+        };
+        if let Some(pins) = self.settings.pinned_apps.as_mut() {
+            pins.retain(|pin| *pin != launch);
+        }
+        self.save_pins();
+    }
+
+    fn save_pins(&mut self) {
+        self.save_settings();
+        self.dock
+            .set_pins(self.settings.pinned_apps.as_deref().unwrap_or_default());
+    }
+
     fn load_pins(&mut self) {
         if self.pins_loaded {
             return;
@@ -318,6 +345,20 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         })
     }
 
+    fn dock_menu(&mut self, point: Point) -> Option<DockMenu> {
+        if !self.settings.own_taskbar {
+            return None;
+        }
+        self.dock.menu(point)
+    }
+
+    fn dock_new_window(&mut self, point: Point) -> Option<Action> {
+        if !self.settings.own_taskbar {
+            return None;
+        }
+        self.dock.new_window_at(point).map(Action::Dock)
+    }
+
     fn dock_preview(&mut self, point: Point) -> Option<DockPreview> {
         if !self.settings.own_taskbar {
             return None;
@@ -331,7 +372,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
 
     fn act(&mut self, action: &Action) {
         if let Action::Dock(command) = action {
-            self.dock.run(command);
+            match command {
+                DockCommand::Pin(app) => self.pin(app),
+                DockCommand::Unpin(app) => self.unpin(app),
+                _ => self.dock.run(command),
+            }
             return;
         }
         if let Action::Media(command) = action {

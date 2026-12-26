@@ -7,8 +7,8 @@ use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, MA_NOACTIVATE,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
-    SetWindowTextW, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowTextW, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
@@ -16,7 +16,7 @@ use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Point};
 
 use crate::appearance::Look;
-use crate::control::{self, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU};
+use crate::control::{self, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE};
 use crate::glass::{Glass, PillShape, PillVisual, STANDARD_DPI, to_f32};
 use crate::presenter::PillView;
 use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
@@ -242,6 +242,10 @@ pub(crate) fn set_window_attribute<T>(
 extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_MOUSEACTIVATE {
         return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default());
+    }
+    if message == WM_MBUTTONUP {
+        control::post(WM_PILL_MIDDLE, WPARAM(hwnd.0 as usize), lparam);
+        return LRESULT(0);
     }
     if message == WM_RBUTTONUP {
         control::post(WM_PILL_MENU, WPARAM(hwnd.0 as usize), lparam);
