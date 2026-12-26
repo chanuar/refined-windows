@@ -70,6 +70,7 @@ const DOCK_TIMER: usize = 3;
 const DOCK_DELAY_MS: u32 = 40;
 const PREVIEW_SHOW_TIMER: usize = 4;
 const PREVIEW_SHOW_MS: u32 = 450;
+const PREVIEW_SWITCH_MS: u32 = 60;
 const PREVIEW_HIDE_TIMER: usize = 5;
 const PREVIEW_HIDE_MS: u32 = 300;
 const ISLANDS_TIMER: usize = 6;
@@ -593,6 +594,7 @@ impl State {
             }
             return;
         }
+        let left_slot = self.hovered_slot();
         let switched = dock != self.hover_dock;
         self.hover_dock = dock;
         self.hover_point = self
@@ -612,9 +614,16 @@ impl State {
             || self
                 .hover_point
                 .is_none_or(|point| point.x < anchor.left || point.x >= anchor.left + anchor.width);
-        if moved_out {
-            self.show_preview();
+        if !moved_out {
+            self.cancel(PREVIEW_SHOW_TIMER);
+        } else if switched || self.hovered_slot() != left_slot {
+            self.schedule(PREVIEW_SHOW_TIMER, PREVIEW_SWITCH_MS);
         }
+    }
+
+    fn hovered_slot(&self) -> Option<Area> {
+        self.dock_window(self.hover_dock)?
+            .slot_at(self.hover_point?)
     }
 
     fn preview_anchor(&self) -> Option<Area> {

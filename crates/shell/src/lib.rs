@@ -22,6 +22,7 @@ mod shell;
 mod slide;
 mod taskbar;
 mod text;
+mod thumbnails;
 mod tiles;
 mod win32;
 mod window_contact;

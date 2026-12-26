@@ -245,6 +245,10 @@ impl PillWindow {
         scene.hit(point).map(|hit| hit.action.clone())
     }
 
+    pub(crate) fn slot_at(&self, point: Point) -> Option<Area> {
+        self.visual.scene()?.tile_at(point).map(|tile| tile.area)
+    }
+
     pub(crate) fn scene_point(&self, (x, y): (i32, i32)) -> Option<Point> {
         let placement = self.shown_at?;
         let scene = self.visual.scene()?;
