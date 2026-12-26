@@ -650,7 +650,7 @@ impl View {
                 self.codex = Some(reading);
                 self.codex_failure = None;
             }
-            Update::CodexPlan(plan) => self.codex_plan = Some(plan),
+            Update::CodexPlan(plan) => self.codex_plan = plan,
             Update::Claude(reading) => {
                 self.claude = Some(reading);
                 self.claude_failure = None;
@@ -1301,7 +1301,7 @@ mod tests {
     fn the_codex_plan_appears_next_to_its_name() {
         let mut view = View::default();
         view.apply(Update::Codex(limits(40.0, 600, 30)));
-        view.apply(Update::CodexPlan("Plus".to_owned()));
+        view.apply(Update::CodexPlan(Some("Plus".to_owned())));
         assert!(panel(&view).contains(&"plan Plus".to_owned()));
     }
 
