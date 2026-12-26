@@ -47,6 +47,11 @@ mod system_scenes;
 mod taskbar_automation;
 mod taskbar_dock;
 mod taskbar_guard;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the taskbar UI does not show it yet")
+)]
+mod taskbar_reader;
 mod theme;
 mod toast;
 #[cfg_attr(
