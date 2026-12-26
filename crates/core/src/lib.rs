@@ -12,5 +12,6 @@ pub mod preferences;
 pub mod scene;
 pub mod scheduler;
 pub mod system;
+pub mod tile;
 pub mod time;
 pub mod usage;

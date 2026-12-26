@@ -1,3 +1,4 @@
+use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
@@ -130,8 +131,12 @@ impl PillWindow {
     }
 
     fn show_hover(&mut self, glass: &Glass) {
-        let highlight = self.pointer.and_then(|client| self.highlight_at(client));
-        self.visual.highlight(highlight);
+        if self.visual.has_tiles() {
+            self.show_tile_hover(glass);
+        } else {
+            let highlight = self.pointer.and_then(|client| self.highlight_at(client));
+            self.visual.highlight(highlight);
+        }
         let layers = self
             .pointer
             .map_or_default(|client| self.hover_layers_at(client));
@@ -145,6 +150,15 @@ impl PillWindow {
                 drawn.dpi.value(),
             );
         }
+    }
+
+    fn show_tile_hover(&mut self, glass: &Glass) {
+        let point = self.pointer.and_then(|client| self.scene_point(client));
+        self.visual.hover_tile(glass, point);
+        let target = self
+            .pointer
+            .map(|(x, y)| Vector2::new(to_f32(x), to_f32(y)));
+        self.visual.aim_light(glass, target);
     }
 
     fn hover_layers_at(&self, client: (i32, i32)) -> Vec<usize> {
@@ -231,6 +245,10 @@ impl PillWindow {
         scene.hit(point).map(|hit| hit.action.clone())
     }
 
+    pub(crate) fn slot_at(&self, point: Point) -> Option<Area> {
+        self.visual.scene()?.tile_at(point).map(|tile| tile.area)
+    }
+
     pub(crate) fn scene_point(&self, (x, y): (i32, i32)) -> Option<Point> {
         let placement = self.shown_at?;
         let scene = self.visual.scene()?;
@@ -288,6 +306,7 @@ impl PillWindow {
         self.visible = false;
         self.pointer = None;
         self.visual.highlight(None);
+        self.visual.rest_tiles();
         if self.visual.set_hovered_layers(Vec::new()) {
             self.drawn_at = None;
         }

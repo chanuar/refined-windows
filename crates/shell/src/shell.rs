@@ -70,6 +70,7 @@ const DOCK_TIMER: usize = 3;
 const DOCK_DELAY_MS: u32 = 40;
 const PREVIEW_SHOW_TIMER: usize = 4;
 const PREVIEW_SHOW_MS: u32 = 450;
+const PREVIEW_SWITCH_MS: u32 = 60;
 const PREVIEW_HIDE_TIMER: usize = 5;
 const PREVIEW_HIDE_MS: u32 = 300;
 const ISLANDS_TIMER: usize = 6;
@@ -452,7 +453,8 @@ impl State {
             return;
         }
         self.band_mode = BandMode::from_merged(merged);
-        if let Some(band_window) = &self.band_window {
+        if let Some(band_window) = &mut self.band_window {
+            band_window.aim_light(&self.glass, None);
             let _faded = band_window.fade(&self.glass, merged, animations_enabled());
         }
         let shape = self.band_shape();
@@ -536,6 +538,27 @@ impl State {
         if let Some(window) = window {
             window.hover(&self.glass, client);
         }
+        self.light_band(sender, client);
+    }
+
+    fn light_band(&mut self, sender: WPARAM, client: Option<(i32, i32)>) {
+        if let Some(secondary) = self
+            .secondaries
+            .iter_mut()
+            .find(|secondary| secondary.dock().sent(sender))
+        {
+            secondary.light_band(&self.glass, client);
+            return;
+        }
+        let Some(dock) = self.dock.as_ref().filter(|dock| dock.sent(sender)) else {
+            return;
+        };
+        if let Some(band_window) = self.band_window.as_mut() {
+            let target = client
+                .filter(|_| self.band_mode.merged())
+                .and_then(|client| band_window.point_under(dock, client));
+            band_window.aim_light(&self.glass, target);
+        }
     }
 
     fn pill_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
@@ -571,6 +594,7 @@ impl State {
             }
             return;
         }
+        let left_slot = self.hovered_slot();
         let switched = dock != self.hover_dock;
         self.hover_dock = dock;
         self.hover_point = self
@@ -590,9 +614,16 @@ impl State {
             || self
                 .hover_point
                 .is_none_or(|point| point.x < anchor.left || point.x >= anchor.left + anchor.width);
-        if moved_out {
-            self.show_preview();
+        if !moved_out {
+            self.cancel(PREVIEW_SHOW_TIMER);
+        } else if switched || self.hovered_slot() != left_slot {
+            self.schedule(PREVIEW_SHOW_TIMER, PREVIEW_SWITCH_MS);
         }
+    }
+
+    fn hovered_slot(&self) -> Option<Area> {
+        self.dock_window(self.hover_dock)?
+            .slot_at(self.hover_point?)
     }
 
     fn preview_anchor(&self) -> Option<Area> {
