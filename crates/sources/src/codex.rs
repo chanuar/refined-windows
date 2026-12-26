@@ -7,6 +7,7 @@ mod protocol;
 mod response;
 mod session;
 mod session_files;
+mod windows;
 
 pub use error::CodexError;
 #[cfg(windows)]

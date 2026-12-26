@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use refined_windows_core::time::Timestamp;
-use refined_windows_core::usage::{Percent, UsageLimits, UsageWindow};
+use refined_windows_core::usage::{Percent, UsageWindow};
 use serde::Deserialize;
 
 use super::response::Plan;
+use super::windows::sorted_by_length;
 use super::{CodexError, CodexLimits};
 
 const TOKEN_COUNT_EVENT: &str = "token_count";
@@ -31,14 +32,14 @@ fn parse_limits_line(line: &[u8]) -> Option<SessionLimits> {
     }
     let recorded_at = parse_utc_timestamp(&line.timestamp?)?;
     let rate_limits = payload.rate_limits.filter(SessionRateLimits::is_main)?;
-    let limits = UsageLimits {
-        short: rate_limits
+    let limits = sorted_by_length(
+        rate_limits
             .primary
             .and_then(|window| window.into_usage_window(recorded_at)),
-        weekly: rate_limits
+        rate_limits
             .secondary
             .and_then(|window| window.into_usage_window(recorded_at)),
-    };
+    );
     if limits.is_empty() {
         return None;
     }
@@ -146,6 +147,8 @@ fn days_since_unix_epoch(year: i64, month: u32, day: u32) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use refined_windows_core::usage::UsageLimits;
+
     use super::*;
 
     const RECORDED_AT: &str = "2030-03-17T09:15:30.250Z";
