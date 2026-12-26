@@ -150,7 +150,13 @@ fn redraws_dock(notifier: &Arc<OnceLock<Notifier>>) -> impl Fn() + Clone + Send 
 fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
     let settings_path = folder.join(Settings::FILE_NAME);
-    let Loaded { settings, broken } = Settings::load_or_create(&settings_path)?;
+    let Loaded {
+        mut settings,
+        broken,
+    } = Settings::load_or_create(&settings_path)?;
+    if broken {
+        settings.start_with_windows |= autostart::is_registered();
+    }
     let first_report = SaveReport {
         saved: true,
         startup_applied: broken || autostart::apply(settings.start_with_windows).is_ok(),
@@ -209,6 +215,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_demand(Arc::clone(&demand))
                 .with_guard(guard)
                 .with_broken_settings_file(broken)
+                .with_startup_check(autostart::is_blocked_by_windows)
                 .with_save_reports(first_report, reports),
         ),
     )?;
