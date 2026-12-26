@@ -6,13 +6,11 @@ use std::time::{Duration, Instant};
 
 use refined_windows_core::media::Artwork;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Storage::FileSystem::{
-    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
-};
 use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
-use windows::core::{GUID, HSTRING, PCWSTR, w};
+use windows::core::{GUID, HSTRING};
 
 use crate::app_icons;
+use crate::app_names::file_description;
 use crate::media::store_display_name;
 use crate::open_windows::AppSource;
 use crate::package_logo::decode_image;
@@ -20,7 +18,6 @@ use crate::process_windows::ProcessWindows;
 use crate::taskbar_automation::{TaskbarButton, area_of};
 use crate::tray_registry::{IconIdentity, IconSettings, RegisteredIcon, TrayKey, clean_tooltip};
 
-const CHARACTER: usize = 1;
 const SLOW_ANSWER: Duration = Duration::from_millis(250);
 const SHOWN_BY_THE_STATUS_GROUP: [GUID; 3] = [
     GUID::from_u128(0x7820_ae73_23e3_4229_82c1_e41c_b67d_5b9c),
@@ -229,46 +226,6 @@ fn describe(executable: &Path, windows: &ProcessWindows) -> Option<String> {
         .and_then(|app| store_display_name(&HSTRING::from(app)))
         .filter(|name| !name.is_empty())
         .or_else(|| file_description(executable))
-}
-
-fn file_description(executable: &Path) -> Option<String> {
-    let path = HSTRING::from(executable);
-    // SAFETY: `path` outlives the call.
-    let size = unsafe { GetFileVersionInfoSizeW(&path, None) };
-    if size == 0 {
-        return None;
-    }
-    let mut info = vec![0u32; usize::try_from(size).ok()?.div_ceil(size_of::<u32>())];
-    // SAFETY: `info` is writable for `size` bytes and `path` outlives the call.
-    unsafe { GetFileVersionInfoW(&path, None, size, info.as_mut_ptr().cast()) }.ok()?;
-    let translation = version_value(&info, w!(r"\VarFileInfo\Translation"), size_of::<u16>())?;
-    let &[language, code_page, ..] = translation else {
-        return None;
-    };
-    let query = HSTRING::from(format!(
-        r"\StringFileInfo\{language:04x}{code_page:04x}\FileDescription"
-    ));
-    let text = version_value(&info, PCWSTR(query.as_ptr()), CHARACTER)?;
-    let end = text
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(text.len());
-    Some(String::from_utf16_lossy(&text[..end]))
-}
-
-fn version_value(info: &[u32], query: PCWSTR, unit_length: usize) -> Option<&[u16]> {
-    let mut value = std::ptr::null_mut();
-    let mut length = 0;
-    // SAFETY: `info` holds a version resource and `query` is null terminated.
-    let found =
-        unsafe { VerQueryValueW(info.as_ptr().cast(), query, &raw mut value, &raw mut length) };
-    if !found.as_bool() || value.is_null() {
-        return None;
-    }
-    let units = usize::try_from(length).ok()? / unit_length;
-    // SAFETY: `value` points into `info`, whose words keep it aligned, and the system reports
-    // how much of it belongs to the value.
-    Some(unsafe { std::slice::from_raw_parts(value.cast::<u16>(), units) })
 }
 
 #[cfg(test)]

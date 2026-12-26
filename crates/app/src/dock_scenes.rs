@@ -48,6 +48,7 @@ pub(crate) struct DockSlot<'a> {
     pub(crate) item: &'a DockItem,
     pub(crate) icon: Option<Artwork>,
     pub(crate) initial: char,
+    pub(crate) name: String,
     pub(crate) unread: usize,
 }
 
@@ -124,6 +125,7 @@ pub(crate) fn dock_scene(
     });
     let start = row.area(0);
     scene.tiles.push(start_tile(start, palette));
+    scene.label(start, "Inicio");
     scene.hits.push(HitArea {
         area: start,
         action: Action::Dock(DockCommand::OpenStart),
@@ -131,12 +133,29 @@ pub(crate) fn dock_scene(
     for (index, slot) in slots.iter().enumerate() {
         let area = row.area(index + START_SLOTS);
         scene.tiles.push(app_tile(slot, area, palette, metrics));
+        scene.label(area, spoken_name(slot));
         scene.hits.push(HitArea {
             area,
             action: Action::Dock(on_click(slot.item, foreground)),
         });
     }
     scene
+}
+
+fn spoken_name(slot: &DockSlot<'_>) -> String {
+    let mut parts = vec![slot.name.clone()];
+    match slot.item.windows.len() {
+        0 => {}
+        1 => parts.push("1 ventana abierta".to_owned()),
+        count => parts.push(format!("{count} ventanas abiertas")),
+    }
+    if slot.unread > 0 {
+        parts.push(format!("{} sin leer", slot.unread));
+    }
+    if slot.item.flashing {
+        parts.push("pide atención".to_owned());
+    }
+    parts.join(", ")
 }
 
 fn start_tile(slot: Area, palette: &Palette) -> Tile {
@@ -749,12 +768,14 @@ mod tests {
                 item: &pinned,
                 icon: None,
                 initial: 'e',
+                name: "Editor".to_owned(),
                 unread: 0,
             },
             DockSlot {
                 item: &running,
                 icon: None,
                 initial: 'b',
+                name: "Editor".to_owned(),
                 unread: 0,
             },
         ];
@@ -785,6 +806,7 @@ mod tests {
             item,
             icon: None,
             initial: 'x',
+            name: "Editor".to_owned(),
             unread: 0,
         });
         let scene = dock_scene(
@@ -810,6 +832,7 @@ mod tests {
                 item,
                 icon: None,
                 initial: 'x',
+                name: "Editor".to_owned(),
                 unread: 0,
             })
             .collect();

@@ -1,3 +1,4 @@
+use refined_windows_core::accessibility::Label;
 use refined_windows_core::media::{Artwork, MediaCommand, NowPlaying};
 
 use crate::format;
@@ -120,6 +121,7 @@ enum Icon {
 pub(crate) fn media_pill(track: &Track, palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
     let mut shapes = Vec::new();
     let mut hits = Vec::new();
+    let mut labels = Vec::new();
     let art = Area::new(PILL_LEFT, MIDDLE - PILL_ART / 2.0, PILL_ART, PILL_ART);
     artwork_or_placeholder(
         &mut shapes,
@@ -159,8 +161,11 @@ pub(crate) fn media_pill(track: &Track, palette: &Palette, metrics: &dyn TextMet
     for (icon, command, enabled) in buttons {
         let area = Area::new(x, MIDDLE - PILL_BUTTON / 2.0, PILL_BUTTON, PILL_BUTTON);
         button(
-            &mut shapes,
-            &mut hits,
+            &mut Buttons {
+                shapes: &mut shapes,
+                hits: &mut hits,
+                labels: &mut labels,
+            },
             area,
             PILL_ICON,
             icon,
@@ -171,6 +176,7 @@ pub(crate) fn media_pill(track: &Track, palette: &Palette, metrics: &dyn TextMet
     }
     let mut pill = scene(x + PILL_RIGHT, shapes);
     pill.hits = hits;
+    pill.labels = labels;
     pill
 }
 
@@ -240,8 +246,11 @@ pub(crate) fn media_panel(track: &Track, palette: &Palette, metrics: &dyn TextMe
     for (icon, command, enabled) in buttons {
         let area = Area::new(x, column.y, PANEL_BUTTON, PANEL_BUTTON);
         button(
-            &mut column.shapes,
-            &mut column.hits,
+            &mut Buttons {
+                shapes: &mut column.shapes,
+                hits: &mut column.hits,
+                labels: &mut column.labels,
+            },
             area,
             PANEL_ICON,
             icon,
@@ -328,9 +337,23 @@ fn note_icon(shapes: &mut Vec<Shape>, area: Area, color: Color) {
     });
 }
 
+const fn name_of(icon: Icon) -> &'static str {
+    match icon {
+        Icon::Play => "Reproducir",
+        Icon::Pause => "Pausar",
+        Icon::Next => "Siguiente",
+        Icon::Previous => "Anterior",
+    }
+}
+
+struct Buttons<'a> {
+    shapes: &'a mut Vec<Shape>,
+    hits: &'a mut Vec<HitArea>,
+    labels: &'a mut Vec<Label>,
+}
+
 fn button(
-    shapes: &mut Vec<Shape>,
-    hits: &mut Vec<HitArea>,
+    into: &mut Buttons<'_>,
     area: Area,
     icon_size: f32,
     icon: Icon,
@@ -342,7 +365,7 @@ fn button(
         y: area.top + area.height / 2.0,
     };
     draw_icon(
-        shapes,
+        into.shapes,
         icon,
         center,
         icon_size,
@@ -353,7 +376,12 @@ fn button(
         },
     );
     if let Some(command) = command {
-        hits.push(HitArea {
+        into.labels.push(Label {
+            area,
+            text: name_of(icon).to_owned(),
+            checked: None,
+        });
+        into.hits.push(HitArea {
             area,
             action: Action::Media(command),
         });

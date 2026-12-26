@@ -1,3 +1,4 @@
+use refined_windows_core::accessibility::Label;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
@@ -45,6 +46,7 @@ pub(crate) struct Note {
 pub(crate) struct Column<'a> {
     pub(crate) shapes: Vec<Shape>,
     pub(crate) hits: Vec<HitArea>,
+    pub(crate) labels: Vec<Label>,
     pub(crate) metrics: &'a dyn TextMetrics,
     pub(crate) palette: Palette,
     pub(crate) left: f32,
@@ -63,6 +65,7 @@ impl<'a> Column<'a> {
         Self {
             shapes: Vec::new(),
             hits: Vec::new(),
+            labels: Vec::new(),
             metrics,
             palette: *palette,
             left: padding_x,
@@ -78,6 +81,7 @@ impl<'a> Column<'a> {
         });
         scene.shapes = self.shapes;
         scene.hits = self.hits;
+        scene.labels = self.labels;
         scene
     }
 

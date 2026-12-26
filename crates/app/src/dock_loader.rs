@@ -6,6 +6,7 @@ use refined_windows_core::media::Artwork;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
 use crate::app_icons;
+use crate::app_names;
 use crate::open_windows::AppSource;
 use crate::pinned_apps::{self, PinnedApp};
 
@@ -13,6 +14,7 @@ pub(crate) enum Request {
     ImportPins,
     Pins(Vec<String>),
     AppIcon(AppId, AppSource),
+    AppName(AppId, AppSource),
     WindowIcon(WindowId),
 }
 
@@ -20,6 +22,7 @@ pub(crate) enum Loaded {
     ImportedPins(Vec<String>, Vec<PinnedApp>),
     Pins(Vec<PinnedApp>),
     AppIcon(AppId, Option<Artwork>),
+    AppName(AppId, Option<String>),
     WindowIcon(WindowId, Option<Artwork>),
 }
 
@@ -71,6 +74,7 @@ pub(crate) fn load(request: Request) -> Loaded {
         }
         Request::Pins(launches) => Loaded::Pins(pinned_apps::resolve_all(&launches)),
         Request::AppIcon(app, source) => Loaded::AppIcon(app, app_icons::load(&source)),
+        Request::AppName(app, source) => Loaded::AppName(app, app_names::load(&source)),
         Request::WindowIcon(window) => Loaded::WindowIcon(window, app_icons::load_window(window)),
     }
 }

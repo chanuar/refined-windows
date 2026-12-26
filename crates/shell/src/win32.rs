@@ -1,4 +1,4 @@
-use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HBRUSH, HMONITOR, MONITORINFO};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -40,6 +40,13 @@ pub(crate) fn register_class(
         return Err(Error::from_thread());
     }
     Ok(())
+}
+
+pub(crate) fn packed_point((x, y): (i32, i32)) -> LPARAM {
+    let [x0, x1, ..] = x.to_le_bytes();
+    let [y0, y1, ..] = y.to_le_bytes();
+    let packed = i32::from_le_bytes([x0, x1, y0, y1]);
+    LPARAM(isize::try_from(packed).unwrap_or_default())
 }
 
 pub(crate) fn run_message_loop() -> Result<()> {

@@ -130,8 +130,10 @@ pub(crate) fn status_scene(
     push_icon_hits(&mut scene, chevron.map(|size| size.width), quick_end);
     if let Some(badge) = badge {
         let right = badge.area.left + badge.area.width + BADGE_GAP / 2.0;
+        let area = Area::new(quick_end, 0.0, right - quick_end, PILL_HEIGHT);
+        scene.label(area, format!("Notificaciones: {}", badge.label));
         scene.hits.push(HitArea {
-            area: Area::new(quick_end, 0.0, right - quick_end, PILL_HEIGHT),
+            area,
             action: Action::ShowNotifications,
         });
         badge.draw(&mut scene, palette);
@@ -146,13 +148,19 @@ pub(crate) fn status_scene(
 fn push_icon_hits(scene: &mut Scene, chevron_width: Option<f32>, end: f32) {
     let tray_end = chevron_width.map_or(0.0, |width| PADDING_X + width + ICON_GAP / 2.0);
     if chevron_width.is_some() {
+        scene.label(
+            Area::new(0.0, 0.0, tray_end, PILL_HEIGHT),
+            "Iconos de la bandeja",
+        );
         scene.hits.push(HitArea {
             area: Area::new(0.0, 0.0, tray_end, PILL_HEIGHT),
             action: Action::ShowTray,
         });
     }
+    let quick_settings = Area::new(tray_end, 0.0, end - tray_end, PILL_HEIGHT);
+    scene.label(quick_settings, "Red y volumen");
     scene.hits.push(HitArea {
-        area: Area::new(tray_end, 0.0, end - tray_end, PILL_HEIGHT),
+        area: quick_settings,
         action: Action::Dock(DockCommand::OpenQuickSettings),
     });
 }

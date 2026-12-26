@@ -10,6 +10,7 @@ use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Area, Point, Scene, TextMetrics};
 
 use crate::app_icons::AppIcons;
+use crate::app_names::AppNames;
 use crate::dock_loader::{self, DockLoader, Loaded, Request};
 use crate::dock_scenes::{
     DockSlot, MAX_PREVIEWS, PreviewWindow, START_SLOTS, SlotRow, dock_scene, menu_scene,
@@ -35,6 +36,7 @@ pub(crate) struct TaskbarDock {
     order: WindowOrder,
     app_order: AppOrder,
     icons: AppIcons,
+    names: AppNames,
     pinned: Vec<PinnedApp>,
     pin_order: Vec<String>,
     imported_pins: Option<Vec<String>>,
@@ -96,6 +98,7 @@ impl TaskbarDock {
                 self.pin_order.clone_from(&launches);
                 self.imported_pins = Some(launches);
             }
+            Loaded::AppName(app, name) => self.names.accept(app, name),
             other => self.icons.accept(other),
         }
     }
@@ -208,6 +211,7 @@ impl TaskbarDock {
             .collect();
         self.icons
             .forget_closed(&apps, |window| monitor_of.contains_key(&window));
+        self.names.keep_only(&apps);
         self.sources.retain(|app, _| apps.contains(app));
         self.shown = shown;
         scenes
@@ -236,6 +240,9 @@ impl TaskbarDock {
                             })
                         }),
                     initial: source.as_ref().map_or('?', initial_of),
+                    name: self
+                        .names
+                        .name(&item.app, source.as_ref(), self.loader.as_ref()),
                     unread: self.unread_in(&item.app, source.as_ref()),
                 }
             })

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod app_icons;
+mod app_names;
 mod autostart;
 mod cache;
 mod card_scenes;

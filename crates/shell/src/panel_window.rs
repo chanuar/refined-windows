@@ -24,6 +24,7 @@ use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene};
 
+use crate::accessibility::{self, Accessible, Kind, Press};
 use crate::appearance::Look;
 use crate::control::{
     self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU,
@@ -79,6 +80,7 @@ pub(crate) enum PanelSpot {
 }
 
 pub(crate) struct PanelWindow {
+    accessible: Accessible,
     hwnd: HWND,
     visual: PanelVisual,
     scene: Scene,
@@ -143,7 +145,10 @@ impl PanelWindow {
         visual.apply_look(glass, look)?;
         let dpi = fitting_dpi(scene.size.height, anchor);
         visual.draw(glass, &scene, Marked::default(), dpi)?;
+        let accessible = Accessible::new(hwnd, Kind::Panel);
+        accessible.describe(Some(&scene));
         let panel = Self {
+            accessible,
             hwnd,
             visual,
             scene,
@@ -172,6 +177,8 @@ impl PanelWindow {
             .focused
             .and_then(|focused| focus::kept(&self.scene.hits, &scene.hits, focused));
         self.scene = scene;
+        self.accessible.describe(Some(&self.scene));
+        self.accessible.set_focused(self.focused_action());
         self.anchor = *anchor;
         self.dpi = dpi;
         if redraw {
@@ -209,10 +216,34 @@ impl PanelWindow {
 
     pub(crate) fn move_focus(&mut self, glass: &Glass, step: FocusStep) {
         let focused = focus::moved(&self.scene.hits, self.focused, step);
-        if focused != self.focused {
-            self.focused = focused;
+        self.focus(glass, focused);
+    }
+
+    fn focus(&mut self, glass: &Glass, hit: Option<usize>) {
+        if hit != self.focused {
+            self.focused = hit;
+            self.accessible.set_focused(self.focused_action());
             let _drawn = self.draw(glass);
         }
+    }
+
+    pub(crate) fn focus_wanted_by_screen_reader(&mut self, glass: &Glass) {
+        if let Some(action) = self.accessible.take_wanted_focus()
+            && let Some(hit) = self.position_of(&action)
+        {
+            self.focus(glass, Some(hit));
+        }
+    }
+
+    pub(crate) fn pressed_by_screen_reader(&self) -> Option<Action> {
+        match self.accessible.take_press()? {
+            Press::Action(action) => self.position_of(&action).map(|_| action),
+            Press::Window => None,
+        }
+    }
+
+    fn position_of(&self, action: &Action) -> Option<usize> {
+        self.scene.hits.iter().position(|hit| hit.action == *action)
     }
 
     pub(crate) fn focused_action(&self) -> Option<&Action> {
@@ -255,6 +286,7 @@ impl PanelWindow {
     }
 
     pub(crate) fn set_accessible_name(&self, name: &str) {
+        self.accessible.set_name(name);
         // SAFETY: `hwnd` is a window owned by this thread and the text is copied during the call.
         let _set = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) };
     }
@@ -275,6 +307,9 @@ impl PanelWindow {
             anchor,
             self.dpi,
         );
+        let scale = scale_of(self.dpi);
+        let margin = (MARGIN_DIPS * scale).round();
+        self.accessible.place((margin, margin), scale);
         self.keep_inside_band_monitor(rect, anchor.band);
         // SAFETY: `hwnd` is a window owned by this thread.
         unsafe {
@@ -406,6 +441,9 @@ fn pressed_modifiers() -> Modifiers {
 }
 
 extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if let Some(answer) = accessibility::answer(hwnd, message, wparam, lparam) {
+        return answer;
+    }
     match message {
         WM_ACTIVATE if (wparam.0 & 0xFFFF) == usize::try_from(WA_INACTIVE).unwrap_or_default() => {
             post_to_control(WM_PANEL_CLOSE, hwnd, LPARAM(0));

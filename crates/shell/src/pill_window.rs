@@ -20,6 +20,7 @@ use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point};
 use refined_windows_core::tile::Tile;
 
+use crate::accessibility::{self, Accessible, Kind, Press};
 use crate::appearance::Look;
 use crate::control::{
     self, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
@@ -27,6 +28,7 @@ use crate::control::{
 };
 use crate::glass::{Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, to_f32};
 use crate::presenter::PillView;
+use crate::shell::whole_pixels;
 use crate::slide::Slide;
 use crate::win32::{WM_MOUSELEAVE, register_class, release_capture, track_leave};
 
@@ -46,6 +48,7 @@ struct Placement {
 }
 
 pub(crate) struct PillWindow {
+    accessible: Accessible,
     visual: PillVisual,
     hwnd: HWND,
     shown_at: Option<Placement>,
@@ -89,8 +92,10 @@ impl PillWindow {
     fn prepare(hwnd: HWND, glass: &Glass) -> Result<Self> {
         set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
         set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
+        let visual = PillVisual::new(glass, hwnd)?;
         Ok(Self {
-            visual: PillVisual::new(glass, hwnd)?,
+            accessible: Accessible::new(hwnd, Kind::Pill),
+            visual,
             hwnd,
             shown_at: None,
             visible: false,
@@ -123,6 +128,9 @@ impl PillWindow {
         };
         self.shown_at = moved.is_ok().then_some(placement);
         self.visible |= moved.is_ok();
+        if let Some(origin) = self.scene_origin() {
+            self.accessible.place(origin, scale_of(dpi));
+        }
         if self.pointer.is_some() {
             self.show_hover(glass);
         }
@@ -260,7 +268,25 @@ impl PillWindow {
         self.visual.set_scene(view.map(|view| view.scene.clone()));
         self.drawn_at = None;
         self.shown_at = None;
-        set_accessible_name(self.hwnd, view.map_or("", |view| view.name.as_str()));
+        let name = view.map_or("", |view| view.name.as_str());
+        set_accessible_name(self.hwnd, name);
+        self.accessible.set_name(name);
+        self.accessible.describe(self.visual.scene());
+    }
+
+    pub(crate) fn pressed_by_screen_reader(&self) -> Option<Press> {
+        self.accessible.take_press()
+    }
+
+    pub(crate) fn center_of(&self, action: &Action) -> Option<(i32, i32)> {
+        let hits = &self.visual.scene()?.hits;
+        let area = hits.iter().find(|hit| hit.action == *action)?.area;
+        let (origin_x, origin_y) = self.scene_origin()?;
+        let scale = scale_of(self.shown_at?.dpi);
+        Some((
+            whole_pixels(origin_x + (area.left + area.width / 2.0) * scale),
+            whole_pixels(origin_y + (area.top + area.height / 2.0) * scale),
+        ))
     }
 
     pub(crate) fn sent(&self, wparam: WPARAM) -> bool {
@@ -373,6 +399,9 @@ pub(crate) fn set_window_attribute<T>(
 }
 
 extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if let Some(answer) = accessibility::answer(hwnd, message, wparam, lparam) {
+        return answer;
+    }
     if message == WM_MOUSEACTIVATE {
         return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default());
     }
