@@ -1,5 +1,6 @@
 mod appearance;
 mod band_window;
+mod chrome;
 mod control;
 mod event_hook;
 mod fullscreen;

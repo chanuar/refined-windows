@@ -4,7 +4,7 @@ use refined_windows_core::scene::{
 };
 
 use crate::panel_scenes::Column;
-use crate::theme::{AMBER_TEXT, MINT, SECONDARY, TEXT, TRACK, style};
+use crate::theme::{Palette, style};
 
 pub(crate) const SETTINGS_PANEL_WIDTH: f32 = 340.0;
 const PADDING_X: f32 = 22.0;
@@ -18,8 +18,7 @@ const SWITCH_HEIGHT: f32 = 20.0;
 const KNOB_INSET: f32 = 2.0;
 const CHIP_PADDING_X: f32 = 8.0;
 const CHIP_HEIGHT: f32 = 22.0;
-const CHIP_FILL: Color = Color::white(26);
-const LABEL: Color = Color::white(219);
+const CHIP_FILL_ALPHA: u8 = 26;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -50,9 +49,19 @@ pub(crate) enum HotkeyState {
     Failed(String),
 }
 
-pub(crate) fn settings_panel(panel: &SettingsPanel, metrics: &dyn TextMetrics) -> Scene {
-    let mut column = Column::new(metrics, SETTINGS_PANEL_WIDTH, PADDING_X, PADDING_TOP);
-    column.line("Ajustes", style(15.0, Weight::Semibold, TEXT));
+pub(crate) fn settings_panel(
+    panel: &SettingsPanel,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) -> Scene {
+    let mut column = Column::new(
+        metrics,
+        palette,
+        SETTINGS_PANEL_WIDTH,
+        PADDING_X,
+        PADDING_TOP,
+    );
+    column.line("Ajustes", style(15.0, Weight::Semibold, palette.text()));
     column.gap(8.0);
     switch_row(
         &mut column,
@@ -84,7 +93,10 @@ pub(crate) fn settings_panel(panel: &SettingsPanel, metrics: &dyn TextMetrics) -
     column.gap(SECTION_GAP);
     column.divider();
     column.gap(SECTION_GAP);
-    column.line("Píldoras", style(11.0, Weight::Semibold, SECONDARY));
+    column.line(
+        "Píldoras",
+        style(11.0, Weight::Semibold, palette.secondary()),
+    );
     column.gap(2.0);
     for pill in &panel.pills {
         switch_row(
@@ -102,6 +114,7 @@ pub(crate) fn settings_panel(panel: &SettingsPanel, metrics: &dyn TextMetrics) -
 }
 
 fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Preference) {
+    let palette = column.palette;
     let top = column.y;
     row_label(column, label, top);
     let track = Area::new(
@@ -110,7 +123,11 @@ fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Prefer
         SWITCH_WIDTH,
         SWITCH_HEIGHT,
     );
-    column.fill(track, SWITCH_HEIGHT / 2.0, if on { MINT } else { TRACK });
+    column.fill(
+        track,
+        SWITCH_HEIGHT / 2.0,
+        if on { palette.mint } else { palette.track() },
+    );
     let knob_radius = SWITCH_HEIGHT / 2.0 - KNOB_INSET;
     let knob_x = if on {
         track.left + track.width - KNOB_INSET - knob_radius
@@ -123,17 +140,22 @@ fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Prefer
             y: track.top + SWITCH_HEIGHT / 2.0,
         },
         radius: knob_radius,
-        fill: Color::white(255),
+        fill: if on {
+            Color::white(255)
+        } else {
+            palette.text()
+        },
     });
     finish_row(column, top, Action::Toggle(preference));
 }
 
 fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState) {
+    let palette = column.palette;
     let top = column.y;
     row_label(column, "Atajo de teclado", top);
     let (chip_text, chip_color) = match state {
-        HotkeyState::Recording => ("Pulsa la combinación", AMBER_TEXT),
-        HotkeyState::Idle | HotkeyState::Failed(_) => (hotkey, TEXT),
+        HotkeyState::Recording => ("Pulsa la combinación", palette.amber_text),
+        HotkeyState::Idle | HotkeyState::Failed(_) => (hotkey, palette.text()),
     };
     let chip_style = style(12.0, Weight::Semibold, chip_color);
     let size = column.measure(chip_text, chip_style);
@@ -143,7 +165,7 @@ fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState) {
         size.width + 2.0 * CHIP_PADDING_X,
         CHIP_HEIGHT,
     );
-    column.fill(chip, 6.0, CHIP_FILL);
+    column.fill(chip, 6.0, palette.ink(CHIP_FILL_ALPHA));
     column.shapes.push(Shape::Text {
         origin: Point {
             x: chip.left + CHIP_PADDING_X,
@@ -157,12 +179,12 @@ fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState) {
     let (note, color) = match state {
         HotkeyState::Idle => (
             "Abre el primer panel. Haz clic para cambiarlo.".to_owned(),
-            SECONDARY,
+            palette.secondary(),
         ),
-        HotkeyState::Recording => ("Esc para cancelar.".to_owned(), SECONDARY),
+        HotkeyState::Recording => ("Esc para cancelar.".to_owned(), palette.secondary()),
         HotkeyState::Failed(tried) => (
             format!("No se pudo usar {tried}. Puede que otra aplicación ya lo use."),
-            AMBER_TEXT,
+            palette.amber_text,
         ),
     };
     column.line(&note, style(11.0, Weight::Regular, color));
@@ -175,7 +197,8 @@ fn action_row(column: &mut Column<'_>, label: &str, action: Action) {
 }
 
 fn row_label(column: &mut Column<'_>, label: &str, top: f32) {
-    let label_style = style(13.0, Weight::Regular, LABEL);
+    let palette = column.palette;
+    let label_style = style(13.0, Weight::Regular, palette.label());
     let size = column.measure(label, label_style);
     let room = column.width() - SWITCH_WIDTH - 12.0;
     column.shapes.push(Shape::Text {
@@ -206,6 +229,7 @@ fn finish_row(column: &mut Column<'_>, top: f32, action: Action) {
 mod tests {
     use super::*;
     use crate::pill_scenes::tests::FixedWidthText;
+    use crate::theme::MINT;
 
     fn panel(state: HotkeyState) -> SettingsPanel {
         SettingsPanel {
@@ -243,7 +267,7 @@ mod tests {
 
     #[test]
     fn every_row_has_its_action_in_order() {
-        let scene = settings_panel(&panel(HotkeyState::Idle), &FixedWidthText);
+        let scene = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
         let actions: Vec<&Action> = scene.hits.iter().map(|hit| &hit.action).collect();
         assert_eq!(
             actions,
@@ -261,7 +285,7 @@ mod tests {
 
     #[test]
     fn rows_do_not_overlap() {
-        let scene = settings_panel(&panel(HotkeyState::Idle), &FixedWidthText);
+        let scene = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
         for pair in scene.hits.windows(2) {
             assert!(pair[0].area.top + pair[0].area.height <= pair[1].area.top);
         }
@@ -271,7 +295,8 @@ mod tests {
 
     #[test]
     fn switches_show_their_state() {
-        let scene = settings_panel(&panel(HotkeyState::Idle), &FixedWidthText);
+        let dark = Palette::dark();
+        let scene = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
         let tracks: Vec<Color> = scene
             .shapes
             .iter()
@@ -282,7 +307,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(tracks, vec![TRACK, MINT, TRACK, MINT, TRACK]);
+        assert_eq!(
+            tracks,
+            vec![dark.track(), MINT, dark.track(), MINT, dark.track()]
+        );
     }
 
     #[test]
@@ -294,20 +322,33 @@ mod tests {
                 .iter()
                 .any(|hit| hit.action == Action::Toggle(Preference::TaskbarIslands))
         };
-        assert!(!islands(&settings_panel(&state, &FixedWidthText)));
+        assert!(!islands(&settings_panel(
+            &state,
+            &Palette::dark(),
+            &FixedWidthText
+        )));
         state.own_taskbar = true;
-        assert!(islands(&settings_panel(&state, &FixedWidthText)));
+        assert!(islands(&settings_panel(
+            &state,
+            &Palette::dark(),
+            &FixedWidthText
+        )));
     }
 
     #[test]
     fn the_hotkey_row_follows_the_recording_state() {
-        let idle = settings_panel(&panel(HotkeyState::Idle), &FixedWidthText);
+        let idle = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
         assert!(texts(&idle).contains(&"Ctrl+Alt+B"));
-        let recording = settings_panel(&panel(HotkeyState::Recording), &FixedWidthText);
+        let recording = settings_panel(
+            &panel(HotkeyState::Recording),
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         assert!(texts(&recording).contains(&"Pulsa la combinación"));
         assert!(texts(&recording).contains(&"Esc para cancelar."));
         let failed = settings_panel(
             &panel(HotkeyState::Failed("Ctrl+Alt+X".to_owned())),
+            &Palette::dark(),
             &FixedWidthText,
         );
         assert!(

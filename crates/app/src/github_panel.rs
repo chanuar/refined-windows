@@ -1,7 +1,7 @@
 use refined_windows_core::scene::{Area, Color, Point, Scene, Shape, Weight};
 
 use crate::panel_scenes::{BAR_HEIGHT_DIPS, Column};
-use crate::theme::{AMBER_TEXT, MINT, SECONDARY, TEXT, contribution_color, style};
+use crate::theme::{Palette, style};
 
 pub(crate) const GITHUB_PANEL_WIDTH: f32 = 772.0;
 pub(crate) const MAX_ROWS: usize = 4;
@@ -11,8 +11,8 @@ const BLOCK_GAP: f32 = 18.0;
 const DIVIDER_GAP: f32 = 14.0;
 const TILE_GAP: f32 = 10.0;
 const TILE_RADIUS: f32 = 14.0;
-const TILE_FILL: Color = Color::white(15);
-const TILE_HIGHLIGHT: Color = Color::rgb(0xFB, 0xBF, 0x24).with_alpha(41);
+const TILE_FILL_ALPHA: u8 = 15;
+const TILE_HIGHLIGHT_ALPHA: u8 = 41;
 const CELL: f32 = 10.0;
 const CELL_STEP: f32 = 13.0;
 const DAY_LABELS_WIDTH: f32 = 30.0;
@@ -23,10 +23,8 @@ const ROW_BLEED: f32 = 8.0;
 const DOT: f32 = 8.0;
 const REPOSITORY_NAME_WIDTH: f32 = 200.0;
 const REPOSITORY_COUNT_WIDTH: f32 = 40.0;
-const FAINT: Color = Color::white(153);
-const LABEL: Color = Color::white(219);
-const COUNT: Color = Color::white(191);
-const LINK: Color = Color::rgb(0x9B, 0xE7, 0xC8);
+const FAINT_ALPHA: u8 = 153;
+const COUNT_ALPHA: u8 = 191;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GitHubPanel {
@@ -79,9 +77,10 @@ pub(crate) struct RepositoryBar {
 
 pub(crate) fn github_panel(
     panel: &GitHubPanel,
+    palette: &Palette,
     metrics: &dyn refined_windows_core::scene::TextMetrics,
 ) -> Scene {
-    let mut column = Column::new(metrics, GITHUB_PANEL_WIDTH, PADDING_X, PADDING_Y);
+    let mut column = Column::new(metrics, palette, GITHUB_PANEL_WIDTH, PADDING_X, PADDING_Y);
     header(&mut column, panel);
     column.gap(BLOCK_GAP);
     tiles(&mut column, &panel.tiles);
@@ -99,11 +98,12 @@ pub(crate) fn github_panel(
 }
 
 fn header(column: &mut Column<'_>, panel: &GitHubPanel) {
-    let title_style = style(16.0, Weight::Semibold, TEXT);
+    let palette = column.palette;
+    let title_style = style(16.0, Weight::Semibold, palette.text());
     let status_color = if panel.status_warning {
-        AMBER_TEXT
+        palette.amber_text
     } else {
-        SECONDARY
+        palette.secondary()
     };
     let status_style = style(12.0, Weight::Regular, status_color);
     let title = column.measure("Actividad en GitHub", title_style);
@@ -120,10 +120,11 @@ fn header(column: &mut Column<'_>, panel: &GitHubPanel) {
 }
 
 fn tiles(column: &mut Column<'_>, tiles: &[Tile]) {
+    let palette = column.palette;
     let count = f32::from(u16::try_from(tiles.len()).unwrap_or(1).max(1));
     let width = (column.width() - TILE_GAP * (count - 1.0)) / count;
-    let value_style = style(20.0, Weight::Semibold, TEXT);
-    let caption_style = style(12.0, Weight::Regular, SECONDARY);
+    let value_style = style(20.0, Weight::Semibold, palette.text());
+    let caption_style = style(12.0, Weight::Regular, palette.secondary());
     let height = 10.0
         + column.measure("0", value_style).height
         + 2.0
@@ -134,9 +135,9 @@ fn tiles(column: &mut Column<'_>, tiles: &[Tile]) {
     for tile in tiles {
         let area = Area::new(x, top, width, height);
         let fill = if tile.highlight {
-            TILE_HIGHLIGHT
+            palette.amber.with_alpha(TILE_HIGHLIGHT_ALPHA)
         } else {
-            TILE_FILL
+            palette.ink(TILE_FILL_ALPHA)
         };
         column.fill(area, TILE_RADIUS, fill);
         column.y = top + 10.0;
@@ -150,8 +151,9 @@ fn tiles(column: &mut Column<'_>, tiles: &[Tile]) {
 }
 
 fn calendar(column: &mut Column<'_>, weeks: &[[Option<u32>; 7]], months: &[MonthStart]) {
+    let palette = column.palette;
     let grid_left = column.left + DAY_LABELS_WIDTH;
-    let month_style = style(11.0, Weight::Regular, FAINT);
+    let month_style = style(11.0, Weight::Regular, palette.ink(FAINT_ALPHA));
     let mut last_week = None;
     for month in months {
         if last_week.is_some_and(|last: usize| month.week < last + MIN_WEEKS_BETWEEN_MONTHS) {
@@ -167,7 +169,7 @@ fn calendar(column: &mut Column<'_>, weeks: &[[Option<u32>; 7]], months: &[Month
     }
     column.y += column.measure("ene", month_style).height + 6.0;
     let top = column.y;
-    let day_style = style(10.0, Weight::Regular, FAINT);
+    let day_style = style(10.0, Weight::Regular, palette.ink(FAINT_ALPHA));
     let day_height = column.measure("lun", day_style).height;
     for (row, label) in [(1.0, "lun"), (3.0, "mié"), (5.0, "vie")] {
         column.y = top + row * CELL_STEP + (CELL - day_height) / 2.0;
@@ -178,7 +180,11 @@ fn calendar(column: &mut Column<'_>, weeks: &[[Option<u32>; 7]], months: &[Month
         let mut y = top;
         for day in week {
             if let Some(count) = day {
-                column.fill(Area::new(x, y, CELL, CELL), 3.0, contribution_color(*count));
+                column.fill(
+                    Area::new(x, y, CELL, CELL),
+                    3.0,
+                    palette.contribution(*count),
+                );
             }
             y += CELL_STEP;
         }
@@ -217,10 +223,14 @@ fn lists(column: &mut Column<'_>, left: &[RowList], right: &[RowList]) {
 }
 
 fn row_list(column: &mut Column<'_>, list: &RowList) {
-    column.line(list.title, style(13.0, Weight::Semibold, TEXT));
+    let palette = column.palette;
+    column.line(list.title, style(13.0, Weight::Semibold, palette.text()));
     if list.rows.is_empty() {
         column.gap(6.0 + 2.0);
-        column.line(list.empty, style(13.0, Weight::Regular, FAINT));
+        column.line(
+            list.empty,
+            style(13.0, Weight::Regular, palette.ink(FAINT_ALPHA)),
+        );
         column.gap(2.0);
     }
     for row in &list.rows {
@@ -229,7 +239,7 @@ fn row_list(column: &mut Column<'_>, list: &RowList) {
     }
     if let Some(more) = &list.more {
         column.gap(6.0);
-        let link_style = style(12.0, Weight::Regular, LINK);
+        let link_style = style(12.0, Weight::Regular, palette.link);
         let size = column.measure(&more.title, link_style);
         let area = Area::new(
             column.left - ROW_BLEED,
@@ -243,8 +253,9 @@ fn row_list(column: &mut Column<'_>, list: &RowList) {
 }
 
 fn draw_row(column: &mut Column<'_>, row: &Row) {
-    let title_style = style(13.0, Weight::Regular, TEXT);
-    let meta_style = style(12.0, Weight::Regular, FAINT);
+    let palette = column.palette;
+    let title_style = style(13.0, Weight::Regular, palette.text());
+    let meta_style = style(12.0, Weight::Regular, palette.ink(FAINT_ALPHA));
     let top = column.y;
     let title_height = column.measure(&row.title, title_style).height;
     let meta_height = column.measure(&row.meta, meta_style).height;
@@ -276,13 +287,17 @@ fn draw_row(column: &mut Column<'_>, row: &Row) {
 }
 
 fn repositories(column: &mut Column<'_>, repositories: &[RepositoryBar]) {
+    let palette = column.palette;
     column.line(
         "Repos con más commits este mes",
-        style(13.0, Weight::Semibold, TEXT),
+        style(13.0, Weight::Semibold, palette.text()),
     );
     if repositories.is_empty() {
         column.gap(8.0);
-        column.line("Sin commits este mes", style(13.0, Weight::Regular, FAINT));
+        column.line(
+            "Sin commits este mes",
+            style(13.0, Weight::Regular, palette.ink(FAINT_ALPHA)),
+        );
         return;
     }
     let most = repositories
@@ -291,8 +306,8 @@ fn repositories(column: &mut Column<'_>, repositories: &[RepositoryBar]) {
         .max()
         .unwrap_or(1)
         .max(1);
-    let name_style = style(13.0, Weight::Regular, LABEL);
-    let count_style = style(13.0, Weight::Regular, COUNT);
+    let name_style = style(13.0, Weight::Regular, palette.label());
+    let count_style = style(13.0, Weight::Regular, palette.ink(COUNT_ALPHA));
     for repository in repositories {
         column.gap(8.0);
         let top = column.y;
@@ -314,7 +329,7 @@ fn repositories(column: &mut Column<'_>, repositories: &[RepositoryBar]) {
             bar_right - bar_left,
             BAR_HEIGHT_DIPS,
         );
-        column.bar_at(track, share(repository.commits, most), MINT);
+        column.bar_at(track, share(repository.commits, most), palette.mint);
         column.link(
             Area::new(
                 column.left - ROW_BLEED,
@@ -409,6 +424,7 @@ mod tests {
     fn every_row_tile_and_repository_opens_its_page() {
         let scene = github_panel(
             &panel(vec![row("Fix", "https://github.com/a/b/pull/7")]),
+            &Palette::dark(),
             &FixedWidthText,
         );
         let urls: Vec<&str> = scene
@@ -434,13 +450,13 @@ mod tests {
 
     #[test]
     fn an_empty_list_says_so() {
-        let scene = github_panel(&panel(Vec::new()), &FixedWidthText);
+        let scene = github_panel(&panel(Vec::new()), &Palette::dark(), &FixedWidthText);
         assert!(texts(&scene).contains(&"Ninguna"));
     }
 
     #[test]
     fn only_known_days_get_a_cell() {
-        let scene = github_panel(&panel(Vec::new()), &FixedWidthText);
+        let scene = github_panel(&panel(Vec::new()), &Palette::dark(), &FixedWidthText);
         let cells = scene
             .shapes
             .iter()
@@ -453,6 +469,7 @@ mod tests {
     fn the_panel_keeps_its_width_and_fits_its_content() {
         let scene = github_panel(
             &panel(vec![row("Fix", "https://github.com/a/b/pull/7")]),
+            &Palette::dark(),
             &FixedWidthText,
         );
         assert_eq!(scene.size.width, GITHUB_PANEL_WIDTH);

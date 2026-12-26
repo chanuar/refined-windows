@@ -15,6 +15,7 @@ use crate::dock_scenes::{
 use crate::open_windows::{self, AppSource};
 use crate::pinned_apps::{self, PinnedApp};
 use crate::system_flyouts;
+use crate::theme::Palette;
 
 #[derive(Default)]
 pub(crate) struct TaskbarDock {
@@ -33,7 +34,12 @@ impl TaskbarDock {
             .collect();
     }
 
-    pub(crate) fn scene(&mut self, metrics: &dyn TextMetrics, flashing: &[u64]) -> Scene {
+    pub(crate) fn scene(
+        &mut self,
+        palette: &Palette,
+        metrics: &dyn TextMetrics,
+        flashing: &[u64],
+    ) -> Scene {
         let foreground = open_windows::foreground();
         let windows: Vec<DockWindow> = open_windows::open_windows()
             .into_iter()
@@ -69,12 +75,12 @@ impl TaskbarDock {
                 }
             })
             .collect();
-        let scene = dock_scene(&slots, foreground, metrics);
+        let scene = dock_scene(&slots, foreground, palette, metrics);
         self.shown = items;
         scene
     }
 
-    pub(crate) fn preview(&self, point: Point) -> Option<DockPreview> {
+    pub(crate) fn preview(&self, point: Point, palette: &Palette) -> Option<DockPreview> {
         let index = self.item_at(point)?;
         let windows: Vec<PreviewWindow> = self.shown[index]
             .windows
@@ -85,7 +91,7 @@ impl TaskbarDock {
                 title: open_windows::title(id),
             })
             .collect();
-        let (scene, thumbnails) = preview_scene(&windows)?;
+        let (scene, thumbnails) = preview_scene(&windows, palette)?;
         Some(DockPreview {
             anchor: slot_area(index + START_SLOTS),
             scene,
@@ -127,11 +133,11 @@ impl TaskbarDock {
             .map(|pinned| pinned.launch.clone())
     }
 
-    pub(crate) fn menu(&self, point: Point) -> Option<DockMenu> {
+    pub(crate) fn menu(&self, point: Point, palette: &Palette) -> Option<DockMenu> {
         let index = self.item_at(point)?;
         Some(DockMenu {
             anchor: slot_area(index + START_SLOTS),
-            scene: menu_scene(&self.shown[index]),
+            scene: menu_scene(&self.shown[index], palette),
         })
     }
 

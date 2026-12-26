@@ -5,7 +5,7 @@ use refined_windows_core::scene::{
 };
 
 use crate::pill_scenes::PILL_HEIGHT;
-use crate::theme::{AMBER, MINT, TEXT, TRACK, style};
+use crate::theme::{Palette, style};
 
 const SLOT_WIDTH: f32 = 44.0;
 const ICON_SIZE: f32 = 26.0;
@@ -16,7 +16,7 @@ const INDICATOR_HEIGHT: f32 = 3.0;
 const INDICATOR_BOTTOM: f32 = 2.0;
 const RUNNING_WIDTH: f32 = 6.0;
 const ACTIVE_WIDTH: f32 = 16.0;
-const RUNNING_COLOR: Color = Color::white(150);
+const RUNNING_ALPHA: u8 = 150;
 const CARD_WIDTH: f32 = 208.0;
 const THUMBNAIL_HEIGHT: f32 = 117.0;
 const TITLE_HEIGHT: f32 = 24.0;
@@ -38,6 +38,7 @@ pub(crate) struct DockSlot<'a> {
 pub(crate) fn dock_scene(
     slots: &[DockSlot<'_>],
     foreground: Option<WindowId>,
+    palette: &Palette,
     metrics: &dyn TextMetrics,
 ) -> Scene {
     let count = f32::from(u16::try_from(slots.len() + START_SLOTS).unwrap_or(u16::MAX));
@@ -46,14 +47,14 @@ pub(crate) fn dock_scene(
         height: PILL_HEIGHT,
     });
     let start = slot_area(0);
-    draw_start(&mut scene, start);
+    draw_start(&mut scene, start, palette);
     scene.hits.push(HitArea {
         area: start,
         action: Action::Dock(DockCommand::OpenStart),
     });
     for (index, slot) in slots.iter().enumerate() {
         let area = slot_area(index + START_SLOTS);
-        draw_slot(&mut scene, slot, area.left, metrics);
+        draw_slot(&mut scene, slot, area.left, palette, metrics);
         scene.hits.push(HitArea {
             area,
             action: Action::Dock(on_click(slot.item, foreground)),
@@ -62,7 +63,7 @@ pub(crate) fn dock_scene(
     scene
 }
 
-fn draw_start(scene: &mut Scene, slot: Area) {
+fn draw_start(scene: &mut Scene, slot: Area, palette: &Palette) {
     let span = START_TILE * 2.0 + START_TILE_GAP;
     let left = slot.left + (slot.width - span) / 2.0;
     let top = ICON_TOP + (ICON_SIZE - span) / 2.0;
@@ -75,7 +76,7 @@ fn draw_start(scene: &mut Scene, slot: Area) {
                 START_TILE,
             ),
             radius: START_TILE_RADIUS,
-            fill: TEXT,
+            fill: palette.text(),
         });
     }
 }
@@ -85,7 +86,7 @@ const MENU_PADDING_X: f32 = 14.0;
 const MENU_PADDING_Y: f32 = 8.0;
 const MENU_ROW_HEIGHT: f32 = 32.0;
 
-pub(crate) fn menu_scene(item: &DockItem) -> Scene {
+pub(crate) fn menu_scene(item: &DockItem, palette: &Palette) -> Scene {
     let open = if item.running() {
         "Abrir otra ventana"
     } else {
@@ -117,7 +118,7 @@ pub(crate) fn menu_scene(item: &DockItem) -> Scene {
         width: MENU_WIDTH,
         height,
     });
-    let label = style(13.0, Weight::Regular, TEXT);
+    let label = style(13.0, Weight::Regular, palette.text());
     let mut top = MENU_PADDING_Y;
     for (text, command) in rows {
         scene.shapes.push(Shape::Text {
@@ -155,7 +156,10 @@ pub(crate) struct PreviewWindow {
     pub(crate) title: String,
 }
 
-pub(crate) fn preview_scene(windows: &[PreviewWindow]) -> Option<(Scene, Vec<Thumbnail>)> {
+pub(crate) fn preview_scene(
+    windows: &[PreviewWindow],
+    palette: &Palette,
+) -> Option<(Scene, Vec<Thumbnail>)> {
     if windows.is_empty() {
         return None;
     }
@@ -173,7 +177,7 @@ pub(crate) fn preview_scene(windows: &[PreviewWindow]) -> Option<(Scene, Vec<Thu
                 y: PREVIEW_PADDING,
             },
             text: window.title.clone(),
-            style: style(12.0, Weight::Regular, TEXT),
+            style: style(12.0, Weight::Regular, palette.text()),
             max_width: Some(CARD_WIDTH - 4.0),
         });
         let area = Area::new(
@@ -185,7 +189,7 @@ pub(crate) fn preview_scene(windows: &[PreviewWindow]) -> Option<(Scene, Vec<Thu
         scene.shapes.push(Shape::Box {
             area,
             radius: THUMBNAIL_RADIUS,
-            fill: TRACK,
+            fill: palette.track(),
         });
         thumbnails.push(Thumbnail {
             window: window.id,
@@ -205,7 +209,13 @@ pub(crate) fn preview_scene(windows: &[PreviewWindow]) -> Option<(Scene, Vec<Thu
     Some((scene, thumbnails))
 }
 
-fn draw_slot(scene: &mut Scene, slot: &DockSlot<'_>, left: f32, metrics: &dyn TextMetrics) {
+fn draw_slot(
+    scene: &mut Scene,
+    slot: &DockSlot<'_>,
+    left: f32,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) {
     let icon = Area::new(
         left + (SLOT_WIDTH - ICON_SIZE) / 2.0,
         ICON_TOP,
@@ -219,9 +229,9 @@ fn draw_slot(scene: &mut Scene, slot: &DockSlot<'_>, left: f32, metrics: &dyn Te
             artwork: artwork.clone(),
         });
     } else {
-        placeholder(scene, icon, slot.initial, metrics);
+        placeholder(scene, icon, slot.initial, palette, metrics);
     }
-    let Some((width, color)) = indicator(slot.item) else {
+    let Some((width, color)) = indicator(slot.item, palette) else {
         return;
     };
     scene.shapes.push(Shape::Box {
@@ -236,26 +246,32 @@ fn draw_slot(scene: &mut Scene, slot: &DockSlot<'_>, left: f32, metrics: &dyn Te
     });
 }
 
-fn indicator(item: &DockItem) -> Option<(f32, Color)> {
+fn indicator(item: &DockItem, palette: &Palette) -> Option<(f32, Color)> {
     if item.flashing {
-        Some((ACTIVE_WIDTH, AMBER))
+        Some((ACTIVE_WIDTH, palette.amber))
     } else if item.active {
-        Some((ACTIVE_WIDTH, MINT))
+        Some((ACTIVE_WIDTH, palette.mint))
     } else if item.running() {
-        Some((RUNNING_WIDTH, RUNNING_COLOR))
+        Some((RUNNING_WIDTH, palette.ink(RUNNING_ALPHA)))
     } else {
         None
     }
 }
 
-fn placeholder(scene: &mut Scene, icon: Area, initial: char, metrics: &dyn TextMetrics) {
+fn placeholder(
+    scene: &mut Scene,
+    icon: Area,
+    initial: char,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) {
     scene.shapes.push(Shape::Box {
         area: icon,
         radius: ICON_RADIUS,
-        fill: TRACK,
+        fill: palette.track(),
     });
     let text = initial.to_uppercase().collect::<String>();
-    let text_style = style(13.0, Weight::Semibold, TEXT);
+    let text_style = style(13.0, Weight::Semibold, palette.text());
     let size = metrics.measure(&text, text_style);
     scene.shapes.push(Shape::Text {
         origin: Point {
@@ -274,6 +290,7 @@ mod tests {
 
     use super::*;
     use crate::pill_scenes::tests::FixedWidthText;
+    use crate::theme::{AMBER, MINT};
 
     fn item(app: &str, windows: &[u64], active: bool, flashing: bool) -> DockItem {
         DockItem {
@@ -301,7 +318,7 @@ mod tests {
     #[test]
     fn the_menu_offers_what_fits_the_app() {
         let actions = |item: &DockItem| -> Vec<Action> {
-            menu_scene(item)
+            menu_scene(item, &Palette::dark())
                 .hits
                 .iter()
                 .map(|hit| hit.action.clone())
@@ -349,7 +366,7 @@ mod tests {
                 title: "Otro".to_owned(),
             },
         ];
-        let (scene, thumbnails) = preview_scene(&windows).expect("two windows");
+        let (scene, thumbnails) = preview_scene(&windows, &Palette::dark()).expect("two windows");
         assert_eq!(
             scene.size.width,
             PREVIEW_PADDING * 2.0 + CARD_WIDTH * 2.0 + CARD_GAP
@@ -366,12 +383,12 @@ mod tests {
             })
             .expect("a card");
         assert_eq!(hit.action, Action::Dock(DockCommand::Activate(WindowId(9))));
-        assert!(preview_scene(&[]).is_none());
+        assert!(preview_scene(&[], &Palette::dark()).is_none());
     }
 
     #[test]
     fn an_empty_dock_still_offers_start() {
-        let scene = dock_scene(&[], None, &FixedWidthText);
+        let scene = dock_scene(&[], None, &Palette::dark(), &FixedWidthText);
         assert!((scene.size.width - (PADDING_X * 2.0 + SLOT_WIDTH)).abs() < 0.01);
         assert_eq!(scene.hits.len(), 1);
         assert_eq!(scene.hits[0].action, Action::Dock(DockCommand::OpenStart));
@@ -393,7 +410,7 @@ mod tests {
                 initial: 'b',
             },
         ];
-        let scene = dock_scene(&slots, None, &FixedWidthText);
+        let scene = dock_scene(&slots, None, &Palette::dark(), &FixedWidthText);
         assert!((scene.size.width - (PADDING_X * 2.0 + SLOT_WIDTH * 3.0)).abs() < 0.01);
         let actions: Vec<&Action> = scene.hits.iter().map(|hit| &hit.action).collect();
         assert_eq!(
@@ -420,11 +437,11 @@ mod tests {
                 initial: 'x',
             })
             .collect();
-        let scene = dock_scene(&slots, Some(WindowId(2)), &FixedWidthText);
+        let scene = dock_scene(&slots, Some(WindowId(2)), &Palette::dark(), &FixedWidthText);
         assert_eq!(
             boxes(&scene),
             vec![
-                (RUNNING_WIDTH, RUNNING_COLOR),
+                (RUNNING_WIDTH, Palette::dark().ink(RUNNING_ALPHA)),
                 (ACTIVE_WIDTH, MINT),
                 (ACTIVE_WIDTH, AMBER)
             ]

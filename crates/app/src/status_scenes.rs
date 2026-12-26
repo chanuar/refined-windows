@@ -7,7 +7,7 @@ use crate::format;
 use crate::local_time::LocalDateTime;
 use crate::pill_scenes::PILL_HEIGHT;
 use crate::status_area::{Network, Volume};
-use crate::theme::{TEXT, icon_style, style};
+use crate::theme::{Palette, icon_style, style};
 
 const PADDING_X: f32 = 10.0;
 const ICON_SIZE: f32 = 15.0;
@@ -27,7 +27,11 @@ pub(crate) struct StatusReading {
     pub(crate) volume: Option<Volume>,
 }
 
-pub(crate) fn status_scene(reading: &StatusReading, metrics: &dyn TextMetrics) -> Scene {
+pub(crate) fn status_scene(
+    reading: &StatusReading,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) -> Scene {
     let icons: Vec<String> = [
         Some(network_glyph(reading.network)),
         reading.volume.map(volume_glyph),
@@ -36,12 +40,12 @@ pub(crate) fn status_scene(reading: &StatusReading, metrics: &dyn TextMetrics) -
     .flatten()
     .map(String::from)
     .collect();
-    let icon_style = icon_style(ICON_SIZE, TEXT);
+    let icon_style = icon_style(ICON_SIZE, palette.text());
     let icon_sizes: Vec<Size> = icons
         .iter()
         .map(|icon| metrics.measure(icon, icon_style))
         .collect();
-    let text_style = style(TEXT_SIZE, Weight::Regular, TEXT);
+    let text_style = style(TEXT_SIZE, Weight::Regular, palette.text());
     let lines = [
         format::clock(reading.now),
         format::numeric_date(reading.now),
@@ -149,7 +153,11 @@ mod tests {
             percent: 50,
             muted: false,
         };
-        let scene = status_scene(&reading(Network::Wireless, Some(volume)), &FixedWidthText);
+        let scene = status_scene(
+            &reading(Network::Wireless, Some(volume)),
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         assert_eq!(
             texts(&scene),
             vec![
@@ -163,7 +171,11 @@ mod tests {
 
     #[test]
     fn icons_open_quick_settings_and_the_clock_opens_notifications() {
-        let scene = status_scene(&reading(Network::Wired, None), &FixedWidthText);
+        let scene = status_scene(
+            &reading(Network::Wired, None),
+            &Palette::dark(),
+            &FixedWidthText,
+        );
         let at = |x: f32| {
             scene
                 .hit(Point {
