@@ -12,7 +12,7 @@ Status: early development. Expect rough edges.
 
 1. Download `refined-windows-<version>-x64.zip` from [Releases](https://github.com/chanuar/refined-windows/releases).
 2. Unzip it to a folder that will stay put, for example `%LOCALAPPDATA%\Programs\Refined Windows`.
-3. Run `refined-windows.exe`.
+3. Run `refined-windows.exe`. It replaces the Windows taskbar with its own from the first start; turn off **Barra de tareas propia** in the settings to keep the one from Windows.
 
 The executable is not signed yet, so Windows SmartScreen may warn the first time. Choose **More info**, then **Run anyway**.
 
@@ -22,7 +22,7 @@ It needs Windows 11 and no administrator rights.
 
 - Click a pill to open its panel. `Ctrl+Alt+B` opens the panels from the keyboard; the arrow keys move between them and `Esc` closes them.
 - Right click a pill for settings: start with Windows, usage alerts at 80 %, the own taskbar, which pills to show, the keyboard shortcut and **Salir de Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
-- With the own taskbar, right click an app in the dock to open, pin, unpin or close it. Middle click opens a new window.
+- With the own taskbar, right click an app in the dock to open, pin, unpin or close it. Middle click opens a new window. Right click Start for the Windows tools menu.
 
 The app is in Spanish for now.
 
