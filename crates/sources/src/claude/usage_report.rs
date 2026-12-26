@@ -180,7 +180,7 @@ fn strip_prefix_ignoring_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str
 mod tests {
     use super::*;
 
-    const SUBSCRIPTION_TEXT: &str = "You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 37% used \u{b7} 3h 50m of 5h \u{b7} resets Dec 26, 4pm (Atlantic/Canary)\nCurrent week (all models): 12% used \u{b7} day 6 of 7 \u{b7} resets Dec 27, 4:30pm (Atlantic/Canary)\nCurrent week (Sonnet only): 3% used \u{b7} resets Dec 27, 4:30pm (Atlantic/Canary)\n";
+    const SUBSCRIPTION_TEXT: &str = "You are currently using your subscription to power your Claude Code usage\n\nCurrent session: 37% used \u{b7} 3h 50m of 5h \u{b7} resets Dec 26, 4pm (Europe/Paris)\nCurrent week (all models): 12% used \u{b7} day 6 of 7 \u{b7} resets Dec 27, 4:30pm (Europe/Paris)\nCurrent week (Sonnet only): 3% used \u{b7} resets Dec 27, 4:30pm (Europe/Paris)\n";
 
     fn window(used: f64, month: u8, day: u8, hour: u8, minute: u8) -> ReportedWindow {
         ReportedWindow {
