@@ -65,6 +65,7 @@ impl<J: Copy + PartialEq> Scheduler<J> {
     pub fn take_due(&mut self, now: Timestamp) -> Vec<J> {
         let mut due = Vec::new();
         for job in &mut self.jobs {
+            job.next_at = job.next_at.min(now.plus(job.every));
             if job.next_at <= now {
                 due.push(job.id);
                 job.next_at = now.plus(job.every);
@@ -113,6 +114,14 @@ mod tests {
             scheduler.take_due(start.plus(Duration::from_secs(60))),
             Vec::<char>::new()
         );
+    }
+
+    #[test]
+    fn a_clock_set_back_delays_a_job_one_interval_at_most() {
+        let mut scheduler = Scheduler::new();
+        scheduler.add('a', Duration::from_secs(60), at(10_000));
+        assert_eq!(scheduler.take_due(at(1_000)), Vec::<char>::new());
+        assert_eq!(scheduler.next_due(), Some(at(1_060)));
     }
 
     #[test]

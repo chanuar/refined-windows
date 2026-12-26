@@ -26,7 +26,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 ## Contracts
 
 - Codex limits: `account/rateLimits/read` over `codex app-server` stdio; session `.jsonl` files as fallback. Field names follow the installed Codex version, check `codex app-server generate-json-schema` when they change.
-- Claude limits: `statusLine` stdin JSON, `rate_limits.five_hour` and `rate_limits.seven_day`; and the text of `claude -p /usage --output-format json` (lines `Current session:` and `Current week (all models):`, reset times in local time), run directly without a shell, with `--tools "" --model haiku` as a second guard. If its JSON reports `num_turns` or `total_cost_usd` other than 0, the app stops polling `/usage` until restart. Never read `credential_expires_at`. The view shows whichever reading is newest.
+- Claude limits: `statusLine` stdin JSON, `rate_limits.five_hour` and `rate_limits.seven_day`; and the text of `claude -p /usage --output-format json` (lines `Current session:` and `Current week (all models):`, reset times in local time), run directly without a shell, with `--tools "" --model haiku` as a second guard and `--strict-mcp-config` so it starts no MCP servers. If its JSON reports `num_turns` or `total_cost_usd` other than 0, the app stops polling `/usage` until restart. Never read `credential_expires_at`. The view shows whichever reading is newest.
 - Timestamps from sources are Unix seconds, UTC. Convert to local time only for display.
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.

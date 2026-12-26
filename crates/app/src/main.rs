@@ -95,6 +95,7 @@ fn run() -> ExitCode {
 fn run_alone(_instance: &SingleInstance) -> ExitCode {
     let started = start();
     if let Err(error) = &started {
+        refined_windows_shell::restore_windows_taskbar();
         warn_about_start(&error.to_string());
     }
     exit_code(started.is_ok())
@@ -113,7 +114,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     let Loaded { settings, broken } = Settings::load_or_create(&settings_path)?;
     let first_report = SaveReport {
         saved: true,
-        startup_applied: autostart::apply(settings.start_with_windows).is_ok(),
+        startup_applied: broken || autostart::apply(settings.start_with_windows).is_ok(),
     };
     let wake_when_ready: Arc<OnceLock<Notifier>> = Arc::default();
     let mut guard = TaskbarGuard::for_this_process({

@@ -8,7 +8,7 @@ use super::{ClaudeError, UsageReport, parse_usage_output};
 use crate::child::{CaptureError, capture_output};
 
 pub const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
-pub const USAGE_ARGUMENTS: [&str; 13] = [
+pub const USAGE_ARGUMENTS: [&str; 14] = [
     "-p",
     "/usage",
     "--output-format",
@@ -22,6 +22,7 @@ pub const USAGE_ARGUMENTS: [&str; 13] = [
     "",
     "--model",
     "haiku",
+    "--strict-mcp-config",
 ];
 
 pub fn read_usage(
@@ -104,6 +105,7 @@ mod tests {
         assert!(has_pair("--tools", ""));
         assert!(has_pair("--model", "haiku"));
         assert!(has_pair("--settings", r#"{"disableAllHooks":true}"#));
+        assert!(USAGE_ARGUMENTS.contains(&"--strict-mcp-config"));
     }
 
     #[test]

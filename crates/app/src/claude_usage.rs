@@ -50,6 +50,9 @@ fn reset_instant(
     let LocalReset { date, hour, minute } = reset;
     if let Some(date) = date {
         let earliest = before(now, DATED_RESET_GRACE);
+        if let Some(year) = date.year {
+            return to_utc(year, date.month, date.day, hour, minute);
+        }
         let years = today.year().saturating_sub(1)..=today.year().saturating_add(1);
         return years
             .filter_map(|year| to_utc(year, date.month, date.day, hour, minute))
@@ -100,7 +103,11 @@ mod tests {
 
     fn dated(month: u8, day: u8, hour: u8, minute: u8) -> LocalReset {
         LocalReset {
-            date: Some(MonthDay { month, day }),
+            date: Some(MonthDay {
+                month,
+                day,
+                year: None,
+            }),
             hour,
             minute,
         }
@@ -120,6 +127,23 @@ mod tests {
 
     fn expected(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<Timestamp> {
         local_to_utc_plus_one(year, month, day, hour, minute)
+    }
+
+    #[test]
+    fn a_reset_with_its_year_is_taken_as_written() {
+        let reset = LocalReset {
+            date: Some(MonthDay {
+                month: 1,
+                day: 2,
+                year: Some(2027),
+            }),
+            hour: 16,
+            minute: 0,
+        };
+        assert_eq!(
+            resolve(reset, local(2026, 12, 27, 10, 0)),
+            expected(2027, 1, 2, 16, 0)
+        );
     }
 
     #[test]
