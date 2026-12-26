@@ -214,6 +214,10 @@ pub(crate) fn load(source: &AppSource) -> Option<Artwork> {
         .and_then(|factory| render(&factory))
 }
 
+pub(crate) fn is_installed(user_model_id: &str) -> bool {
+    factory_for_app(user_model_id).is_some()
+}
+
 fn factory_for_app(user_model_id: &str) -> Option<IShellItemImageFactory> {
     let folder = FOLDERID_AppsFolder;
     // SAFETY: the folder id is a static GUID and the item name outlives the call.

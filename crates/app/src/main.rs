@@ -17,6 +17,8 @@ mod kernel;
 mod local_time;
 mod media;
 mod media_scenes;
+mod notification_scenes;
+mod notifications;
 mod open_windows;
 mod package_logo;
 mod panel_scenes;
@@ -53,6 +55,7 @@ use refined_windows_core::time::SystemClock;
 use crate::data_thread::{DataThread, Demand};
 use crate::dock_loader::DockLoader;
 use crate::media::MediaWatcher;
+use crate::notifications::NotificationWatcher;
 use crate::settings::{Loaded, Settings};
 use crate::settings_store::{SaveReport, SettingsStore};
 use crate::single_instance::SingleInstance;
@@ -115,6 +118,15 @@ fn warn_about_start(reason: &str) {
     .join();
 }
 
+fn wakes(notifier: &Arc<OnceLock<Notifier>>) -> impl Fn() + Clone + Send + Sync + 'static {
+    let notifier = Arc::clone(notifier);
+    move || {
+        if let Some(notifier) = notifier.get() {
+            notifier.notify();
+        }
+    }
+}
+
 fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
     let settings_path = folder.join(Settings::FILE_NAME);
@@ -124,14 +136,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         startup_applied: broken || autostart::apply(settings.start_with_windows).is_ok(),
     };
     let wake_when_ready: Arc<OnceLock<Notifier>> = Arc::default();
-    let mut guard = TaskbarGuard::for_this_process({
-        let wake = Arc::clone(&wake_when_ready);
-        move || {
-            if let Some(notifier) = wake.get() {
-                notifier.notify();
-            }
-        }
-    });
+    let mut guard = TaskbarGuard::for_this_process(wakes(&wake_when_ready));
     if settings.own_taskbar {
         guard.start();
     }
@@ -153,16 +158,8 @@ fn start() -> Result<(), Box<dyn Error>> {
     let alerts_path = folder.join(usage_alerts::FILE_NAME);
     let timings_path = std::env::var_os(TIMINGS_VARIABLE).map(|_| folder.join(TIMINGS_FILE));
     let start_media = {
-        let wake = Arc::clone(&wake_when_ready);
-        move || {
-            let wake = Arc::clone(&wake);
-            MediaWatcher::start(move || {
-                if let Some(notifier) = wake.get() {
-                    notifier.notify();
-                }
-            })
-            .ok()
-        }
+        let wake = wakes(&wake_when_ready);
+        move || MediaWatcher::start(wake.clone()).ok()
     };
     let dock_loader = DockLoader::start({
         let wake = Arc::clone(&wake_when_ready);
@@ -172,6 +169,10 @@ fn start() -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    let start_notifications = {
+        let wake = wakes(&wake_when_ready);
+        move || NotificationWatcher::start(wake.clone())
+    };
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);
     let shell = Shell::create(
@@ -181,17 +182,10 @@ fn start() -> Result<(), Box<dyn Error>> {
             AppPresenter::new(inbox, SystemClock, settings, saver)
                 .with_media(start_media)
                 .with_dock_loader(dock_loader)
+                .with_notifications(start_notifications)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),
-                    AlertSender::start(alerts_path, {
-                        let wake = Arc::clone(&wake_when_ready);
-                        move || {
-                            if let Some(notifier) = wake.get() {
-                                notifier.notify();
-                            }
-                        }
-                    })
-                    .ok(),
+                    AlertSender::start(alerts_path, wakes(&wake_when_ready)).ok(),
                 )
                 .with_timings(timings_path)
                 .with_demand(Arc::clone(&demand))

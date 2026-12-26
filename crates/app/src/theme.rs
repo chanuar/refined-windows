@@ -32,6 +32,7 @@ pub(crate) struct Palette {
     pub(crate) red: Color,
     pub(crate) amber_text: Color,
     pub(crate) link: Color,
+    pub(crate) on_accent: Color,
 }
 
 impl Default for Palette {
@@ -50,6 +51,7 @@ impl Palette {
             red: RED,
             amber_text: AMBER_TEXT,
             link: LINK,
+            on_accent: Color::black(255),
         }
     }
 
@@ -62,6 +64,7 @@ impl Palette {
             red: RED_ON_LIGHT,
             amber_text: AMBER_TEXT_ON_LIGHT,
             link: LINK_ON_LIGHT,
+            on_accent: Color::white(255),
         }
     }
 
@@ -186,6 +189,13 @@ mod tests {
         );
         assert_eq!((light.red, light.green, light.blue), (0, 0, 0));
         assert!(light.alpha > Palette::light().secondary().alpha);
+    }
+
+    #[test]
+    fn text_on_an_accent_can_be_read_in_both_modes() {
+        for palette in [Palette::dark(), Palette::light()] {
+            assert!(contrast(palette.on_accent, palette.mint) >= 4.5);
+        }
     }
 
     #[test]

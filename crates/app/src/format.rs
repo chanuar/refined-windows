@@ -33,6 +33,14 @@ pub(crate) fn clock(local: LocalDateTime) -> String {
     format!("{:02}:{:02}", local.hour(), local.minute())
 }
 
+pub(crate) fn moment(today: LocalDateTime, at: LocalDateTime) -> String {
+    if at.days_until(today) == 0 {
+        clock(at)
+    } else {
+        short_date(at)
+    }
+}
+
 pub(crate) fn short_date(local: LocalDateTime) -> String {
     format!(
         "{} {} {}",

@@ -8,6 +8,7 @@ use crate::autohide::{BandAutoHide, pointer_inside};
 use crate::band_window::BandWindow;
 use crate::fullscreen;
 use crate::glass::{Glass, PillShape, to_f32};
+use crate::panel_window::Anchor;
 use crate::pill_window::PillWindow;
 use crate::presenter::PillView;
 use crate::shell::dips_to_whole;
@@ -85,6 +86,14 @@ impl SecondaryBand {
 
     pub(crate) const fn dpi(&self) -> Dpi {
         self.dpi
+    }
+
+    pub(crate) fn status_anchor(&self) -> Option<Anchor> {
+        Some(Anchor {
+            pill: self.status.shown_rect()?,
+            band: self.rect,
+            dpi: self.dpi.value(),
+        })
     }
 
     pub(crate) const fn status(&self) -> &PillWindow {

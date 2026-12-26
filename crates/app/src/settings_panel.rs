@@ -30,6 +30,7 @@ pub(crate) struct SettingsPanel {
     pub(crate) usage_alerts: bool,
     pub(crate) own_taskbar: bool,
     pub(crate) taskbar_islands: bool,
+    pub(crate) count_notifications: bool,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) hotkey: String,
     pub(crate) hotkey_state: HotkeyState,
@@ -92,6 +93,12 @@ pub(crate) fn settings_panel(
             "Islas cuando ninguna ventana toca la barra",
             panel.taskbar_islands,
             Preference::TaskbarIslands,
+        );
+        switch_row(
+            &mut column,
+            "Contar las notificaciones junto al reloj",
+            panel.count_notifications,
+            Preference::CountNotifications,
         );
     }
     hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state);
@@ -245,6 +252,7 @@ mod tests {
             usage_alerts: true,
             own_taskbar: false,
             taskbar_islands: false,
+            count_notifications: false,
             pills: vec![
                 PillSwitch {
                     pill: 0,

@@ -13,8 +13,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 use crate::card_scenes::UsageAlert;
 use crate::paths;
 
-const APP_ID: &str = "chanuar.RefinedWindows";
-const APP_ID_KEY: PCWSTR = w!(r"Software\Classes\AppUserModelId\chanuar.RefinedWindows");
+pub(crate) const APP_ID: &str = "chanuar.RefinedWindows";
+pub(crate) const APP_ID_KEY: PCWSTR = w!(r"Software\Classes\AppUserModelId\chanuar.RefinedWindows");
 const DISPLAY_NAME: &str = "Refined Windows";
 const LOGO: Asset = Asset {
     file_name: "logo.png",

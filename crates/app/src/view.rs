@@ -10,6 +10,7 @@ use refined_windows_core::system::SystemUsage;
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::notifications::NotificationCommand;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{Action, Color, ColorMode, Point, Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
@@ -32,6 +33,8 @@ use crate::github_panel::{
 use crate::local_time::{LocalDateTime, to_local};
 use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
+use crate::notification_scenes::{NotificationsPanel, notifications_panel};
+use crate::notifications::{self, NotificationWatcher};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
 use crate::settings::Settings;
@@ -76,6 +79,7 @@ const PILL_SWITCHES: [(usize, &str, &str); 4] = [
 ];
 
 type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
+type StartNotifications = Box<dyn Fn() -> Option<NotificationWatcher>>;
 
 pub(crate) struct AppPresenter<C> {
     inbox: Receiver<Update>,
@@ -89,6 +93,8 @@ pub(crate) struct AppPresenter<C> {
     sampled_at: Option<Instant>,
     media: Option<MediaWatcher>,
     start_media: Option<StartMedia>,
+    notifications: Option<NotificationWatcher>,
+    start_notifications: Option<StartNotifications>,
     alerts: AlertMemory,
     alert_sender: Option<AlertSender>,
     timings_path: Option<PathBuf>,
@@ -122,6 +128,8 @@ impl<C: Clock> AppPresenter<C> {
             sampled_at: None,
             media: None,
             start_media: None,
+            notifications: None,
+            start_notifications: None,
             alerts: AlertMemory::default(),
             alert_sender: None,
             timings_path: None,
@@ -199,6 +207,41 @@ impl<C: Clock> AppPresenter<C> {
         self.start_media = Some(Box::new(start));
         self.watch_media_if_shown();
         self
+    }
+
+    pub(crate) fn with_notifications(
+        mut self,
+        start: impl Fn() -> Option<NotificationWatcher> + 'static,
+    ) -> Self {
+        self.start_notifications = Some(Box::new(start));
+        self.watch_notifications_if_counted();
+        self
+    }
+
+    fn watch_notifications_if_counted(&mut self) {
+        if !(self.settings.own_taskbar && self.settings.count_notifications) {
+            self.notifications = None;
+        } else if self.notifications.is_none() {
+            self.notifications = self.start_notifications.as_ref().and_then(|start| start());
+        }
+    }
+
+    fn count_notifications(&mut self) -> usize {
+        self.notifications.as_mut().map_or(0, |watcher| {
+            watcher.read_if_due();
+            watcher.list().map_or(0, |list| list.notifications.len())
+        })
+    }
+
+    fn act_on_notifications(&mut self, command: &NotificationCommand) {
+        let Some(watcher) = &mut self.notifications else {
+            return;
+        };
+        match command {
+            NotificationCommand::OpenApp(user_model_id) => notifications::open_app(user_model_id),
+            NotificationCommand::Dismiss(id) => watcher.dismiss(*id),
+            NotificationCommand::DismissAll => watcher.dismiss_all(),
+        }
     }
 
     fn watch_media_if_shown(&mut self) {
@@ -371,6 +414,7 @@ impl<C: Clock> AppPresenter<C> {
             usage_alerts: self.settings.usage_alerts,
             own_taskbar: self.settings.own_taskbar,
             taskbar_islands: self.settings.taskbar_islands,
+            count_notifications: self.settings.count_notifications,
             pills: PILL_SWITCHES
                 .iter()
                 .map(|&(pill, id, label)| PillSwitch {
@@ -481,6 +525,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             now: to_local(self.clock.now())?,
             network: StatusArea::network(),
             volume: self.status_area.volume(),
+            notifications: self.count_notifications(),
         };
         Some(PillView {
             scene: status_scene(&reading, &self.palette, metrics),
@@ -523,6 +568,21 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         ))
     }
 
+    fn notifications(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
+        let now = self.clock.now();
+        let today = to_local(now)?;
+        let list = self.notifications.as_mut()?.list()?;
+        Some(notifications_panel(
+            &NotificationsPanel {
+                notifications: &list.notifications,
+                icons: &list.icons,
+            },
+            |notification| to_local(notification.at).map_or_default(|at| format::moment(today, at)),
+            &self.palette,
+            metrics,
+        ))
+    }
+
     fn act(&mut self, action: &Action) {
         if let Action::Dock(command) = action {
             match command {
@@ -538,6 +598,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             }
             return;
         }
+        if let Action::Notifications(command) = action {
+            self.act_on_notifications(command);
+            return;
+        }
         let Action::Toggle(preference) = action else {
             return;
         };
@@ -551,9 +615,14 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 if self.settings.own_taskbar {
                     self.guard.start_by_hand();
                 }
+                self.watch_notifications_if_counted();
             }
             Preference::TaskbarIslands => {
                 self.settings.taskbar_islands = !self.settings.taskbar_islands;
+            }
+            Preference::CountNotifications => {
+                self.settings.count_notifications = !self.settings.count_notifications;
+                self.watch_notifications_if_counted();
             }
             Preference::ShowPill(pill) => {
                 if let Some((_, id, _)) = PILL_SWITCHES.iter().find(|(index, _, _)| *index == pill)

@@ -1,5 +1,6 @@
 use crate::dock::DockCommand;
 use crate::media::{Artwork, MediaCommand};
+use crate::notifications::NotificationCommand;
 use crate::preferences::Preference;
 use crate::tile::Tile;
 
@@ -173,6 +174,8 @@ pub enum Action {
     OpenSettings,
     ShowPill(usize),
     DismissCard,
+    ShowNotifications,
+    Notifications(NotificationCommand),
     Quit,
     Media(MediaCommand),
     Dock(DockCommand),

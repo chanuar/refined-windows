@@ -4,5 +4,6 @@ pub enum Preference {
     UsageAlerts,
     OwnTaskbar,
     TaskbarIslands,
+    CountNotifications,
     ShowPill(usize),
 }

@@ -9,6 +9,7 @@ pub mod fullscreen;
 pub mod hotkey;
 pub mod layout;
 pub mod media;
+pub mod notifications;
 pub mod preferences;
 pub mod scene;
 pub mod scheduler;
