@@ -117,6 +117,25 @@ pub fn centered_in_band(band: Rect, dpi: Dpi, spacing: BandSpacing, width: u32) 
     }
 }
 
+const POPUP_GAP: u32 = 8;
+const POPUP_MARGIN: u32 = 8;
+
+pub fn above_band(band: Rect, dpi: Dpi, center_x: i32, width: u32, height: u32) -> Rect {
+    let width = dpi.to_pixels(width);
+    let height = dpi.to_pixels(height);
+    let margin = dpi.to_pixels(POPUP_MARGIN);
+    let lowest_left = band.left + margin;
+    let highest_left = (band.right - margin - width).max(lowest_left);
+    let left = (center_x - width / 2).clamp(lowest_left, highest_left);
+    let bottom = band.top - dpi.to_pixels(POPUP_GAP);
+    Rect {
+        left,
+        top: bottom - height,
+        right: left + width,
+        bottom,
+    }
+}
+
 pub fn dividers_between(placed: &[Option<Rect>]) -> Vec<i32> {
     let mut shown: Vec<Rect> = placed.iter().flatten().copied().collect();
     shown.sort_by_key(|rect| rect.left);
@@ -194,6 +213,33 @@ mod tests {
         let dock = centered_in_band(BAND_1440P, Dpi::new(120), BandSpacing::DEFAULT, 400);
         assert_eq!(dock.width(), 500);
         assert_eq!(dock.left, 1030);
+    }
+
+    #[test]
+    fn a_popup_sits_above_the_band_over_its_anchor() {
+        let popup = above_band(BAND_1440P, Dpi::STANDARD, 1280, 200, 100);
+        assert_eq!(
+            popup,
+            Rect {
+                left: 1180,
+                top: 1284,
+                right: 1380,
+                bottom: 1384
+            }
+        );
+    }
+
+    #[test]
+    fn a_popup_stays_inside_the_band_edges() {
+        assert_eq!(above_band(BAND_1440P, Dpi::STANDARD, 20, 200, 100).left, 8);
+        assert_eq!(
+            above_band(BAND_1440P, Dpi::STANDARD, 2550, 200, 100).right,
+            2552
+        );
+        assert_eq!(
+            above_band(BAND_1440P, Dpi::new(120), 1280, 200, 100).width(),
+            250
+        );
     }
 
     #[test]
