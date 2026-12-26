@@ -93,6 +93,13 @@ fn next_secondary_taskbar(after: Option<HWND>) -> Option<HWND> {
     unsafe { FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) }.ok()
 }
 
+pub(crate) fn windows_taskbars() -> Vec<HWND> {
+    primary_taskbar()
+        .into_iter()
+        .chain(secondary_taskbars())
+        .collect()
+}
+
 fn is_taskbar(window: HWND) -> bool {
     let class = class_of(window);
     class == PRIMARY_CLASS || class == SECONDARY_CLASS
@@ -146,7 +153,7 @@ pub fn restore_windows_taskbar() -> bool {
     })
 }
 
-fn show(window: HWND) {
+pub(crate) fn show(window: HWND) {
     // SAFETY: ShowWindow only acts on the handle; a stale one makes it fail.
     let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
 }

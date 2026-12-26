@@ -60,12 +60,13 @@ use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::{FadeStep, PreviewWindow};
 use crate::secondary_band::{self, BandStyle, DockSpot, SecondaryBand};
 use crate::taskbar::{self, Band, HiddenTaskbar};
+use crate::watched_app::mark_taskbar_replaced;
 use crate::win32::{
     is_foreground, module_instance, open_in_browser, register_class, run_message_loop, window_title,
 };
 use crate::window_contact::any_window_touches;
 
-const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
+pub(crate) const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
 const RELAYOUT_DELAY_MS: u32 = 300;
 const TICK_TIMER: usize = 2;
@@ -1516,6 +1517,7 @@ impl State {
         self.taskbar_show_hook = None;
         self.hidden_taskbar = None;
         self.secondaries.clear();
+        mark_taskbar_replaced(self.control, false);
         self.band_window = None;
         self.appbar = None;
         self.appbar = Appbar::register(self.control);
@@ -1557,6 +1559,7 @@ impl State {
         self.band_mode = BandMode::from_merged(self.wants_merged());
         let _faded = band_window.fade(&self.glass, self.band_mode.merged(), false);
         self.band_window = Some(band_window);
+        mark_taskbar_replaced(self.control, true);
         let hidden = HiddenTaskbar::hide(taskbar);
         self.taskbar_show_hook =
             EventHook::install(EVENT_OBJECT_SHOW, hidden.process(), Some(on_window_shown));

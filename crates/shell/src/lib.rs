@@ -26,6 +26,7 @@ mod taskbar;
 mod text;
 mod thumbnails;
 mod tiles;
+mod watched_app;
 mod win32;
 mod window_contact;
 
@@ -34,3 +35,4 @@ pub use notifier::Notifier;
 pub use presenter::{PillView, Pills, Presenter};
 pub use shell::{Shell, ask_running_instance_for_settings, ask_running_instance_to_quit};
 pub use taskbar::restore_windows_taskbar;
+pub use watched_app::WatchedApp;
