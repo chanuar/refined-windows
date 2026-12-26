@@ -46,7 +46,10 @@ use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
 use crate::taskbar_dock::TaskbarDock;
 use crate::taskbar_guard::TaskbarGuard;
+use crate::taskbar_reader::TaskbarReader;
 use crate::theme::{Palette, TRANSPARENT};
+use crate::tray_registry::TrayKey;
+use crate::tray_scenes::tray_panel;
 use crate::usage_alerts::AlertSender;
 
 pub(crate) const GITHUB_PILL: usize = 0;
@@ -79,6 +82,7 @@ const PILL_SWITCHES: [(usize, &str, &str); 4] = [
 ];
 
 type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
+type StartTaskbarReader = Box<dyn Fn() -> Option<TaskbarReader>>;
 type StartNotifications = Box<dyn Fn() -> Option<NotificationWatcher>>;
 
 pub(crate) struct AppPresenter<C> {
@@ -95,6 +99,10 @@ pub(crate) struct AppPresenter<C> {
     start_media: Option<StartMedia>,
     notifications: Option<NotificationWatcher>,
     start_notifications: Option<StartNotifications>,
+    taskbar_reader: Option<TaskbarReader>,
+    start_taskbar_reader: Option<StartTaskbarReader>,
+    shown: bool,
+    flashing: Vec<u64>,
     alerts: AlertMemory,
     alert_sender: Option<AlertSender>,
     timings_path: Option<PathBuf>,
@@ -130,6 +138,10 @@ impl<C: Clock> AppPresenter<C> {
             start_media: None,
             notifications: None,
             start_notifications: None,
+            taskbar_reader: None,
+            start_taskbar_reader: None,
+            shown: false,
+            flashing: Vec::new(),
             alerts: AlertMemory::default(),
             alert_sender: None,
             timings_path: None,
@@ -223,6 +235,26 @@ impl<C: Clock> AppPresenter<C> {
             self.notifications = None;
         } else if self.notifications.is_none() {
             self.notifications = self.start_notifications.as_ref().and_then(|start| start());
+        }
+    }
+
+    pub(crate) fn with_taskbar_reader(
+        mut self,
+        start: impl Fn() -> Option<TaskbarReader> + 'static,
+    ) -> Self {
+        self.start_taskbar_reader = Some(Box::new(start));
+        self.read_taskbar_if_replaced();
+        self
+    }
+
+    fn read_taskbar_if_replaced(&mut self) {
+        if !self.settings.own_taskbar {
+            self.taskbar_reader = None;
+        } else if self.taskbar_reader.is_none() {
+            self.taskbar_reader = self.start_taskbar_reader.as_ref().and_then(|start| start());
+            if let Some(reader) = &self.taskbar_reader {
+                reader.set_visible(self.shown);
+            }
         }
     }
 
@@ -513,6 +545,13 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             return Vec::new();
         }
         self.load_pins();
+        if let Some(reader) = &self.taskbar_reader {
+            if self.flashing != flashing {
+                flashing.clone_into(&mut self.flashing);
+                reader.read_soon();
+            }
+            self.dock.set_badges(&reader.latest());
+        }
         let scenes = self.dock.scenes(&self.palette, metrics, flashing, spaces);
         self.take_imported_pins();
         scenes
@@ -533,6 +572,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             network: StatusArea::network(),
             volume: self.status_area.volume(),
             notifications: self.count_notifications(),
+            has_tray: self
+                .taskbar_reader
+                .as_ref()
+                .is_some_and(|reader| !reader.latest().tray.is_empty()),
         };
         Some(PillView {
             scene: status_scene(&reading, &self.palette, metrics),
@@ -575,6 +618,21 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         ))
     }
 
+    fn shown_changed(&mut self, shown: bool) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        if let Some(reader) = &self.taskbar_reader {
+            reader.set_visible(shown);
+        }
+    }
+
+    fn tray(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
+        let reading = self.taskbar_reader.as_ref()?.latest();
+        (!reading.tray.is_empty()).then(|| tray_panel(&reading.tray, &self.palette, metrics))
+    }
+
     fn notifications(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
         let now = self.clock.now();
         let today = to_local(now)?;
@@ -606,6 +664,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             }
             return;
         }
+        if let Action::Tray(command) = action {
+            if let Some(reader) = &self.taskbar_reader {
+                reader.act(command.gesture, TrayKey(command.icon.clone()));
+            }
+            return;
+        }
         if let Action::Notifications(command) = action {
             self.act_on_notifications(command);
             return;
@@ -624,6 +688,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                     self.guard.start_by_hand();
                 }
                 self.watch_notifications_if_counted();
+                self.read_taskbar_if_replaced();
             }
             Preference::TaskbarIslands => {
                 self.settings.taskbar_islands = !self.settings.taskbar_islands;

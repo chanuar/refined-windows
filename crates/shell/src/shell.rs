@@ -46,7 +46,7 @@ use crate::band_window::BandWindow;
 use crate::card_windows::CardWindows;
 use crate::control::{
     self, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED,
-    WM_OPEN_SETTINGS, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY,
+    WM_OPEN_SETTINGS, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU,
     WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
     WM_PILL_PRESS, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
@@ -148,6 +148,7 @@ const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
 const SETTINGS_NAME: &str = "Ajustes de Refined Windows";
 const NOTIFICATIONS_NAME: &str = "Notificaciones";
+const TRAY_NAME: &str = "Iconos de la bandeja";
 const DOCK_MENU_NAME: &str = "Opciones de la app";
 const BAND_MENU_NAME: &str = "Opciones de la barra de tareas";
 const HOTKEY_ID: usize = 1;
@@ -214,13 +215,14 @@ impl State {
         self.schedule_tick();
     }
 
-    fn schedule_tick(&self) {
+    fn schedule_tick(&mut self) {
         let visible = self
             .pills
             .iter()
             .chain(&self.status)
             .any(|pill| pill.shown_rect().is_some())
             || self.secondaries.iter().any(SecondaryBand::shows_status);
+        self.presenter.shown_changed(visible);
         match self.presenter.tick().filter(|_| visible) {
             Some(every) => {
                 let milliseconds = u32::try_from(every.as_millis())
@@ -1129,6 +1131,11 @@ impl State {
             Action::ShowPill(pill) => self.show_pill_panel(*pill),
             Action::DismissCard => {}
             Action::ShowNotifications => self.toggle(PanelContent::Notifications),
+            Action::ShowTray => self.toggle(PanelContent::Tray),
+            Action::Tray(_) => {
+                self.close_panel();
+                self.presenter.act(action);
+            }
             Action::Notifications(command) => {
                 if matches!(command, NotificationCommand::OpenApp(_)) {
                     self.close_panel();
@@ -1308,6 +1315,10 @@ impl State {
                 self.status_anchor()?,
                 self.presenter.notifications(self.glass.text())?,
             )),
+            PanelContent::Tray => Some((
+                self.status_anchor()?,
+                self.presenter.tray(self.glass.text())?,
+            )),
             PanelContent::BandMenu => Some((
                 self.band_click?.anchor(),
                 self.presenter.band_menu(self.glass.text())?,
@@ -1376,13 +1387,15 @@ impl State {
                 PanelContent::DockMenu => panel.set_accessible_name(DOCK_MENU_NAME),
                 PanelContent::BandMenu => panel.set_accessible_name(BAND_MENU_NAME),
                 PanelContent::Notifications => panel.set_accessible_name(NOTIFICATIONS_NAME),
+                PanelContent::Tray => panel.set_accessible_name(TRAY_NAME),
             }
             let opened = match content {
                 PanelContent::Pill(pill) => Some(pill),
                 PanelContent::Settings { .. }
                 | PanelContent::DockMenu
                 | PanelContent::BandMenu
-                | PanelContent::Notifications => None,
+                | PanelContent::Notifications
+                | PanelContent::Tray => None,
             };
             self.presenter.panel_opened(opened, started.elapsed());
             self.panel = Some(panel);
@@ -1434,6 +1447,17 @@ impl State {
         let point = (lparam.0 >= 0).then(|| client_point(lparam));
         if let Some(panel) = self.panel.as_mut().filter(|panel| panel.sent(sender)) {
             panel.hover(&self.glass, point);
+        }
+    }
+
+    fn panel_menu(&mut self, sender: WPARAM, lparam: LPARAM) {
+        let Some(panel) = self.panel.as_ref().filter(|panel| panel.sent(sender)) else {
+            return;
+        };
+        if let Click::Action(action) = panel.click(client_point(lparam))
+            && let Some(action) = action.on_right_click()
+        {
+            self.perform(&action);
         }
     }
 
@@ -2028,6 +2052,10 @@ extern "system" fn control_proc(
         }
         WM_PANEL_HOVER => {
             with_state(|state| state.hover_panel(wparam, lparam));
+            LRESULT(0)
+        }
+        WM_PANEL_MENU => {
+            with_state(|state| state.panel_menu(wparam, lparam));
             LRESULT(0)
         }
         WM_PANEL_CLICK => {

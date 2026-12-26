@@ -25,10 +25,6 @@ mod panel_scenes;
 mod paths;
 mod pill_scenes;
 mod pinned_apps;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the taskbar UI does not show it yet")
-)]
 mod process_windows;
 mod settings;
 mod settings_panel;
@@ -40,34 +36,15 @@ mod statusline;
 mod system_flyouts;
 mod system_monitor;
 mod system_scenes;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the taskbar UI does not show it yet")
-)]
 mod taskbar_automation;
 mod taskbar_dock;
 mod taskbar_guard;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the taskbar UI does not show it yet")
-)]
 mod taskbar_reader;
 mod theme;
 mod toast;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the taskbar UI does not show it yet")
-)]
 mod tray_items;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the taskbar UI does not show it yet")
-)]
 mod tray_registry;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the taskbar UI does not show it yet")
-)]
+mod tray_scenes;
 mod unread_badges;
 mod usage_alerts;
 mod view;
@@ -90,6 +67,7 @@ use crate::settings::{Loaded, Settings};
 use crate::settings_store::{SaveReport, SettingsStore};
 use crate::single_instance::SingleInstance;
 use crate::taskbar_guard::TaskbarGuard;
+use crate::taskbar_reader::TaskbarReader;
 use crate::usage_alerts::AlertSender;
 use crate::view::{AppPresenter, PILL_PRIORITIES};
 
@@ -158,6 +136,15 @@ fn wakes(notifier: &Arc<OnceLock<Notifier>>) -> impl Fn() + Clone + Send + Sync 
     }
 }
 
+fn redraws_dock(notifier: &Arc<OnceLock<Notifier>>) -> impl Fn() + Clone + Send + Sync + 'static {
+    let notifier = Arc::clone(notifier);
+    move || {
+        if let Some(notifier) = notifier.get() {
+            notifier.dock_changed();
+        }
+    }
+}
+
 fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
     let settings_path = folder.join(Settings::FILE_NAME);
@@ -192,17 +179,14 @@ fn start() -> Result<(), Box<dyn Error>> {
         let wake = wakes(&wake_when_ready);
         move || MediaWatcher::start(wake.clone()).ok()
     };
-    let dock_loader = DockLoader::start({
-        let wake = Arc::clone(&wake_when_ready);
-        move || {
-            if let Some(notifier) = wake.get() {
-                notifier.dock_changed();
-            }
-        }
-    });
+    let dock_loader = DockLoader::start(redraws_dock(&wake_when_ready));
     let start_notifications = {
         let wake = wakes(&wake_when_ready);
         move || NotificationWatcher::start(wake.clone())
+    };
+    let start_taskbar_reader = {
+        let wake = redraws_dock(&wake_when_ready);
+        move || TaskbarReader::start(wake.clone())
     };
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);
@@ -214,6 +198,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_media(start_media)
                 .with_dock_loader(dock_loader)
                 .with_notifications(start_notifications)
+                .with_taskbar_reader(start_taskbar_reader)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),
                     AlertSender::start(alerts_path, wakes(&wake_when_ready)).ok(),

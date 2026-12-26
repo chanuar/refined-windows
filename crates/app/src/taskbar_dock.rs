@@ -18,7 +18,9 @@ use crate::dock_scenes::{
 use crate::open_windows::{self, AppSource, OpenWindow, WindowState};
 use crate::pinned_apps::{self, PinnedApp};
 use crate::system_flyouts;
+use crate::taskbar_reader::TaskbarReading;
 use crate::theme::Palette;
+use crate::unread_badges::{Badge, Badges};
 
 const TASK_MANAGER: &str = "taskmgr.exe";
 const TASKBAR_SETTINGS: &str = "ms-settings:taskbar";
@@ -40,6 +42,7 @@ pub(crate) struct TaskbarDock {
     shown: Vec<ShownDock>,
     menu_dock: usize,
     seen: Vec<WindowState>,
+    badges: Badges,
     loader: Option<DockLoader>,
 }
 
@@ -233,6 +236,7 @@ impl TaskbarDock {
                             })
                         }),
                     initial: source.as_ref().map_or('?', initial_of),
+                    unread: self.unread_in(&item.app, source.as_ref()),
                 }
             })
             .collect();
@@ -333,6 +337,23 @@ impl TaskbarDock {
         let ShownDock { items, row } = self.shown.get(dock)?;
         let slot = row.at(point.x)?;
         Some((row.area(slot), items.get(slot.checked_sub(START_SLOTS)?)?))
+    }
+
+    pub(crate) fn set_badges(&mut self, reading: &TaskbarReading) {
+        if self.badges != reading.badges {
+            self.badges.clone_from(&reading.badges);
+        }
+    }
+
+    fn unread_in(&self, app: &AppId, source: Option<&AppSource>) -> usize {
+        let badge = self.badges.get(app).or_else(|| {
+            let executable = source?.executable.as_deref()?.to_str()?;
+            self.badges.get(&AppId::new(executable))
+        });
+        match badge {
+            Some(Badge::Count(count)) => usize::try_from(*count).unwrap_or(usize::MAX),
+            Some(Badge::Mark) | None => 0,
+        }
     }
 
     fn source_of(&self, app: &AppId) -> Option<&AppSource> {

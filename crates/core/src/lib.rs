@@ -19,4 +19,5 @@ pub mod scheduler;
 pub mod system;
 pub mod tile;
 pub mod time;
+pub mod tray;
 pub mod usage;

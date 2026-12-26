@@ -3,6 +3,7 @@ use crate::media::{Artwork, MediaCommand};
 use crate::notifications::NotificationCommand;
 use crate::preferences::Preference;
 use crate::tile::Tile;
+use crate::tray::{TrayCommand, TrayGesture};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -176,9 +177,23 @@ pub enum Action {
     DismissCard,
     ShowNotifications,
     Notifications(NotificationCommand),
+    ShowTray,
+    Tray(TrayCommand),
     Quit,
     Media(MediaCommand),
     Dock(DockCommand),
+}
+
+impl Action {
+    pub fn on_right_click(&self) -> Option<Self> {
+        match self {
+            Self::Tray(command) => Some(Self::Tray(TrayCommand {
+                gesture: TrayGesture::ShowMenu,
+                ..command.clone()
+            })),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

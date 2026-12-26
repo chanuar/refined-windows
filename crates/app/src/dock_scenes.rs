@@ -1,6 +1,7 @@
 use refined_windows_core::dock::{DockCommand, DockItem, Thumbnail, WindowId, on_click};
 use refined_windows_core::layout::BandSpacing;
 use refined_windows_core::media::Artwork;
+use refined_windows_core::notifications::count_label;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
@@ -17,6 +18,11 @@ const ICON_SIZE: f32 = 26.0;
 const ICON_RADIUS: f32 = 6.0;
 const ICON_TOP: f32 = 4.0;
 const PADDING_X: f32 = 6.0;
+const BADGE_HEIGHT: f32 = 15.0;
+const BADGE_PADDING: f32 = 4.0;
+const BADGE_RING: f32 = 1.0;
+const BADGE_RING_ALPHA: u8 = 150;
+const BADGE_TEXT_SIZE: f32 = 9.0;
 const INDICATOR_HEIGHT: f32 = 3.0;
 const INDICATOR_BOTTOM: f32 = 2.0;
 const RUNNING_WIDTH: f32 = 6.0;
@@ -42,6 +48,7 @@ pub(crate) struct DockSlot<'a> {
     pub(crate) item: &'a DockItem,
     pub(crate) icon: Option<Artwork>,
     pub(crate) initial: char,
+    pub(crate) unread: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -351,7 +358,7 @@ fn add_close_button(
 
 fn app_tile(slot: &DockSlot<'_>, area: Area, palette: &Palette, metrics: &dyn TextMetrics) -> Tile {
     let icon = icon_area(area);
-    let shapes = match &slot.icon {
+    let mut shapes = match &slot.icon {
         Some(artwork) => vec![Shape::Image {
             area: icon,
             radius: 0.0,
@@ -359,6 +366,9 @@ fn app_tile(slot: &DockSlot<'_>, area: Area, palette: &Palette, metrics: &dyn Te
         }],
         None => placeholder(icon, slot.initial, palette, metrics),
     };
+    if let Some(label) = count_label(slot.unread) {
+        shapes.extend(unread_badge(icon, label, palette, metrics));
+    }
     let mark = indicator(slot.item, palette).map(|(width, fill)| Mark {
         area: Area::new(
             area.left + (area.width - width) / 2.0,
@@ -381,6 +391,47 @@ fn app_tile(slot: &DockSlot<'_>, area: Area, palette: &Palette, metrics: &dyn Te
             Lane::Open
         },
     }
+}
+
+fn unread_badge(
+    icon: Area,
+    label: String,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) -> [Shape; 3] {
+    let label_style = style(BADGE_TEXT_SIZE, Weight::Semibold, palette.on_accent);
+    let text = metrics.measure(&label, label_style);
+    let width = (text.width + BADGE_PADDING * 2.0).clamp(BADGE_HEIGHT, icon.width);
+    let ring = Area::new(
+        icon.left + icon.width - width,
+        icon.top,
+        width,
+        BADGE_HEIGHT,
+    );
+    let badge = Area::new(
+        ring.left + BADGE_RING,
+        ring.top + BADGE_RING,
+        ring.width - BADGE_RING * 2.0,
+        ring.height - BADGE_RING * 2.0,
+    );
+    let rounded = |area: Area, fill| Shape::Box {
+        area,
+        radius: area.height / 2.0,
+        fill,
+    };
+    [
+        rounded(ring, Color::black(BADGE_RING_ALPHA)),
+        rounded(badge, palette.mint),
+        Shape::Text {
+            origin: Point {
+                x: ring.left + (ring.width - text.width) / 2.0,
+                y: ring.top + (ring.height - text.height) / 2.0,
+            },
+            text: label,
+            style: label_style,
+            max_width: None,
+        },
+    ]
 }
 
 fn indicator(item: &DockItem, palette: &Palette) -> Option<(f32, Color)> {
@@ -698,11 +749,13 @@ mod tests {
                 item: &pinned,
                 icon: None,
                 initial: 'e',
+                unread: 0,
             },
             DockSlot {
                 item: &running,
                 icon: None,
                 initial: 'b',
+                unread: 0,
             },
         ];
         let scene = dock_scene(
@@ -732,6 +785,7 @@ mod tests {
             item,
             icon: None,
             initial: 'x',
+            unread: 0,
         });
         let scene = dock_scene(
             SlotRow::fitting(slots.len(), WIDE),
@@ -756,6 +810,7 @@ mod tests {
                 item,
                 icon: None,
                 initial: 'x',
+                unread: 0,
             })
             .collect();
         let scene = dock_scene(

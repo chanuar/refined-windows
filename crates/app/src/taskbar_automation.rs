@@ -1,6 +1,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
+use refined_windows_core::tray::TrayGesture;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -48,12 +49,6 @@ impl TaskbarButton {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrayAction {
-    Press,
-    ShowMenu,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActionOutcome {
     Done,
     IconNotFound,
@@ -95,7 +90,7 @@ impl TaskbarAutomation {
 
     pub(crate) fn act(
         &self,
-        action: TrayAction,
+        action: TrayGesture,
         icon_area: impl Fn() -> Option<ScreenArea>,
     ) -> ActionOutcome {
         let Some((button, element)) = icon_area().and_then(|area| self.button_at(area)) else {
@@ -116,8 +111,8 @@ impl TaskbarAutomation {
         // harmlessly when this process may not grant it.
         let _allowed = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         let done = match action {
-            TrayAction::Press => invoke(&element),
-            TrayAction::ShowMenu => show_menu(&element),
+            TrayGesture::Press => invoke(&element),
+            TrayGesture::ShowMenu => show_menu(&element),
         };
         if done.is_ok() {
             ActionOutcome::Done

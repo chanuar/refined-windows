@@ -139,16 +139,24 @@ fn candidates(logo: &str, pixels: u32) -> Vec<String> {
 
 fn decode(path: &Path, pixels: u32) -> Result<Artwork> {
     let bytes = std::fs::read(path).map_err(windows::core::Error::from)?;
+    decode_image(&bytes, Some(pixels))
+}
+
+pub(crate) fn decode_image(bytes: &[u8], side: Option<u32>) -> Result<Artwork> {
     let stream = InMemoryRandomAccessStream::new()?;
     let writer = DataWriter::CreateDataWriter(&stream)?;
-    writer.WriteBytes(&bytes)?;
+    writer.WriteBytes(bytes)?;
     writer.StoreAsync()?.join()?;
     writer.DetachStream()?;
     stream.Seek(0)?;
     let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
     let transform = BitmapTransform::new()?;
-    transform.SetScaledWidth(pixels)?;
-    transform.SetScaledHeight(pixels)?;
+    let (width, height) = match side {
+        Some(side) => (side, side),
+        None => (decoder.PixelWidth()?, decoder.PixelHeight()?),
+    };
+    transform.SetScaledWidth(width)?;
+    transform.SetScaledHeight(height)?;
     transform.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
     let data = decoder
         .GetPixelDataTransformedAsync(
@@ -160,7 +168,7 @@ fn decode(path: &Path, pixels: u32) -> Result<Artwork> {
         )?
         .join()?
         .DetachPixelData()?;
-    Artwork::from_premultiplied_bgra(pixels, pixels, Arc::from(data.to_vec().into_boxed_slice()))
+    Artwork::from_premultiplied_bgra(width, height, Arc::from(data.to_vec().into_boxed_slice()))
         .ok_or_else(windows::core::Error::empty)
 }
 
