@@ -52,10 +52,13 @@ pub(crate) fn load(source: &AppSource) -> Option<String> {
     source
         .user_model_id
         .as_deref()
-        .map(|id| friendly_app_name(&HSTRING::from(id)))
-        .or_else(|| file_description(source.executable.as_deref()?))
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
+        .and_then(|id| not_empty(&friendly_app_name(&HSTRING::from(id))))
+        .or_else(|| not_empty(&file_description(source.executable.as_deref()?)?))
+}
+
+fn not_empty(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 fn file_name(source: &AppSource) -> Option<String> {

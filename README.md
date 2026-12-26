@@ -20,6 +20,7 @@ It needs Windows 11 and no administrator rights.
 
 ## Use
 
+- The taskbar and its panels can be read with Narrator and other screen readers.
 - Click a pill to open its panel. `Ctrl+Alt+B` opens the panels from the keyboard: left and right move between them, ending with the tray icons, the notifications and the settings. `Tab` or up and down move inside one, `Enter` or `Space` press, `Shift+F10` opens the menu of a tray icon and `Esc` closes.
 - Usage alerts appear as a glass card above the clock. A copy stays in the Windows notification center.
 - Turn on **Contar las notificaciones junto al reloj** in the settings to see how many notifications you have. Click the number to read, open or delete them. They are read from Windows, kept in memory only and never saved.
