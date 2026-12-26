@@ -1,3 +1,6 @@
+use crate::media::{Artwork, MediaCommand};
+use crate::preferences::Preference;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -121,11 +124,24 @@ pub enum Shape {
         radius: f32,
         fill: Color,
     },
+    Polygon {
+        points: Vec<Point>,
+        fill: Color,
+    },
+    Image {
+        area: Area,
+        radius: f32,
+        artwork: Artwork,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     OpenUrl(String),
+    Toggle(Preference),
+    RecordHotkey,
+    Quit,
+    Media(MediaCommand),
 }
 
 #[derive(Debug, Clone, PartialEq)]

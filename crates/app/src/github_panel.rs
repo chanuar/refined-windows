@@ -414,8 +414,9 @@ mod tests {
         let urls: Vec<&str> = scene
             .hits
             .iter()
-            .map(|hit| match &hit.action {
-                Action::OpenUrl(url) => url.as_str(),
+            .filter_map(|hit| match &hit.action {
+                Action::OpenUrl(url) => Some(url.as_str()),
+                _ => None,
             })
             .collect();
         assert_eq!(

@@ -1,23 +1,31 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::mem::ManuallyDrop;
 
-use windows::Foundation::Numerics::Vector2;
+use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT,
-    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND,
-    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    ID2D1DeviceContext, ID2D1Factory, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES1,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
+    D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::Result;
 
-use refined_windows_core::scene::{Color, Point, Scene, Shape, TextStyle};
+use refined_windows_core::media::Artwork;
+use refined_windows_core::scene::{Area, Color, Point, Scene, Shape, TextStyle};
 
 use crate::text::Text;
 
 const DASH_PATTERN: [f32; 2] = [1.0, 1.0];
+const STANDARD_DPI: f32 = 96.0;
 
 pub(crate) struct Painter<'a> {
     context: &'a ID2D1DeviceContext,
@@ -111,18 +119,7 @@ impl<'a> Painter<'a> {
             }
             Shape::Box { area, radius, fill } => {
                 let brush = self.brush(*fill)?;
-                let left = area.left + origin.x;
-                let top = area.top + origin.y;
-                let rounded = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left,
-                        top,
-                        right: left + area.width,
-                        bottom: top + area.height,
-                    },
-                    radiusX: *radius,
-                    radiusY: *radius,
-                };
+                let rounded = rounded_rect(shift_area(*area, origin), *radius);
                 // SAFETY: the context is drawing, `rounded` outlives the call and the brush is live.
                 unsafe {
                     self.context
@@ -130,6 +127,92 @@ impl<'a> Painter<'a> {
                 };
                 Ok(())
             }
+            Shape::Image {
+                area,
+                radius,
+                artwork,
+            } => self.image(shift_area(*area, origin), *radius, artwork),
+            Shape::Polygon { points, fill } => self.polygon(points, origin, *fill),
+        }
+    }
+
+    fn polygon(&self, points: &[Point], origin: Point, fill: Color) -> Result<()> {
+        let Some((first, rest)) = points.split_first() else {
+            return Ok(());
+        };
+        let corners: Vec<Vector2> = rest
+            .iter()
+            .map(|corner| point(shift(*corner, origin)))
+            .collect();
+        // SAFETY: the factory is live; the geometry is used only within this call.
+        let geometry = unsafe { self.factory.CreatePathGeometry() }?;
+        // SAFETY: a new path geometry can be opened once.
+        let sink = unsafe { geometry.Open() }?;
+        // SAFETY: the sink is open and no figure is in progress.
+        unsafe { sink.BeginFigure(point(shift(*first, origin)), D2D1_FIGURE_BEGIN_FILLED) };
+        // SAFETY: a figure is in progress and `corners` outlives the call.
+        unsafe { sink.AddLines(&corners) };
+        // SAFETY: the figure begun above is still in progress.
+        unsafe { sink.EndFigure(D2D1_FIGURE_END_CLOSED) };
+        // SAFETY: the sink is open and every figure is ended.
+        unsafe { sink.Close() }?;
+        let brush = self.brush(fill)?;
+        // SAFETY: the context is drawing and the geometry and brush are live.
+        unsafe { self.context.FillGeometry(&geometry, &brush, None) };
+        Ok(())
+    }
+
+    fn image(&self, area: Area, radius: f32, artwork: &Artwork) -> Result<()> {
+        if area.width <= 0.0 || area.height <= 0.0 {
+            return Ok(());
+        }
+        let bitmap = self.bitmap(artwork)?;
+        let properties = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+        };
+        // SAFETY: the context and bitmap are live and `properties` outlives the call.
+        let brush = unsafe {
+            self.context
+                .CreateBitmapBrush(&bitmap, Some(&raw const properties), None)
+        }?;
+        let placement = cover(artwork, area);
+        // SAFETY: the brush is live and `placement` outlives the call.
+        unsafe { brush.SetTransform(&raw const placement) };
+        let rounded = rounded_rect(area, radius);
+        // SAFETY: the context is drawing, `rounded` outlives the call and the brush is live.
+        unsafe {
+            self.context
+                .FillRoundedRectangle(&raw const rounded, &brush);
+        };
+        Ok(())
+    }
+
+    fn bitmap(&self, artwork: &Artwork) -> Result<ID2D1Bitmap1> {
+        let properties = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: STANDARD_DPI,
+            dpiY: STANDARD_DPI,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: ManuallyDrop::new(None),
+        };
+        let size = D2D_SIZE_U {
+            width: artwork.width(),
+            height: artwork.height(),
+        };
+        // SAFETY: `Artwork` guarantees `stride * height` bytes of premultiplied BGRA, which
+        // D2D copies before returning; `properties` outlives the call.
+        unsafe {
+            self.context.CreateBitmap(
+                size,
+                Some(artwork.pixels().as_ptr().cast()),
+                artwork.stride(),
+                &raw const properties,
+            )
         }
     }
 
@@ -271,6 +354,41 @@ const fn shift(at: Point, by: Point) -> Point {
     Point {
         x: at.x + by.x,
         y: at.y + by.y,
+    }
+}
+
+const fn shift_area(area: Area, by: Point) -> Area {
+    Area::new(area.left + by.x, area.top + by.y, area.width, area.height)
+}
+
+const fn rounded_rect(area: Area, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: area.left,
+            top: area.top,
+            right: area.left + area.width,
+            bottom: area.top + area.height,
+        },
+        radiusX: radius,
+        radiusY: radius,
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "artwork is at most a few hundred pixels per side"
+)]
+fn cover(artwork: &Artwork, area: Area) -> Matrix3x2 {
+    let width = artwork.width() as f32;
+    let height = artwork.height() as f32;
+    let scale = (area.width / width).max(area.height / height);
+    Matrix3x2 {
+        m11: scale,
+        m12: 0.0,
+        m21: 0.0,
+        m22: scale,
+        m31: area.left + (area.width - width * scale) / 2.0,
+        m32: area.top + (area.height - height * scale) / 2.0,
     }
 }
 

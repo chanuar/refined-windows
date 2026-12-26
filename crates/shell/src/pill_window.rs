@@ -7,16 +7,17 @@ use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, MA_NOACTIVATE,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
-    SetWindowTextW, WM_LBUTTONUP, WM_MOUSEACTIVATE, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowTextW, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_RBUTTONUP, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use refined_windows_core::layout::{Dpi, Rect};
+use refined_windows_core::scene::{Action, Point};
 
 use crate::appearance::Look;
-use crate::control::{self, WM_PILL_CLICK};
-use crate::glass::{Glass, PillVisual};
+use crate::control::{self, WM_PILL_CLICK, WM_PILL_MENU};
+use crate::glass::{Glass, PillVisual, STANDARD_DPI, to_f32};
 use crate::presenter::PillView;
 use crate::win32::register_class;
 
@@ -126,8 +127,22 @@ impl PillWindow {
         set_accessible_name(self.hwnd, view.map_or("", |view| view.name.as_str()));
     }
 
-    pub(crate) fn is(&self, handle: isize) -> bool {
-        self.hwnd.0 as isize == handle
+    pub(crate) fn sent(&self, wparam: WPARAM) -> bool {
+        self.hwnd.0 as usize == wparam.0
+    }
+
+    pub(crate) fn action_at(&self, (x, y): (i32, i32)) -> Option<Action> {
+        let placement = self.shown_at?;
+        let scene = self.visual.scene()?;
+        let scale =
+            f32::from(u16::try_from(placement.dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI;
+        let width = to_f32(placement.rect.width()) / scale;
+        let height = to_f32(placement.rect.height()) / scale;
+        let point = Point {
+            x: to_f32(x) / scale - ((width - scene.size.width) / 2.0).round(),
+            y: to_f32(y) / scale - ((height - scene.size.height) / 2.0).round(),
+        };
+        scene.hit(point).map(|hit| hit.action.clone())
     }
 
     pub(crate) fn shown_rect(&self) -> Option<Rect> {
@@ -190,8 +205,12 @@ extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     if message == WM_MOUSEACTIVATE {
         return LRESULT(isize::try_from(MA_NOACTIVATE).unwrap_or_default());
     }
+    if message == WM_RBUTTONUP {
+        control::post(WM_PILL_MENU, WPARAM(hwnd.0 as usize), lparam);
+        return LRESULT(0);
+    }
     if message == WM_LBUTTONUP {
-        control::post(WM_PILL_CLICK, WPARAM(0), LPARAM(hwnd.0 as isize));
+        control::post(WM_PILL_CLICK, WPARAM(hwnd.0 as usize), lparam);
         return LRESULT(0);
     }
     // SAFETY: the arguments are passed through unchanged from the system.

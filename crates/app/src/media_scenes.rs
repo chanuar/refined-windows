@@ -1,0 +1,436 @@
+use refined_windows_core::media::{Artwork, MediaCommand, NowPlaying};
+
+use crate::format;
+use refined_windows_core::scene::{
+    Action, Area, Color, HitArea, Point, Scene, Shape, TextMetrics, Weight,
+};
+
+use crate::panel_scenes::Column;
+use crate::pill_scenes::{MIDDLE, scene, text};
+use crate::theme::{SECONDARY, TEXT, TRACK, style};
+
+pub(crate) const MEDIA_PANEL_WIDTH: f32 = 340.0;
+const PILL_LEFT: f32 = 7.0;
+const PILL_RIGHT: f32 = 8.0;
+const PILL_ART: f32 = 28.0;
+const PILL_ART_RADIUS: f32 = 8.0;
+const PILL_TEXT_WIDTH: f32 = 150.0;
+const PILL_BUTTON: f32 = 30.0;
+const PILL_ICON: f32 = 14.0;
+const PANEL_ART: f32 = 72.0;
+const PANEL_ART_RADIUS: f32 = 12.0;
+const PANEL_BUTTON: f32 = 44.0;
+const PANEL_ICON: f32 = 20.0;
+const PADDING_X: f32 = 22.0;
+const PADDING_TOP: f32 = 20.0;
+const PADDING_BOTTOM: f32 = 14.0;
+const DISABLED: Color = Color::white(77);
+
+pub(crate) fn track(now: &NowPlaying) -> Track {
+    let subtitle = if now.artist.is_empty() {
+        now.app_name.clone()
+    } else if now.app_name.is_empty() {
+        now.artist.clone()
+    } else {
+        format!("{} · {}", now.artist, now.app_name)
+    };
+    let progress = match (now.position, now.duration) {
+        (Some(position), Some(duration)) if !duration.is_zero() => Some(Progress {
+            fraction: (position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0),
+            elapsed: format::track_time(position),
+            total: format::track_time(duration),
+        }),
+        _ => None,
+    };
+    Track {
+        title: now.title.clone(),
+        subtitle,
+        app: now.app_name.clone(),
+        playing: now.playing,
+        artwork: now.artwork.clone(),
+        progress,
+        can_toggle: now.can_toggle,
+        can_next: now.can_next,
+        can_previous: now.can_previous,
+    }
+}
+
+pub(crate) fn accessible_name(now: &NowPlaying) -> String {
+    let state = if now.playing {
+        "Reproduciendo"
+    } else {
+        "En pausa"
+    };
+    if now.artist.is_empty() {
+        format!("{state}: {}", now.title)
+    } else {
+        format!("{state}: {} de {}", now.title, now.artist)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag mirrors one control the player may or may not offer"
+)]
+pub(crate) struct Track {
+    pub(crate) title: String,
+    pub(crate) subtitle: String,
+    pub(crate) app: String,
+    pub(crate) playing: bool,
+    pub(crate) artwork: Option<Artwork>,
+    pub(crate) progress: Option<Progress>,
+    pub(crate) can_toggle: bool,
+    pub(crate) can_next: bool,
+    pub(crate) can_previous: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Progress {
+    pub(crate) fraction: f32,
+    pub(crate) elapsed: String,
+    pub(crate) total: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Icon {
+    Play,
+    Pause,
+    Next,
+    Previous,
+}
+
+pub(crate) fn media_pill(track: &Track, metrics: &dyn TextMetrics) -> Scene {
+    let mut shapes = Vec::new();
+    let mut hits = Vec::new();
+    let art = Area::new(PILL_LEFT, MIDDLE - PILL_ART / 2.0, PILL_ART, PILL_ART);
+    artwork_or_placeholder(&mut shapes, track.artwork.as_ref(), art, PILL_ART_RADIUS);
+    let text_left = art.left + art.width + 10.0;
+    let title_style = style(13.0, Weight::Semibold, TEXT);
+    let subtitle_style = style(11.0, Weight::Regular, SECONDARY);
+    let title_size = metrics.measure(&track.title, title_style);
+    let subtitle_size = metrics.measure(&track.subtitle, subtitle_style);
+    let top = (MIDDLE - f32::midpoint(title_size.height, subtitle_size.height)).round();
+    shapes.push(trimmed(&track.title, title_style, text_left, top));
+    shapes.push(trimmed(
+        &track.subtitle,
+        subtitle_style,
+        text_left,
+        top + title_size.height,
+    ));
+    let mut x = text_left + PILL_TEXT_WIDTH + 6.0;
+    let buttons = [
+        (
+            play_icon(track.playing),
+            MediaCommand::TogglePlayPause,
+            track.can_toggle,
+        ),
+        (Icon::Next, MediaCommand::Next, track.can_next),
+    ];
+    for (icon, command, enabled) in buttons {
+        let area = Area::new(x, MIDDLE - PILL_BUTTON / 2.0, PILL_BUTTON, PILL_BUTTON);
+        button(
+            &mut shapes,
+            &mut hits,
+            area,
+            PILL_ICON,
+            icon,
+            command,
+            enabled,
+        );
+        x += PILL_BUTTON;
+    }
+    let mut pill = scene(x + PILL_RIGHT, shapes);
+    pill.hits = hits;
+    pill
+}
+
+pub(crate) fn media_panel(track: &Track, metrics: &dyn TextMetrics) -> Scene {
+    let mut column = Column::new(metrics, MEDIA_PANEL_WIDTH, PADDING_X, PADDING_TOP);
+    let top = column.y;
+    let art = Area::new(column.left, top, PANEL_ART, PANEL_ART);
+    artwork_or_placeholder(
+        &mut column.shapes,
+        track.artwork.as_ref(),
+        art,
+        PANEL_ART_RADIUS,
+    );
+    let text_left = art.left + art.width + 14.0;
+    let room = column.right - text_left;
+    let lines = [
+        (&track.title, style(15.0, Weight::Semibold, TEXT)),
+        (&track.subtitle, style(13.0, Weight::Regular, SECONDARY)),
+        (&track.app, style(11.0, Weight::Regular, SECONDARY)),
+    ];
+    let height: f32 = lines
+        .iter()
+        .map(|(content, line_style)| metrics.measure(content, *line_style).height)
+        .sum::<f32>()
+        + 4.0;
+    column.y = top + ((PANEL_ART - height) / 2.0).max(0.0);
+    for (index, (content, line_style)) in lines.into_iter().enumerate() {
+        if index == 2 {
+            column.gap(4.0);
+        }
+        let size = column.text_at(content, line_style, text_left, Some(room));
+        column.y += size.height;
+    }
+    column.y = top + PANEL_ART + 16.0;
+    if let Some(progress) = &track.progress {
+        column.bar(progress.fraction, TEXT);
+        column.gap(6.0);
+        let time_style = style(11.0, Weight::Regular, SECONDARY);
+        column.spread(&progress.elapsed, time_style, &progress.total, time_style);
+        column.gap(6.0);
+    }
+    let buttons = [
+        (Icon::Previous, MediaCommand::Previous, track.can_previous),
+        (
+            play_icon(track.playing),
+            MediaCommand::TogglePlayPause,
+            track.can_toggle,
+        ),
+        (Icon::Next, MediaCommand::Next, track.can_next),
+    ];
+    let spacing = 18.0;
+    let total = 3.0 * PANEL_BUTTON + 2.0 * spacing;
+    let mut x = (MEDIA_PANEL_WIDTH - total) / 2.0;
+    for (icon, command, enabled) in buttons {
+        let area = Area::new(x, column.y, PANEL_BUTTON, PANEL_BUTTON);
+        button(
+            &mut column.shapes,
+            &mut column.hits,
+            area,
+            PANEL_ICON,
+            icon,
+            command,
+            enabled,
+        );
+        x += PANEL_BUTTON + spacing;
+    }
+    column.y += PANEL_BUTTON;
+    column.into_scene(MEDIA_PANEL_WIDTH, PADDING_BOTTOM)
+}
+
+const fn play_icon(playing: bool) -> Icon {
+    if playing { Icon::Pause } else { Icon::Play }
+}
+
+fn trimmed(
+    content: &str,
+    text_style: refined_windows_core::scene::TextStyle,
+    x: f32,
+    y: f32,
+) -> Shape {
+    match text(content, text_style, Point { x, y }) {
+        Shape::Text {
+            origin,
+            text,
+            style,
+            ..
+        } => Shape::Text {
+            origin,
+            text,
+            style,
+            max_width: Some(PILL_TEXT_WIDTH),
+        },
+        other => other,
+    }
+}
+
+fn artwork_or_placeholder(
+    shapes: &mut Vec<Shape>,
+    artwork: Option<&Artwork>,
+    area: Area,
+    radius: f32,
+) {
+    if let Some(artwork) = artwork {
+        shapes.push(Shape::Image {
+            area,
+            radius,
+            artwork: artwork.clone(),
+        });
+    } else {
+        shapes.push(Shape::Box {
+            area,
+            radius,
+            fill: TRACK,
+        });
+        note_icon(shapes, area);
+    }
+}
+
+fn note_icon(shapes: &mut Vec<Shape>, area: Area) {
+    let unit = area.width / 24.0;
+    let at = |x: f32, y: f32| Point {
+        x: area.left + x * unit,
+        y: area.top + y * unit,
+    };
+    let color = Color::white(140);
+    shapes.push(Shape::Line {
+        from: at(14.0, 7.0),
+        to: at(14.0, 16.0),
+        stroke: 1.5 * unit,
+        color,
+    });
+    shapes.push(Shape::Line {
+        from: at(14.0, 7.0),
+        to: at(18.0, 8.0),
+        stroke: 1.5 * unit,
+        color,
+    });
+    shapes.push(Shape::Circle {
+        center: at(11.5, 16.5),
+        radius: 2.5 * unit,
+        fill: color,
+    });
+}
+
+fn button(
+    shapes: &mut Vec<Shape>,
+    hits: &mut Vec<HitArea>,
+    area: Area,
+    icon_size: f32,
+    icon: Icon,
+    command: MediaCommand,
+    enabled: bool,
+) {
+    let center = Point {
+        x: area.left + area.width / 2.0,
+        y: area.top + area.height / 2.0,
+    };
+    draw_icon(
+        shapes,
+        icon,
+        center,
+        icon_size,
+        if enabled { TEXT } else { DISABLED },
+    );
+    if enabled {
+        hits.push(HitArea {
+            area,
+            action: Action::Media(command),
+        });
+    }
+}
+
+fn draw_icon(shapes: &mut Vec<Shape>, icon: Icon, center: Point, size: f32, color: Color) {
+    let unit = size / 24.0;
+    let at = |x: f32, y: f32| Point {
+        x: center.x + (x - 12.0) * unit,
+        y: center.y + (y - 12.0) * unit,
+    };
+    let bar = |shapes: &mut Vec<Shape>, left: f32, width: f32| {
+        let corner = at(left, 5.0);
+        shapes.push(Shape::Box {
+            area: Area::new(corner.x, corner.y, width * unit, 14.0 * unit),
+            radius: unit,
+            fill: color,
+        });
+    };
+    match icon {
+        Icon::Play => shapes.push(Shape::Polygon {
+            points: vec![at(7.0, 5.0), at(19.0, 12.0), at(7.0, 19.0)],
+            fill: color,
+        }),
+        Icon::Pause => {
+            bar(shapes, 6.0, 4.0);
+            bar(shapes, 14.0, 4.0);
+        }
+        Icon::Next => {
+            shapes.push(Shape::Polygon {
+                points: vec![at(5.0, 5.0), at(15.0, 12.0), at(5.0, 19.0)],
+                fill: color,
+            });
+            bar(shapes, 16.0, 3.0);
+        }
+        Icon::Previous => {
+            bar(shapes, 5.0, 3.0);
+            shapes.push(Shape::Polygon {
+                points: vec![at(19.0, 5.0), at(9.0, 12.0), at(19.0, 19.0)],
+                fill: color,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pill_scenes::tests::FixedWidthText;
+
+    fn track(playing: bool) -> Track {
+        Track {
+            title: "Canción".to_owned(),
+            subtitle: "Artista · Reproductor".to_owned(),
+            app: "Reproductor".to_owned(),
+            playing,
+            artwork: None,
+            progress: Some(Progress {
+                fraction: 0.5,
+                elapsed: "1:00".to_owned(),
+                total: "2:00".to_owned(),
+            }),
+            can_toggle: true,
+            can_next: true,
+            can_previous: false,
+        }
+    }
+
+    fn actions(scene: &Scene) -> Vec<&Action> {
+        scene.hits.iter().map(|hit| &hit.action).collect()
+    }
+
+    fn polygons(scene: &Scene) -> usize {
+        scene
+            .shapes
+            .iter()
+            .filter(|shape| matches!(shape, Shape::Polygon { .. }))
+            .count()
+    }
+
+    #[test]
+    fn the_pill_buttons_toggle_and_skip() {
+        let scene = media_pill(&track(true), &FixedWidthText);
+        assert_eq!(
+            actions(&scene),
+            vec![
+                &Action::Media(MediaCommand::TogglePlayPause),
+                &Action::Media(MediaCommand::Next),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paused_track_shows_play_instead_of_pause() {
+        assert_eq!(polygons(&media_pill(&track(true), &FixedWidthText)), 1);
+        assert_eq!(polygons(&media_pill(&track(false), &FixedWidthText)), 2);
+    }
+
+    #[test]
+    fn unavailable_commands_have_no_button() {
+        let scene = media_panel(&track(true), &FixedWidthText);
+        assert_eq!(
+            actions(&scene),
+            vec![
+                &Action::Media(MediaCommand::TogglePlayPause),
+                &Action::Media(MediaCommand::Next),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_panel_shows_the_track_times() {
+        let scene = media_panel(&track(true), &FixedWidthText);
+        let texts: Vec<&str> = scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"1:00"));
+        assert!(texts.contains(&"2:00"));
+    }
+}

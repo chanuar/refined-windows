@@ -1,12 +1,21 @@
-use std::sync::mpsc::Receiver;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::Instant;
+
+use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
+use refined_windows_core::media::{MediaCommand, NowPlaying};
+use refined_windows_core::system::SystemUsage;
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
-use refined_windows_core::scene::{Scene, TextMetrics};
+use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::preferences::Preference;
+use refined_windows_core::scene::{Action, Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter};
 use refined_windows_sources::github::{
-    CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList,
+    CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList, RunConclusion,
+    WorkflowRun,
 };
 
 use crate::data_thread::Update;
@@ -15,13 +24,26 @@ use crate::github_panel::{
     GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
 };
 use crate::local_time::{LocalDateTime, to_local};
+use crate::media::MediaWatcher;
+use crate::media_scenes::{self, media_panel, media_pill};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
+use crate::settings::Settings;
+use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
+use crate::system_monitor::SystemMonitor;
+use crate::system_scenes::{self, system_panel, system_pill};
 use crate::theme::{AMBER, MINT, RED, TRANSPARENT, level_color};
+use crate::toast;
+use crate::usage_alerts;
 
 pub(crate) const GITHUB_PILL: usize = 0;
 pub(crate) const LIMITS_PILL: usize = 1;
+pub(crate) const SYSTEM_PILL: usize = 2;
+pub(crate) const MEDIA_PILL: usize = 3;
 pub(crate) const PILL_PRIORITIES: [u8; 4] = [3, 4, 2, 1];
+const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
+const PLAYBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 const MINI_GRID_WEEKS: usize = 8;
 const MIN_WEEKS_FOR_FIRST_MONTH: usize = 3;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -31,18 +53,166 @@ const REVIEWS_URL: &str = "https://github.com/pulls/review-requested";
 const NO_CHECKS: refined_windows_core::scene::Color = refined_windows_core::scene::Color::white(89);
 const FIVE_HOURS: std::time::Duration = std::time::Duration::from_hours(5);
 
+const PILL_SWITCHES: [(usize, &str, &str); 4] = [
+    (GITHUB_PILL, "github", "GitHub"),
+    (LIMITS_PILL, "limits", "Límites de Codex y Claude"),
+    (SYSTEM_PILL, "system", "Sistema"),
+    (MEDIA_PILL, "media", "Música"),
+];
+
 pub(crate) struct AppPresenter<C> {
     inbox: Receiver<Update>,
     view: View,
     clock: C,
+    settings: Settings,
+    saver: Sender<Settings>,
+    hotkey_state: HotkeyState,
+    system: SystemMonitor,
+    usage: Option<SystemUsage>,
+    sampled_at: Option<Instant>,
+    media: Option<MediaWatcher>,
+    alerts: AlertMemory,
+    alerts_path: Option<PathBuf>,
+    timings_path: Option<PathBuf>,
 }
 
 impl<C: Clock> AppPresenter<C> {
-    pub(crate) fn new(inbox: Receiver<Update>, clock: C) -> Self {
+    pub(crate) fn new(
+        inbox: Receiver<Update>,
+        clock: C,
+        settings: Settings,
+        saver: Sender<Settings>,
+    ) -> Self {
         Self {
             inbox,
             view: View::default(),
             clock,
+            settings,
+            saver,
+            hotkey_state: HotkeyState::Idle,
+            system: SystemMonitor::new(),
+            usage: None,
+            sampled_at: None,
+            media: None,
+            alerts: AlertMemory::default(),
+            alerts_path: None,
+            timings_path: None,
+        }
+    }
+
+    pub(crate) fn with_timings(mut self, path: Option<PathBuf>) -> Self {
+        self.timings_path = path;
+        self
+    }
+
+    pub(crate) fn with_media(mut self, media: Option<MediaWatcher>) -> Self {
+        self.media = media;
+        self
+    }
+
+    pub(crate) fn with_alerts(mut self, alerts: AlertMemory, path: PathBuf) -> Self {
+        self.alerts = alerts;
+        self.alerts_path = Some(path);
+        self
+    }
+
+    fn now_playing(&self) -> Option<NowPlaying> {
+        self.media
+            .as_ref()
+            .filter(|_| self.shows(MEDIA_PILL))
+            .and_then(MediaWatcher::now_playing)
+    }
+
+    fn sample_system(&mut self) {
+        if !self.shows(SYSTEM_PILL) {
+            self.usage = None;
+            self.sampled_at = None;
+            return;
+        }
+        if self
+            .sampled_at
+            .is_none_or(|at| at.elapsed() >= SYSTEM_RESAMPLE_AFTER)
+        {
+            self.usage = Some(self.system.sample());
+            self.sampled_at = Some(Instant::now());
+        }
+    }
+
+    fn system_pill(&self, metrics: &dyn TextMetrics) -> Option<PillView> {
+        let usage = self.usage.as_ref()?;
+        let meters = system_scenes::meters(usage);
+        if meters.is_empty() {
+            return None;
+        }
+        Some(PillView {
+            scene: system_pill(&meters, metrics),
+            name: system_scenes::accessible_name(usage),
+        })
+    }
+
+    fn media_pill(&self, metrics: &dyn TextMetrics) -> Option<PillView> {
+        let playing = self.now_playing()?;
+        Some(PillView {
+            scene: media_pill(&media_scenes::track(&playing), metrics),
+            name: media_scenes::accessible_name(&playing),
+        })
+    }
+
+    fn check_alerts(&mut self, now: Timestamp) {
+        if !self.settings.usage_alerts {
+            return;
+        }
+        let services = [
+            (Service::Codex, Source::Codex, self.view.codex.clone()),
+            (Service::Claude, Source::Claude, self.view.claude.clone()),
+        ];
+        for (service, source, reading) in services {
+            let Some(reading) = reading else {
+                continue;
+            };
+            let freshness = reading.freshness(source, now);
+            let windows = [
+                (WindowKind::Short, reading.value.short),
+                (WindowKind::Weekly, reading.value.weekly),
+            ];
+            for (kind, window) in windows {
+                let Some(window) = window else {
+                    continue;
+                };
+                if let Some(alert) = self.alerts.check(service, kind, &window, now, freshness)
+                    && let Some(path) = &self.alerts_path
+                {
+                    usage_alerts::notify(alert, &self.alerts, path.clone());
+                }
+            }
+        }
+    }
+
+    fn shows(&self, pill: usize) -> bool {
+        PILL_SWITCHES
+            .iter()
+            .find(|(index, _, _)| *index == pill)
+            .is_none_or(|(_, id, _)| self.settings.shows_pill(id))
+    }
+
+    fn save_settings(&self) {
+        let _sent = self.saver.send(self.settings.clone());
+    }
+
+    fn settings_panel(&self) -> SettingsPanel {
+        SettingsPanel {
+            start_with_windows: self.settings.start_with_windows,
+            usage_alerts: self.settings.usage_alerts,
+            pills: PILL_SWITCHES
+                .iter()
+                .map(|&(pill, id, label)| PillSwitch {
+                    pill,
+                    label,
+                    shown: self.settings.shows_pill(id),
+                })
+                .collect(),
+            hotkey: self.settings.hotkey().to_string(),
+            hotkey_state: self.hotkey_state.clone(),
         }
     }
 }
@@ -56,8 +226,99 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let limits = self.view.limits_pill(now, pills.metrics());
         let github =
             to_local(now).and_then(|local| self.view.github_pill(now, local, pills.metrics()));
-        pills.set(LIMITS_PILL, limits);
-        pills.set(GITHUB_PILL, github);
+        pills.set(LIMITS_PILL, limits.filter(|_| self.shows(LIMITS_PILL)));
+        pills.set(GITHUB_PILL, github.filter(|_| self.shows(GITHUB_PILL)));
+        self.check_alerts(now);
+        self.sample_system();
+        pills.set(SYSTEM_PILL, self.system_pill(pills.metrics()));
+        pills.set(MEDIA_PILL, self.media_pill(pills.metrics()));
+    }
+
+    fn tick(&self) -> Option<std::time::Duration> {
+        if self.now_playing().is_some_and(|playing| playing.playing) {
+            return Some(PLAYBACK_EVERY);
+        }
+        self.shows(SYSTEM_PILL).then_some(SYSTEM_EVERY)
+    }
+
+    fn space_action(&self, pill: usize) -> Option<Action> {
+        (pill == MEDIA_PILL).then_some(Action::Media(MediaCommand::TogglePlayPause))
+    }
+
+    fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
+        Some(settings_panel(&self.settings_panel(), metrics))
+    }
+
+    fn act(&mut self, action: &Action) {
+        if let Action::Media(command) = action {
+            if let Some(media) = &self.media {
+                media.send(*command);
+            }
+            return;
+        }
+        let Action::Toggle(preference) = action else {
+            return;
+        };
+        match *preference {
+            Preference::StartWithWindows => {
+                self.settings.start_with_windows = !self.settings.start_with_windows;
+            }
+            Preference::UsageAlerts => self.settings.usage_alerts = !self.settings.usage_alerts,
+            Preference::ShowPill(pill) => {
+                if let Some((_, id, _)) = PILL_SWITCHES.iter().find(|(index, _, _)| *index == pill)
+                {
+                    let shown = self.settings.shows_pill(id);
+                    self.settings.set_pill_shown(id, !shown);
+                }
+            }
+        }
+        self.save_settings();
+    }
+
+    fn hotkey_recording(&mut self, recording: bool) {
+        if recording {
+            self.hotkey_state = HotkeyState::Recording;
+        } else if self.hotkey_state == HotkeyState::Recording {
+            self.hotkey_state = HotkeyState::Idle;
+        }
+    }
+
+    fn panel_opened(&mut self, pill: Option<usize>, elapsed: std::time::Duration) {
+        let Some(path) = self.timings_path.clone() else {
+            return;
+        };
+        let name = pill
+            .and_then(|pill| PILL_SWITCHES.iter().find(|(index, _, _)| *index == pill))
+            .map_or("settings", |(_, id, _)| id);
+        let line = format!("panel_open_ms {name} {}\n", elapsed.as_millis());
+        let _writer = std::thread::Builder::new()
+            .name("timings".to_owned())
+            .spawn(move || {
+                use std::io::Write;
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    let _written = file.write_all(line.as_bytes());
+                }
+            });
+    }
+
+    fn hotkey_changed(&mut self, hotkey: Hotkey, registered: bool) {
+        if !registered {
+            if self.hotkey_state != HotkeyState::Recording {
+                warn_about_hotkey(hotkey);
+            }
+            self.hotkey_state = HotkeyState::Failed(hotkey.to_string());
+            return;
+        }
+        self.hotkey_state = HotkeyState::Idle;
+        let text = hotkey.to_string();
+        if self.settings.hotkey != text {
+            self.settings.hotkey = text;
+            self.save_settings();
+        }
     }
 
     fn panel(&mut self, pill: usize, metrics: &dyn TextMetrics) -> Option<Scene> {
@@ -66,9 +327,24 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         match pill {
             LIMITS_PILL => self.view.limits_panel(now, local, metrics),
             GITHUB_PILL => self.view.github_panel(now, local, metrics),
+            SYSTEM_PILL => self
+                .usage
+                .as_ref()
+                .map(|usage| system_panel(&system_scenes::panel(usage), metrics)),
+            MEDIA_PILL => self
+                .now_playing()
+                .map(|playing| media_panel(&media_scenes::track(&playing), metrics)),
             _ => None,
         }
     }
+}
+
+fn warn_about_hotkey(hotkey: Hotkey) {
+    let title = format!("No se pudo usar {hotkey}");
+    let body = "Puede que otra aplicación ya lo use. Elige otro en los ajustes: clic derecho en una píldora.".to_owned();
+    let _sender = std::thread::Builder::new()
+        .name("hotkey warning".to_owned())
+        .spawn(move || toast::show(&title, &body));
 }
 
 #[derive(Debug, Default)]
@@ -184,16 +460,18 @@ impl View {
                     "Pendientes de tu revisión",
                     &snapshot.review_requests,
                     REVIEWS_URL,
+                    now,
                     |_| AMBER,
                 ),
                 pull_request_list(
                     "Tus PRs abiertas",
                     &snapshot.authored_pull_requests,
                     PULLS_URL,
+                    now,
                     |pull| check_color(pull.checks),
                 ),
             ],
-            right_lists: vec![failure_list(snapshot)],
+            right_lists: vec![failure_list(snapshot, now), last_run_list(snapshot, now)],
             repositories: snapshot
                 .month_commits
                 .top_repositories
@@ -370,8 +648,14 @@ fn service_note(
         });
     };
     let fresh = reading.freshness(source, now) != Freshness::Stale;
+    let read_at = to_local(reading.read_at)?;
+    let text = if source == Source::Claude && !fresh {
+        format::waiting_for_claude_code(local, read_at)
+    } else {
+        format::updated_text(local, read_at, reading.age(now), fresh)
+    };
     Some(Note {
-        text: format::updated_text(local, to_local(reading.read_at)?, reading.age(now), fresh),
+        text,
         warning: !fresh,
     })
 }
@@ -440,6 +724,7 @@ fn pull_request_list(
     title: &'static str,
     list: &PullRequestList,
     all_url: &str,
+    now: Timestamp,
     dot: impl Fn(&PullRequest) -> refined_windows_core::scene::Color,
 ) -> RowList {
     let rows: Vec<Row> = list
@@ -448,7 +733,15 @@ fn pull_request_list(
         .take(MAX_ROWS)
         .map(|pull| Row {
             title: pull.title.clone(),
-            meta: format!("{} #{}", pull.repository, pull.number),
+            meta: match pull.updated_at {
+                Some(updated) => format!(
+                    "{} #{} · {}",
+                    pull.repository,
+                    pull.number,
+                    format::ago(now.elapsed_since(Timestamp::from_unix_seconds(updated)))
+                ),
+                None => format!("{} #{}", pull.repository, pull.number),
+            },
             dot: dot(pull),
             url: pull.url.clone(),
         })
@@ -467,10 +760,21 @@ fn pull_request_list(
     }
 }
 
-fn failure_list(snapshot: &GitHubSnapshot) -> RowList {
-    RowList {
-        title: "GitHub Actions fallidas",
-        rows: snapshot
+fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
+    let runs: Vec<Row> = snapshot
+        .actions
+        .failed_runs
+        .iter()
+        .take(MAX_ROWS)
+        .map(|run| Row {
+            title: run.workflow.clone(),
+            meta: run_meta(run, now),
+            dot: RED,
+            url: run.url.clone(),
+        })
+        .collect();
+    let rows = if runs.is_empty() {
+        snapshot
             .failing_default_branches()
             .take(MAX_ROWS)
             .map(|branch| Row {
@@ -479,9 +783,60 @@ fn failure_list(snapshot: &GitHubSnapshot) -> RowList {
                 dot: RED,
                 url: format!("{}/actions", branch.repository_url),
             })
-            .collect(),
-        empty: "Ningún fallo en las ramas principales",
+            .collect()
+    } else {
+        runs
+    };
+    RowList {
+        title: "GitHub Actions fallidas",
+        rows,
+        empty: "Ningún fallo esta semana",
         more: None,
+    }
+}
+
+fn last_run_list(snapshot: &GitHubSnapshot, now: Timestamp) -> RowList {
+    RowList {
+        title: "Última ejecución",
+        rows: snapshot
+            .actions
+            .latest_run
+            .iter()
+            .map(|run| Row {
+                title: run.workflow.clone(),
+                meta: run_meta(run, now),
+                dot: conclusion_color(run.conclusion),
+                url: run.url.clone(),
+            })
+            .collect(),
+        empty: "Ninguna esta semana",
+        more: None,
+    }
+}
+
+fn run_meta(run: &WorkflowRun, now: Timestamp) -> String {
+    let when = format::ago(now.elapsed_since(Timestamp::from_unix_seconds(run.updated_at)));
+    let outcome = match run.conclusion {
+        RunConclusion::Success => "correcta",
+        RunConclusion::Failure => "falló",
+        RunConclusion::Cancelled => "cancelada",
+        RunConclusion::Skipped => "omitida",
+        RunConclusion::InProgress => "en curso",
+        RunConclusion::Other => "terminada",
+    };
+    let job = run
+        .failed_job
+        .as_ref()
+        .map_or_else(String::new, |job| format!(" en {job}"));
+    format!("{} · {outcome}{job} {when}", run.repository)
+}
+
+const fn conclusion_color(conclusion: RunConclusion) -> refined_windows_core::scene::Color {
+    match conclusion {
+        RunConclusion::Success => MINT,
+        RunConclusion::Failure => RED,
+        RunConclusion::InProgress => AMBER,
+        RunConclusion::Cancelled | RunConclusion::Skipped | RunConclusion::Other => NO_CHECKS,
     }
 }
 
@@ -665,5 +1020,69 @@ mod tests {
         assert!(
             panel(&view).contains(&"Sin datos todavía. Llegan al usar Claude Code.".to_owned())
         );
+    }
+
+    fn presenter() -> (AppPresenter<FixedClock>, Receiver<Settings>) {
+        let (_updates, inbox) = std::sync::mpsc::channel();
+        let (saver, written) = std::sync::mpsc::channel();
+        let presenter = AppPresenter::new(inbox, FixedClock(now()), Settings::default(), saver);
+        (presenter, written)
+    }
+
+    struct FixedClock(Timestamp);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> Timestamp {
+            self.0
+        }
+    }
+
+    #[test]
+    fn toggling_a_preference_saves_it() {
+        let (mut presenter, saved) = presenter();
+        presenter.act(&Action::Toggle(Preference::StartWithWindows));
+        presenter.act(&Action::Toggle(Preference::ShowPill(GITHUB_PILL)));
+        let last = saved.try_iter().last().expect("saved");
+        assert!(last.start_with_windows);
+        assert!(!last.shows_pill("github"));
+        assert!(!presenter.shows(GITHUB_PILL));
+        assert!(presenter.shows(LIMITS_PILL));
+        let panel = presenter.settings_panel();
+        assert_eq!(
+            panel
+                .pills
+                .iter()
+                .map(|pill| pill.shown)
+                .collect::<Vec<_>>(),
+            vec![false, true, true, true]
+        );
+    }
+
+    #[test]
+    fn a_new_hotkey_is_saved_only_once_registered() {
+        let (mut presenter, saved) = presenter();
+        let wanted = Hotkey::parse("Ctrl+Alt+K").expect("valid");
+        presenter.hotkey_recording(true);
+        assert_eq!(
+            presenter.settings_panel().hotkey_state,
+            HotkeyState::Recording
+        );
+        presenter.hotkey_changed(wanted, false);
+        assert_eq!(
+            presenter.settings_panel().hotkey_state,
+            HotkeyState::Failed("Ctrl+Alt+K".to_owned())
+        );
+        assert!(saved.try_iter().next().is_none());
+        presenter.hotkey_changed(wanted, true);
+        assert_eq!(presenter.settings_panel().hotkey_state, HotkeyState::Idle);
+        assert_eq!(saved.try_iter().last().expect("saved").hotkey, "Ctrl+Alt+K");
+    }
+
+    #[test]
+    fn cancelling_a_recording_keeps_an_earlier_failure_out() {
+        let (mut presenter, _saved) = presenter();
+        presenter.hotkey_recording(true);
+        presenter.hotkey_recording(false);
+        assert_eq!(presenter.settings_panel().hotkey_state, HotkeyState::Idle);
     }
 }

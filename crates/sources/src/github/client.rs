@@ -135,7 +135,8 @@ impl<T: Transport, S: TokenSource> GitHubClient<T, S> {
     }
 
     pub fn fetch(&mut self, now: Timestamp) -> Result<Fetched, FetchError> {
-        let body = request_body(QueryWindow::ending_at(now));
+        let window = QueryWindow::ending_at(now);
+        let body = request_body(window);
         let mut response = self.send(&body)?;
         if response.status == UNAUTHORIZED {
             self.cached_token = None;
@@ -145,7 +146,7 @@ impl<T: Transport, S: TokenSource> GitHubClient<T, S> {
                 return Err(FetchError::Unauthorized);
             }
         }
-        interpret(&response)
+        interpret(&response, window.runs_from())
     }
 
     fn send(&mut self, body: &str) -> Result<HttpResponse, FetchError> {
@@ -159,7 +160,7 @@ impl<T: Transport, S: TokenSource> GitHubClient<T, S> {
     }
 }
 
-fn interpret(response: &HttpResponse) -> Result<Fetched, FetchError> {
+fn interpret(response: &HttpResponse, runs_from: Timestamp) -> Result<Fetched, FetchError> {
     let rate_limited = FetchError::RateLimited {
         resets_at: response.resets_at(),
     };
@@ -169,7 +170,7 @@ fn interpret(response: &HttpResponse) -> Result<Fetched, FetchError> {
     if !response.is_success() {
         return Err(FetchError::HttpStatus(response.status));
     }
-    match parse_response(&response.body) {
+    match parse_response(&response.body, runs_from) {
         Ok(snapshot) => Ok(Fetched {
             snapshot,
             rate_limit: response.rate_limit(),

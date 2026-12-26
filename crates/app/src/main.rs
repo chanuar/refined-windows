@@ -2,41 +2,57 @@
 
 mod autostart;
 mod cache;
+mod claude_setup;
 mod data_thread;
 mod format;
 mod github_panel;
 mod kernel;
 mod local_time;
+mod media;
+mod media_scenes;
 mod panel_scenes;
 mod paths;
 mod pill_scenes;
 mod settings;
+mod settings_panel;
+mod settings_store;
 mod single_instance;
 mod statusline;
+mod system_monitor;
+mod system_scenes;
 mod theme;
+mod toast;
+mod usage_alerts;
 mod view;
 
 use std::error::Error;
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, OnceLock, mpsc};
 
-use refined_windows_shell::{Material, Shell};
+use refined_windows_shell::{Material, Notifier, Shell};
 
 use refined_windows_core::time::SystemClock;
 
 use crate::data_thread::DataThread;
+use crate::media::MediaWatcher;
 use crate::settings::Settings;
+use crate::settings_store::SettingsStore;
 use crate::single_instance::SingleInstance;
 use crate::view::{AppPresenter, PILL_PRIORITIES};
 
 const SOLID_PILLS_VARIABLE: &str = "REFINED_WINDOWS_SOLID_PILLS";
+const TIMINGS_VARIABLE: &str = "REFINED_WINDOWS_TIMINGS";
+const TIMINGS_FILE: &str = "timings.log";
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
-        None => run(),
-        Some("quit") => quit(),
-        Some("statusline") => statusline::run(),
-        Some(_) => ExitCode::from(2),
+    let mut arguments = std::env::args().skip(1);
+    match (arguments.next().as_deref(), arguments.next().as_deref()) {
+        (None, _) => run(),
+        (Some("quit"), None) => quit(),
+        (Some("statusline"), None) => statusline::run(),
+        (Some("statusline"), Some("install")) => claude_setup::install_command(),
+        (Some("statusline"), Some("uninstall")) => claude_setup::uninstall_command(),
+        _ => ExitCode::from(2),
     }
 }
 
@@ -52,17 +68,43 @@ fn run() -> ExitCode {
 
 fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
-    let settings = Settings::load_or_create(&folder.join(Settings::FILE_NAME))?;
+    let settings_path = folder.join(Settings::FILE_NAME);
+    let settings = Settings::load_or_create(&settings_path)?;
     autostart::apply(settings.start_with_windows)?;
+    let store = SettingsStore::start(settings_path)?;
+    let saver = store.sender().ok_or("the settings store has no sender")?;
+    let hotkey = settings.hotkey();
+    let alerts_path = folder.join(usage_alerts::FILE_NAME);
+    let timings_path = std::env::var_os(TIMINGS_VARIABLE).map(|_| folder.join(TIMINGS_FILE));
+    let wake_on_media: Arc<OnceLock<Notifier>> = Arc::default();
+    let media = MediaWatcher::start({
+        let wake = Arc::clone(&wake_on_media);
+        move || {
+            if let Some(notifier) = wake.get() {
+                notifier.notify();
+            }
+        }
+    })
+    .ok();
     let (updates, inbox) = mpsc::channel();
     let shell = Shell::create(
         PILL_PRIORITIES.to_vec(),
         material(),
-        Box::new(AppPresenter::new(inbox, SystemClock)),
+        Box::new(
+            AppPresenter::new(inbox, SystemClock, settings, saver)
+                .with_media(media)
+                .with_alerts(usage_alerts::load(&alerts_path), alerts_path)
+                .with_timings(timings_path),
+        ),
     )?;
+    let _set = wake_on_media.set(shell.notifier());
+    shell.notifier().notify();
+    let _hotkey_registered = shell.use_hotkey(hotkey);
     let data = DataThread::spawn(folder, shell.notifier(), updates)?;
     let result = shell.run();
     data.stop();
+    drop(shell);
+    drop(store);
     result?;
     Ok(())
 }

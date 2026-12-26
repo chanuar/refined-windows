@@ -13,22 +13,28 @@ use windows::Win32::UI::Shell::ABN_FULLSCREENAPP;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, FindWindowW, KillTimer,
     PostMessageW, PostQuitMessage, RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER,
     WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
+use refined_windows_core::hotkey::{Hotkey, Modifiers};
 use refined_windows_core::layout::{BandSpacing, Dpi, PillRequest, Rect, place_pills};
-use refined_windows_core::scene::Action;
+use refined_windows_core::scene::{Action, Scene};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VIRTUAL_KEY, VK_ESCAPE,
+    VK_LEFT, VK_RIGHT, VK_SPACE,
+};
 
 use crate::appearance::{Look, Material};
 use crate::control::{
-    self, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PILL_CLICK,
+    self, WM_FOREGROUND_CHANGED, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY,
+    WM_PILL_CLICK, WM_PILL_MENU,
 };
 use crate::fullscreen::{self, Appbar, ForegroundHook, WM_APPBAR};
 use crate::glass::Glass;
 use crate::notifier::{Notifier, WM_WAKE};
-use crate::panel_window::{Anchor, Click, PanelWindow, client_point};
+use crate::panel_window::{Anchor, Click, PanelContent, PanelWindow, client_point};
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::taskbar;
@@ -37,7 +43,12 @@ use crate::win32::{module_instance, open_in_browser, register_class, run_message
 const CONTROL_CLASS: PCWSTR = w!("RefinedWindows.Control");
 const RELAYOUT_TIMER: usize = 1;
 const RELAYOUT_DELAY_MS: u32 = 300;
+const TICK_TIMER: usize = 2;
+const MIN_TICK_MS: u32 = 250;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
+const HOTKEY_ID_I32: i32 = 1;
+const SETTINGS_NAME: &str = "Ajustes de Refined Windows";
+const HOTKEY_ID: usize = 1;
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -59,11 +70,45 @@ struct State {
     fullscreen: bool,
     presenter: Box<dyn Presenter>,
     panel: Option<PanelWindow>,
-    panel_closed: Option<(usize, Instant)>,
+    panel_closed: Option<(PanelContent, Instant)>,
+    hotkey: Option<Hotkey>,
+    recording_hotkey: bool,
 }
 
 impl State {
     fn relayout(&mut self) {
+        self.lay_out_pills();
+        self.schedule_tick();
+    }
+
+    fn schedule_tick(&self) {
+        let visible = self.pills.iter().any(|pill| pill.shown_rect().is_some());
+        match self
+            .presenter
+            .tick()
+            .filter(|_| visible && !self.fullscreen)
+        {
+            Some(every) => {
+                let milliseconds = u32::try_from(every.as_millis())
+                    .unwrap_or(u32::MAX)
+                    .max(MIN_TICK_MS);
+                // SAFETY: `control` is this thread's window; a repeated call restarts the timer.
+                unsafe { SetTimer(Some(self.control), TICK_TIMER, milliseconds, None) };
+            }
+            None => {
+                // SAFETY: `control` is this thread's window; killing an unset timer only fails.
+                let _killed = unsafe { KillTimer(Some(self.control), TICK_TIMER) };
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        self.wake();
+        self.refresh_panel();
+        self.schedule_tick();
+    }
+
+    fn lay_out_pills(&mut self) {
         let Some(band) = taskbar::primary_band() else {
             self.pills.iter_mut().for_each(PillWindow::hide);
             return;
@@ -142,29 +187,202 @@ impl State {
         self.refresh_panel();
     }
 
-    fn toggle_panel(&mut self, pill_handle: isize) {
-        let Some(pill) = self.pills.iter().position(|window| window.is(pill_handle)) else {
+    fn pill_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
+        let Some(pill) = self.pills.iter().position(|window| window.sent(sender)) else {
             return;
         };
-        if self.panel.as_ref().is_some_and(|panel| panel.pill == pill) {
+        match self
+            .pills
+            .get(pill)
+            .and_then(|window| window.action_at(client_point(lparam)))
+        {
+            Some(action) => self.perform(&action),
+            None => self.toggle(PanelContent::Pill(pill)),
+        }
+    }
+
+    fn pill_menu(&mut self, sender: WPARAM) {
+        let Some(pill) = self.pills.iter().position(|window| window.sent(sender)) else {
+            return;
+        };
+        self.toggle(PanelContent::Settings { above: pill });
+    }
+
+    fn perform(&mut self, action: &Action) {
+        match action {
+            Action::OpenUrl(url) => {
+                self.close_panel();
+                open_in_browser(url);
+            }
+            Action::Toggle(_) => {
+                self.presenter.act(action);
+                self.wake();
+                self.refresh_panel();
+            }
+            Action::RecordHotkey => self.start_recording(),
+            Action::Media(_) => {
+                self.presenter.act(action);
+                self.refresh_panel();
+            }
+            Action::Quit => {
+                // SAFETY: `control` is this thread's window; closing it ends the message loop.
+                let _closed =
+                    unsafe { PostMessageW(Some(self.control), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            }
+        }
+    }
+
+    fn use_hotkey(&mut self, hotkey: Hotkey) -> bool {
+        let registered = register_hotkey(self.control, hotkey).is_ok();
+        if registered {
+            self.hotkey = Some(hotkey);
+        } else if let Some(previous) = self.hotkey {
+            let _restored = register_hotkey(self.control, previous);
+        }
+        self.presenter.hotkey_changed(hotkey, registered);
+        registered
+    }
+
+    fn start_recording(&mut self) {
+        unregister_hotkey(self.control);
+        self.recording_hotkey = true;
+        self.presenter.hotkey_recording(true);
+        self.refresh_panel();
+    }
+
+    fn stop_recording(&mut self) {
+        if !self.recording_hotkey {
+            return;
+        }
+        self.recording_hotkey = false;
+        if let Some(hotkey) = self.hotkey {
+            let _restored = register_hotkey(self.control, hotkey);
+        }
+        self.presenter.hotkey_recording(false);
+    }
+
+    fn record_key(&mut self, modifiers: Modifiers, key: u16) {
+        if key == VK_ESCAPE.0 {
+            self.stop_recording();
+            self.refresh_panel();
+            return;
+        }
+        let Ok(hotkey) = Hotkey::from_virtual_key(modifiers, key) else {
+            return;
+        };
+        self.recording_hotkey = false;
+        self.presenter.hotkey_recording(false);
+        self.use_hotkey(hotkey);
+        self.refresh_panel();
+    }
+
+    fn hotkey_pressed(&mut self) {
+        if self.panel.is_some() {
+            self.close_panel();
+            return;
+        }
+        if let Some(pill) = self.panel_pills().first().copied() {
+            self.open_panel(PanelContent::Pill(pill));
+        }
+    }
+
+    fn panel_key(&mut self, sender: WPARAM, pressed: LPARAM) {
+        let Some(content) = self
+            .panel
+            .as_ref()
+            .filter(|panel| panel.sent(sender))
+            .map(|panel| panel.content)
+        else {
+            return;
+        };
+        let key = u16::try_from(pressed.0 & 0xFFFF).unwrap_or_default();
+        let modifiers =
+            Modifiers::from_bits(u8::try_from((pressed.0 >> 16) & 0xFF).unwrap_or_default());
+        if self.recording_hotkey {
+            self.record_key(modifiers, key);
+            return;
+        }
+        if key == VK_ESCAPE.0 {
+            self.close_panel();
+            return;
+        }
+        let PanelContent::Pill(current) = content else {
+            return;
+        };
+        let step = match VIRTUAL_KEY(key) {
+            VK_LEFT => -1,
+            VK_RIGHT => 1,
+            VK_SPACE => {
+                if let Some(action) = self.presenter.space_action(current) {
+                    self.presenter.act(&action);
+                }
+                return;
+            }
+            _ => return,
+        };
+        let pills = self.panel_pills();
+        let Some(position) = pills.iter().position(|pill| *pill == current) else {
+            return;
+        };
+        let count = isize::try_from(pills.len()).unwrap_or(1);
+        let next = (isize::try_from(position).unwrap_or(0) + step).rem_euclid(count);
+        if let Some(&pill) = usize::try_from(next)
+            .ok()
+            .and_then(|index| pills.get(index))
+            && pill != current
+        {
+            self.close_panel();
+            self.open_panel(PanelContent::Pill(pill));
+        }
+    }
+
+    fn panel_pills(&mut self) -> Vec<usize> {
+        let shown: Vec<usize> = (0..self.pills.len())
+            .filter(|index| {
+                self.pills
+                    .get(*index)
+                    .is_some_and(|pill| pill.shown_rect().is_some())
+            })
+            .collect();
+        shown
+            .into_iter()
+            .filter(|pill| self.presenter.panel(*pill, self.glass.text()).is_some())
+            .collect()
+    }
+
+    fn toggle(&mut self, content: PanelContent) {
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|panel| panel.content == content)
+        {
             self.close_panel();
             return;
         }
         if self
             .panel_closed
-            .is_some_and(|(closed, at)| closed == pill && at.elapsed() < REOPEN_GUARD)
+            .is_some_and(|(closed, at)| closed == content && at.elapsed() < REOPEN_GUARD)
         {
             return;
         }
         self.close_panel();
-        self.open_panel(pill);
+        self.open_panel(content);
     }
 
-    fn open_panel(&mut self, pill: usize) {
+    fn panel_scene(&mut self, content: PanelContent) -> Option<Scene> {
+        match content {
+            PanelContent::Pill(pill) => self.presenter.panel(pill, self.glass.text()),
+            PanelContent::Settings { .. } => self.presenter.settings(self.glass.text()),
+        }
+    }
+
+    fn open_panel(&mut self, content: PanelContent) {
+        let started = Instant::now();
+        let pill = content.anchor_pill();
         let (Some(anchor), Some(owner)) = (self.anchor(pill), self.owner) else {
             return;
         };
-        let Some(scene) = self.presenter.panel(pill, self.glass.text()) else {
+        let Some(scene) = self.panel_scene(content) else {
             return;
         };
         let look = self.material.current_look();
@@ -173,24 +391,34 @@ impl State {
             owner,
             &self.glass,
             look,
-            pill,
+            content,
             scene,
             &anchor,
         ) {
-            if let Some(Some(view)) = self.views.get(pill) {
-                panel.set_accessible_name(&view.name);
+            match content {
+                PanelContent::Pill(pill) => {
+                    if let Some(Some(view)) = self.views.get(pill) {
+                        panel.set_accessible_name(&view.name);
+                    }
+                }
+                PanelContent::Settings { .. } => panel.set_accessible_name(SETTINGS_NAME),
             }
+            let opened = match content {
+                PanelContent::Pill(pill) => Some(pill),
+                PanelContent::Settings { .. } => None,
+            };
+            self.presenter.panel_opened(opened, started.elapsed());
             self.panel = Some(panel);
         }
     }
 
     fn refresh_panel(&mut self) {
-        let Some(pill) = self.panel.as_ref().map(|panel| panel.pill) else {
+        let Some(content) = self.panel.as_ref().map(|panel| panel.content) else {
             return;
         };
         let (Some(anchor), Some(scene)) = (
-            self.anchor(pill),
-            self.presenter.panel(pill, self.glass.text()),
+            self.anchor(content.anchor_pill()),
+            self.panel_scene(content),
         ) else {
             self.close_panel();
             return;
@@ -203,8 +431,9 @@ impl State {
     }
 
     fn close_panel(&mut self) {
+        self.stop_recording();
         if let Some(panel) = self.panel.take() {
-            self.panel_closed = Some((panel.pill, Instant::now()));
+            self.panel_closed = Some((panel.content, Instant::now()));
         }
     }
 
@@ -226,10 +455,7 @@ impl State {
             return;
         };
         match panel.click(client_point(lparam)) {
-            Click::Action(Action::OpenUrl(url)) => {
-                self.close_panel();
-                open_in_browser(&url);
-            }
+            Click::Action(action) => self.perform(&action),
             Click::Outside => self.close_panel(),
             Click::Nothing => {}
         }
@@ -327,10 +553,18 @@ impl Shell {
             presenter,
             panel: None,
             panel_closed: None,
+            hotkey: None,
+            recording_hotkey: false,
         };
         state.relayout();
         STATE.with(|cell| cell.replace(Some(state)));
         Ok(Self { control })
+    }
+
+    pub fn use_hotkey(&self, hotkey: Hotkey) -> bool {
+        let mut registered = false;
+        with_state(|state| registered = state.use_hotkey(hotkey));
+        registered
     }
 
     pub fn notifier(&self) -> Notifier {
@@ -364,6 +598,25 @@ pub fn ask_running_instance_to_quit() -> bool {
 )]
 fn dips_to_whole(dips: f32) -> u32 {
     dips.ceil().max(0.0) as u32
+}
+
+fn register_hotkey(control: HWND, hotkey: Hotkey) -> Result<()> {
+    unregister_hotkey(control);
+    let modifiers = HOT_KEY_MODIFIERS(u32::from(hotkey.modifiers.bits())) | MOD_NOREPEAT;
+    // SAFETY: `control` is this thread's window and the id is private to it.
+    unsafe {
+        RegisterHotKey(
+            Some(control),
+            HOTKEY_ID_I32,
+            modifiers,
+            u32::from(hotkey.virtual_key()),
+        )
+    }
+}
+
+fn unregister_hotkey(control: HWND) {
+    // SAFETY: `control` is this thread's window; unregistering an unused id only fails.
+    let _unregistered = unsafe { UnregisterHotKey(Some(control), HOTKEY_ID_I32) };
 }
 
 fn create_control_window(instance: HINSTANCE) -> Result<HWND> {
@@ -444,6 +697,10 @@ extern "system" fn control_proc(
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TICK_TIMER => {
+            with_state(State::tick);
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == RELAYOUT_TIMER => {
             // SAFETY: the timer was set on this window by `schedule_relayout`.
             let _killed = unsafe { KillTimer(Some(hwnd), RELAYOUT_TIMER) };
@@ -451,7 +708,19 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_PILL_CLICK => {
-            with_state(|state| state.toggle_panel(lparam.0));
+            with_state(|state| state.pill_clicked(wparam, lparam));
+            LRESULT(0)
+        }
+        WM_HOTKEY if wparam.0 == HOTKEY_ID => {
+            with_state(State::hotkey_pressed);
+            LRESULT(0)
+        }
+        WM_PILL_MENU => {
+            with_state(|state| state.pill_menu(wparam));
+            LRESULT(0)
+        }
+        WM_PANEL_KEY => {
+            with_state(|state| state.panel_key(wparam, lparam));
             LRESULT(0)
         }
         WM_PANEL_CLOSE => {

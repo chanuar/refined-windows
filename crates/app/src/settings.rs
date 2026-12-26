@@ -1,32 +1,90 @@
 use std::io;
 use std::path::Path;
 
+use refined_windows_core::hotkey::Hotkey;
 use serde::Deserialize;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
     pub(crate) start_with_windows: bool,
+    pub(crate) usage_alerts: bool,
+    pub(crate) hotkey: String,
+    pub(crate) hidden_pills: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            start_with_windows: false,
+            usage_alerts: true,
+            hotkey: Hotkey::DEFAULT.to_string(),
+            hidden_pills: Vec::new(),
+        }
+    }
 }
 
 impl Settings {
     pub(crate) const FILE_NAME: &str = "settings.toml";
-    const DEFAULT_FILE: &str = "start_with_windows = false\n";
 
     pub(crate) fn load_or_create(path: &Path) -> io::Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) => Ok(Self::parse_or_default(&text)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                std::fs::write(path, Self::DEFAULT_FILE)?;
+                std::fs::write(path, Self::default().to_toml())?;
                 Ok(Self::default())
             }
             Err(error) => Err(error),
         }
     }
 
+    pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
+        let draft = path.with_extension("toml.new");
+        std::fs::write(&draft, self.to_toml())?;
+        std::fs::rename(&draft, path)
+    }
+
+    pub(crate) fn hotkey(&self) -> Hotkey {
+        Hotkey::parse(&self.hotkey).unwrap_or(Hotkey::DEFAULT)
+    }
+
+    pub(crate) fn shows_pill(&self, id: &str) -> bool {
+        !self.hidden_pills.iter().any(|hidden| hidden == id)
+    }
+
+    pub(crate) fn set_pill_shown(&mut self, id: &str, shown: bool) {
+        self.hidden_pills.retain(|hidden| hidden != id);
+        if !shown {
+            self.hidden_pills.push(id.to_owned());
+        }
+    }
+
+    fn to_toml(&self) -> String {
+        let hidden: Vec<String> = self.hidden_pills.iter().map(|id| quoted(id)).collect();
+        format!(
+            "start_with_windows = {}\nusage_alerts = {}\nhotkey = {}\nhidden_pills = [{}]\n",
+            self.start_with_windows,
+            self.usage_alerts,
+            quoted(&self.hotkey),
+            hidden.join(", ")
+        )
+    }
+
     fn parse_or_default(text: &str) -> Self {
         toml::from_str(text).unwrap_or_default()
     }
+}
+
+fn quoted(text: &str) -> String {
+    let escaped: String = text
+        .chars()
+        .filter(|character| !character.is_control())
+        .flat_map(|character| match character {
+            '"' | '\\' => vec!['\\', character],
+            other => vec![other],
+        })
+        .collect();
+    format!("\"{escaped}\"")
 }
 
 #[cfg(test)]
@@ -36,7 +94,7 @@ mod tests {
     #[test]
     fn default_file_parses_to_the_defaults() {
         assert_eq!(
-            Settings::parse_or_default(Settings::DEFAULT_FILE),
+            Settings::parse_or_default(&Settings::default().to_toml()),
             Settings::default()
         );
     }
@@ -45,6 +103,34 @@ mod tests {
     fn start_with_windows_is_read() {
         let settings = Settings::parse_or_default("start_with_windows = true");
         assert!(settings.start_with_windows);
+    }
+
+    #[test]
+    fn the_hotkey_is_read_as_written() {
+        let settings = Settings::parse_or_default("hotkey = \"Win+Shift+F9\"");
+        assert_eq!(settings.hotkey, "Win+Shift+F9");
+    }
+
+    #[test]
+    fn saving_and_loading_keeps_every_setting() {
+        let mut settings = Settings {
+            start_with_windows: true,
+            usage_alerts: false,
+            hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
+            hidden_pills: Vec::new(),
+        };
+        settings.set_pill_shown("github", false);
+        settings.set_pill_shown("limits", false);
+        settings.set_pill_shown("limits", true);
+        assert_eq!(Settings::parse_or_default(&settings.to_toml()), settings);
+        assert!(!settings.shows_pill("github"));
+        assert!(settings.shows_pill("limits"));
+    }
+
+    #[test]
+    fn an_unreadable_hotkey_falls_back_to_the_default() {
+        let settings = Settings::parse_or_default("hotkey = \"Shift+B\"");
+        assert_eq!(settings.hotkey(), Hotkey::DEFAULT);
     }
 
     #[test]
@@ -83,7 +169,7 @@ mod tests {
         assert_eq!(settings, Settings::default());
         assert_eq!(
             std::fs::read_to_string(&path).expect("written"),
-            Settings::DEFAULT_FILE
+            Settings::default().to_toml()
         );
         std::fs::remove_dir_all(&folder).expect("cleanup");
     }

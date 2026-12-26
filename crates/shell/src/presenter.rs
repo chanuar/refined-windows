@@ -1,4 +1,7 @@
-use refined_windows_core::scene::{Scene, TextMetrics};
+use std::time::Duration;
+
+use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::scene::{Action, Scene, TextMetrics};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PillView {
@@ -10,6 +13,26 @@ pub trait Presenter {
     fn refresh(&mut self, pills: &mut Pills<'_>);
 
     fn panel(&mut self, _pill: usize, _metrics: &dyn TextMetrics) -> Option<Scene> {
+        None
+    }
+
+    fn settings(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
+        None
+    }
+
+    fn act(&mut self, _action: &Action) {}
+
+    fn tick(&self) -> Option<Duration> {
+        None
+    }
+
+    fn hotkey_recording(&mut self, _recording: bool) {}
+
+    fn panel_opened(&mut self, _pill: Option<usize>, _elapsed: Duration) {}
+
+    fn hotkey_changed(&mut self, _hotkey: Hotkey, _registered: bool) {}
+
+    fn space_action(&self, _pill: usize) -> Option<Action> {
         None
     }
 }

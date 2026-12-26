@@ -161,7 +161,9 @@ mod tests {
     }
 
     fn github() -> Reading<GitHubSnapshot> {
-        let snapshot = parse_response(GITHUB_FIXTURE.as_bytes()).expect("fixture parses");
+        let snapshot = parse_response(GITHUB_FIXTURE.as_bytes(), Timestamp::from_unix_seconds(0))
+            .expect("fixture parses");
+        assert!(snapshot.actions.latest_run.is_some());
         Reading::new(snapshot, Timestamp::from_unix_seconds(1_900_000_100))
     }
 
@@ -189,6 +191,29 @@ mod tests {
             .count();
         assert_eq!(leftovers, 1);
         std::fs::remove_dir_all(path.parent().expect("folder")).expect("cleanup");
+    }
+
+    #[test]
+    fn a_cache_saved_before_actions_and_update_times_still_loads() {
+        let bytes = br#"{"version":1,"codex":null,"github":{"read_at":1900000100,"snapshot":{
+            "login":"ana-sample",
+            "calendar":{"total":0,"weeks":[]},
+            "month_commits":{"total":0,"top_repositories":[]},
+            "authored_pull_requests":{"total":1,"items":[{"title":"Add dark theme toggle",
+                "repository":"ana-sample/lantern","number":42,
+                "url":"https://github.com/ana-sample/lantern/pull/42","checks":"Success"}]},
+            "review_requests":{"total":0,"items":[]},
+            "default_branches":[],
+            "warnings":[]}}}"#;
+        let github = Cache::decode(bytes)
+            .and_then(|cache| cache.github)
+            .expect("old github snapshot loads");
+        assert_eq!(
+            github.value.authored_pull_requests.items[0].updated_at,
+            None
+        );
+        assert_eq!(github.value.actions.failed_runs, []);
+        assert_eq!(github.value.actions.latest_run, None);
     }
 
     #[test]

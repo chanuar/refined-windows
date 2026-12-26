@@ -70,6 +70,14 @@ pub(crate) fn updated_text(
     }
 }
 
+pub(crate) fn waiting_for_claude_code(now: LocalDateTime, read_at: LocalDateTime) -> String {
+    let time = clock(read_at);
+    match day_before_time(now, read_at) {
+        None => format!("Sin datos desde las {time}. Llegan al usar Claude Code."),
+        Some(day) => format!("Sin datos desde {day} a las {time}. Llegan al usar Claude Code."),
+    }
+}
+
 pub(crate) fn last_read_github(
     now: LocalDateTime,
     read_at: LocalDateTime,
@@ -154,7 +162,7 @@ fn day_before_time(now: LocalDateTime, at: LocalDateTime) -> Option<String> {
     }
 }
 
-fn date(local: LocalDateTime) -> String {
+pub(crate) fn date(local: LocalDateTime) -> String {
     format!("{} de {}", local.day(), month_name(local.month()))
 }
 
@@ -164,6 +172,26 @@ fn by_month(names: &[&'static str; 12], month: u8) -> &'static str {
         .and_then(|index| names.get(index))
         .copied()
         .unwrap_or_default()
+}
+
+const BYTES_PER_GIGABYTE: u64 = 1024 * 1024 * 1024;
+
+pub(crate) fn gigabytes(bytes: u64) -> String {
+    let tenths = bytes
+        .saturating_mul(10)
+        .saturating_add(BYTES_PER_GIGABYTE / 2)
+        / BYTES_PER_GIGABYTE;
+    format!("{},{}", tenths / 10, tenths % 10)
+}
+
+pub(crate) fn track_time(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
 }
 
 #[cfg(test)]
@@ -495,5 +523,19 @@ mod tests {
         assert_eq!(commits_this_month_short(12), "commits en dic.");
         assert_eq!(commits_this_month(5), "commits en mayo");
         assert_eq!(commits_this_month_short(5), "commits en may.");
+    }
+
+    #[test]
+    fn sizes_use_one_decimal_with_a_comma() {
+        assert_eq!(gigabytes(14_818_667_315), "13,8");
+        assert_eq!(gigabytes(0), "0,0");
+        assert_eq!(gigabytes(34_359_738_368), "32,0");
+    }
+
+    #[test]
+    fn track_times_read_like_a_player() {
+        assert_eq!(track_time(Duration::from_secs(83)), "1:23");
+        assert_eq!(track_time(Duration::from_secs(7)), "0:07");
+        assert_eq!(track_time(Duration::from_secs(3723)), "1:02:03");
     }
 }

@@ -6,7 +6,8 @@ use std::{
 
 use refined_windows_core::time::{Clock, SystemClock};
 use refined_windows_sources::github::{
-    GhCli, GitHubClient, HttpResponse, Token, Transport, TransportError,
+    GhCli, GitHubClient, HttpResponse, QueryWindow, Token, TokenSource, Transport, TransportError,
+    request_body,
 };
 
 struct GhApiTransport;
@@ -74,7 +75,7 @@ fn fetches_and_parses_the_real_snapshot() {
         .expect("fetch should succeed");
     let snapshot = &fetched.snapshot;
     println!(
-        "parsed in {:?}: {} weeks, {} days, {} top repositories this month, {} open PRs ({} listed), {} review requests ({} listed), {} default branches ({} failing), {} warnings, rate limit known: {}",
+        "parsed in {:?}: {} weeks, {} days, {} top repositories this month, {} open PRs ({} listed), {} review requests ({} listed), {} default branches ({} failing), {} PRs with update time, {} failed runs in 7 days ({} with failed job), latest run known: {}, {} warnings, rate limit known: {}",
         started.elapsed(),
         snapshot.calendar.weeks.len(),
         snapshot
@@ -90,8 +91,41 @@ fn fetches_and_parses_the_real_snapshot() {
         snapshot.review_requests.items.len(),
         snapshot.default_branches.len(),
         snapshot.failing_default_branches().count(),
+        snapshot
+            .authored_pull_requests
+            .items
+            .iter()
+            .chain(&snapshot.review_requests.items)
+            .filter(|pull| pull.updated_at.is_some())
+            .count(),
+        snapshot.actions.failed_runs.len(),
+        snapshot
+            .actions
+            .failed_runs
+            .iter()
+            .filter(|run| run.failed_job.is_some())
+            .count(),
+        snapshot.actions.latest_run.is_some(),
         snapshot.warnings.len(),
         fetched.rate_limit.is_some(),
     );
     assert!(snapshot.calendar.weeks.len() >= 52);
+}
+
+#[test]
+#[ignore = "needs gh login and network"]
+fn reports_the_query_cost() {
+    let token = GhCli.token().expect("gh token");
+    let body = request_body(QueryWindow::ending_at(SystemClock.now()));
+    let response = GhApiTransport
+        .post_graphql(&body, &token)
+        .expect("request should succeed");
+    let json: serde_json::Value = serde_json::from_slice(&response.body).expect("json body");
+    let errors = json["errors"].as_array().map_or(0, Vec::len);
+    println!(
+        "query cost: {}, remaining: {}, errors: {errors}",
+        json["data"]["rateLimit"]["cost"], json["data"]["rateLimit"]["remaining"],
+    );
+    assert_eq!(errors, 0);
+    assert!(json["data"]["rateLimit"]["cost"].as_u64().is_some());
 }
