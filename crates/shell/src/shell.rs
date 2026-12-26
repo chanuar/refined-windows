@@ -1123,7 +1123,6 @@ impl State {
             return;
         };
         self.recording_hotkey = false;
-        self.presenter.hotkey_recording(false);
         self.use_hotkey(hotkey);
         self.refresh_panel();
     }
@@ -1322,6 +1321,9 @@ impl State {
             self.close_panel();
             return;
         };
+        if content == PanelContent::DockMenu {
+            return;
+        }
         if let Some(panel) = self.panel.as_mut()
             && panel.update(&self.glass, scene, &anchor).is_err()
         {

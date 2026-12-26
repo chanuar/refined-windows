@@ -19,7 +19,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::Rect;
-use refined_windows_core::scene::{Action, Point, Scene};
+use refined_windows_core::scene::{Action, Area, Point, Scene};
 
 use crate::appearance::Look;
 use crate::control::{self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY};
@@ -37,7 +37,7 @@ thread_local! {
     static OVER_ACTION: Cell<bool> = const { Cell::new(false) };
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Anchor {
     pub(crate) pill: Rect,
     pub(crate) band: Rect,
@@ -146,14 +146,20 @@ impl PanelWindow {
     }
 
     pub(crate) fn update(&mut self, glass: &Glass, scene: Scene, anchor: &Anchor) -> Result<()> {
-        if scene == self.scene && anchor.dpi == self.anchor.dpi {
+        if scene == self.scene && *anchor == self.anchor {
             return Ok(());
         }
+        let redraw = scene != self.scene || anchor.dpi != self.anchor.dpi;
+        let hovered = self.hovered_area();
         self.scene = scene;
         self.anchor = *anchor;
-        self.hovered = None;
-        self.visual
-            .draw(glass, &self.scene, None, self.anchor.dpi)?;
+        if redraw {
+            if self.hovered_area() != hovered {
+                self.hovered = None;
+            }
+            self.visual
+                .draw(glass, &self.scene, self.hovered_area(), self.anchor.dpi)?;
+        }
         self.place(anchor)
     }
 
@@ -178,10 +184,13 @@ impl PanelWindow {
             return;
         }
         self.hovered = hovered;
-        let area = hovered
-            .and_then(|index| self.scene.hits.get(index))
-            .map(|hit| hit.area);
+        let area = self.hovered_area();
         let _drawn = self.visual.draw(glass, &self.scene, area, self.anchor.dpi);
+    }
+
+    fn hovered_area(&self) -> Option<Area> {
+        let hit = self.scene.hits.get(self.hovered?)?;
+        Some(hit.area)
     }
 
     pub(crate) fn click(&self, client: (i32, i32)) -> Click {
