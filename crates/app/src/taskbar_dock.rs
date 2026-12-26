@@ -97,6 +97,8 @@ impl TaskbarDock {
             DockCommand::Activate(window) => open_windows::activate(*window),
             DockCommand::Minimize(window) => open_windows::minimize(*window),
             DockCommand::OpenStart => system_flyouts::open_start(),
+            DockCommand::OpenQuickSettings => system_flyouts::open_quick_settings(),
+            DockCommand::OpenNotifications => system_flyouts::open_notifications(),
             DockCommand::Launch(app) => {
                 let pinned = self
                     .pinned

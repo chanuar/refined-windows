@@ -32,6 +32,8 @@ use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
 use crate::pinned_apps;
 use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
+use crate::status_area::StatusArea;
+use crate::status_scenes::{StatusReading, status_scene};
 use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
 use crate::taskbar_dock::TaskbarDock;
@@ -49,6 +51,8 @@ const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
 const PLAYBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 const DOCK_NAME: &str = "Barra de tareas";
+const STATUS_NAME: &str = "Reloj y estado";
+const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const MINI_GRID_WEEKS: usize = 8;
 const MIN_WEEKS_FOR_FIRST_MONTH: usize = 3;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -81,6 +85,7 @@ pub(crate) struct AppPresenter<C> {
     timings_path: Option<PathBuf>,
     guard: TaskbarGuard,
     dock: TaskbarDock,
+    status_area: StatusArea,
     pins_loaded: bool,
 }
 
@@ -107,6 +112,7 @@ impl<C: Clock> AppPresenter<C> {
             timings_path: None,
             guard: TaskbarGuard::default(),
             dock: TaskbarDock::default(),
+            status_area: StatusArea::default(),
             pins_loaded: false,
         }
     }
@@ -268,7 +274,9 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         if self.now_playing().is_some_and(|playing| playing.playing) {
             return Some(PLAYBACK_EVERY);
         }
-        self.shows(SYSTEM_PILL).then_some(SYSTEM_EVERY)
+        let system = self.shows(SYSTEM_PILL).then_some(SYSTEM_EVERY);
+        let status = self.settings.own_taskbar.then_some(STATUS_EVERY);
+        system.into_iter().chain(status).min()
     }
 
     fn space_action(&self, pill: usize) -> Option<Action> {
@@ -287,6 +295,21 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         Some(PillView {
             scene: self.dock.scene(metrics, flashing),
             name: DOCK_NAME.to_owned(),
+        })
+    }
+
+    fn status(&mut self, metrics: &dyn TextMetrics) -> Option<PillView> {
+        if !self.settings.own_taskbar {
+            return None;
+        }
+        let reading = StatusReading {
+            now: to_local(self.clock.now())?,
+            network: StatusArea::network(),
+            volume: self.status_area.volume(),
+        };
+        Some(PillView {
+            scene: status_scene(&reading, metrics),
+            name: STATUS_NAME.to_owned(),
         })
     }
 

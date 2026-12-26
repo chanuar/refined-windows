@@ -1,4 +1,4 @@
-use refined_windows_core::scene::{Color, TextStyle, Weight};
+use refined_windows_core::scene::{Color, Font, TextStyle, Weight};
 use refined_windows_core::usage::Level;
 
 pub(crate) const MINT: Color = Color::rgb(0x6E, 0xE7, 0xB7);
@@ -44,5 +44,15 @@ pub(crate) const fn style(size: f32, weight: Weight, color: Color) -> TextStyle 
         size,
         weight,
         color,
+        font: Font::Interface,
+    }
+}
+
+pub(crate) const fn icon_style(size: f32, color: Color) -> TextStyle {
+    TextStyle {
+        size,
+        weight: Weight::Regular,
+        color,
+        font: Font::Icons,
     }
 }

@@ -48,6 +48,10 @@ pub trait Presenter {
     fn dock_preview(&mut self, _point: Point) -> Option<DockPreview> {
         None
     }
+
+    fn status(&mut self, _metrics: &dyn TextMetrics) -> Option<PillView> {
+        None
+    }
 }
 
 pub struct Pills<'a> {

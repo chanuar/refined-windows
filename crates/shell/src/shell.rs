@@ -24,8 +24,8 @@ use windows::core::{PCWSTR, Result, w};
 
 use refined_windows_core::hotkey::{Hotkey, Modifiers};
 use refined_windows_core::layout::{
-    BandSpacing, Dpi, PillRequest, Rect, above_band, centered_in_band, dividers_between,
-    place_pills,
+    BandSpacing, Dpi, PillRequest, Rect, above_band, at_band_end, centered_in_band,
+    dividers_between, place_pills,
 };
 use refined_windows_core::scene::{Action, Area, Point, Scene};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -99,6 +99,8 @@ struct State {
     dock_view: Option<PillView>,
     preview: Option<PreviewWindow>,
     hover_point: Option<Point>,
+    status: Option<PillWindow>,
+    status_view: Option<PillView>,
     flashing: Vec<u64>,
     titles: HashMap<u64, String>,
     dock_hooks: Vec<EventHook>,
@@ -140,6 +142,7 @@ impl State {
 
     fn tick(&mut self) {
         self.wake();
+        self.refresh_status();
         self.refresh_panel();
         self.schedule_tick();
     }
@@ -178,6 +181,7 @@ impl State {
             }
         }
         self.place_dock();
+        self.place_status();
         if let Some(content) = reopen {
             self.open_panel(content);
         }
@@ -200,6 +204,39 @@ impl State {
         if self.preview_anchor().is_some() {
             self.show_preview();
         }
+    }
+
+    fn refresh_status(&mut self) {
+        let view = if self.band_window.is_some() {
+            self.presenter.status(self.glass.text())
+        } else {
+            None
+        };
+        if view == self.status_view {
+            return;
+        }
+        self.status_view = view;
+        if let Some(status) = self.status.as_mut() {
+            status.set_view(self.status_view.as_ref());
+        }
+        self.place_status();
+    }
+
+    fn place_status(&mut self) {
+        let Some(status) = self.status.as_mut() else {
+            return;
+        };
+        let (Some(band), Some(view), false) = (
+            taskbar::primary_band(),
+            self.status_view.as_ref(),
+            self.fullscreen,
+        ) else {
+            status.hide();
+            return;
+        };
+        let width = dips_to_whole(view.scene.size.width);
+        let rect = at_band_end(band.rect, band.dpi, BandSpacing::DEFAULT, width);
+        status.show_at(&self.glass, rect, band.dpi);
     }
 
     fn pill_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
@@ -357,6 +394,9 @@ impl State {
 
     fn hide_everything(&mut self) {
         self.hide_preview();
+        if let Some(status) = self.status.as_mut() {
+            status.hide();
+        }
         if let Some(dock) = self.dock.as_mut() {
             dock.hide();
         }
@@ -437,6 +477,12 @@ impl State {
             self.hover_point = None;
             self.hide_preview();
             if let Some(action) = action {
+                self.perform(&action);
+            }
+            return;
+        }
+        if let Some(status) = self.status.as_ref().filter(|status| status.sent(sender)) {
+            if let Some(action) = status.action_at(client_point(lparam)) {
                 self.perform(&action);
             }
             return;
@@ -766,6 +812,8 @@ impl State {
         self.stop_watching_windows();
         self.preview = None;
         self.hover_point = None;
+        self.status = None;
+        self.status_view = None;
         self.dock = None;
         self.dock_view = None;
         self.taskbar_show_hook = None;
@@ -816,12 +864,17 @@ impl State {
             let _shaped = dock.set_shape(PillShape::Flat);
             self.dock = Some(dock);
         }
+        if let Ok(mut status) = PillWindow::create(self.instance, pill_owner, &self.glass) {
+            let _shaped = status.set_shape(PillShape::Flat);
+            self.status = Some(status);
+        }
         self.preview = PreviewWindow::create(self.instance, pill_owner, &self.glass).ok();
         if let Some(preview) = &self.preview {
             let _applied = preview.apply_look(&self.glass, self.material.current_look());
         }
         self.watch_windows();
         self.refresh_dock();
+        self.refresh_status();
         pill_owner
     }
 
@@ -907,6 +960,8 @@ impl Shell {
             dock_view: None,
             preview: None,
             hover_point: None,
+            status: None,
+            status_view: None,
             flashing: Vec::new(),
             titles: HashMap::new(),
             dock_hooks: Vec::new(),

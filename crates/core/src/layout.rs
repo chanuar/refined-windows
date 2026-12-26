@@ -117,6 +117,17 @@ pub fn centered_in_band(band: Rect, dpi: Dpi, spacing: BandSpacing, width: u32) 
     }
 }
 
+pub fn at_band_end(band: Rect, dpi: Dpi, spacing: BandSpacing, width: u32) -> Rect {
+    let right = band.right - dpi.to_pixels(spacing.edge_margin);
+    let inset = dpi.to_pixels(spacing.vertical_inset);
+    Rect {
+        left: right - dpi.to_pixels(width),
+        top: band.top + inset,
+        right,
+        bottom: band.bottom - inset,
+    }
+}
+
 const POPUP_GAP: u32 = 8;
 const POPUP_MARGIN: u32 = 8;
 
@@ -213,6 +224,22 @@ mod tests {
         let dock = centered_in_band(BAND_1440P, Dpi::new(120), BandSpacing::DEFAULT, 400);
         assert_eq!(dock.width(), 500);
         assert_eq!(dock.left, 1030);
+    }
+
+    #[test]
+    fn the_status_group_ends_at_the_band_margin() {
+        let status = at_band_end(BAND_1440P, Dpi::STANDARD, BandSpacing::DEFAULT, 150);
+        assert_eq!(
+            status,
+            Rect {
+                left: 2398,
+                top: 1395,
+                right: 2548,
+                bottom: 1437
+            }
+        );
+        let scaled = at_band_end(BAND_1440P, Dpi::new(120), BandSpacing::DEFAULT, 150);
+        assert_eq!((scaled.left, scaled.right), (2357, 2545));
     }
 
     #[test]

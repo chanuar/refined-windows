@@ -21,6 +21,8 @@ mod settings;
 mod settings_panel;
 mod settings_store;
 mod single_instance;
+mod status_area;
+mod status_scenes;
 mod statusline;
 mod system_flyouts;
 mod system_monitor;
