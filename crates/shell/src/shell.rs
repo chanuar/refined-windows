@@ -1,6 +1,7 @@
 mod autohiding;
 mod cards;
 mod dragging;
+mod keyboard;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -28,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, Result, w};
 
 use refined_windows_core::dock::{DockCommand, DockPreview, DockSpace, on_right_click};
-use refined_windows_core::hotkey::{Hotkey, Modifiers};
+use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::layout::{
     BandSpacing, Dpi, PillRequest, Rect, above_band, at_band_end, centered_in_band,
     dividers_between, place_pills, popup_dpi, room_in_center,
@@ -36,8 +37,7 @@ use refined_windows_core::layout::{
 use refined_windows_core::notifications::NotificationCommand;
 use refined_windows_core::scene::{Action, Area, ColorMode, Point, Scene};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VIRTUAL_KEY, VK_ESCAPE,
-    VK_LEFT, VK_RIGHT, VK_SPACE,
+    HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 
 use crate::appearance::{self, Look, Material};
@@ -1190,20 +1190,6 @@ impl State {
         self.presenter.hotkey_recording(false);
     }
 
-    fn record_key(&mut self, modifiers: Modifiers, key: u16) {
-        if key == VK_ESCAPE.0 {
-            self.stop_recording();
-            self.refresh_panel();
-            return;
-        }
-        let Ok(hotkey) = Hotkey::from_virtual_key(modifiers, key) else {
-            return;
-        };
-        self.recording_hotkey = false;
-        self.use_hotkey(hotkey);
-        self.refresh_panel();
-    }
-
     fn hotkey_pressed(&mut self) {
         if self.panel.is_some() {
             self.close_panel();
@@ -1215,70 +1201,6 @@ impl State {
             None if !self.fullscreen => self.open_settings_at_band_start(),
             None => {}
         }
-    }
-
-    fn panel_key(&mut self, sender: WPARAM, pressed: LPARAM) {
-        let Some(content) = self
-            .panel
-            .as_ref()
-            .filter(|panel| panel.sent(sender))
-            .map(|panel| panel.content)
-        else {
-            return;
-        };
-        let key = u16::try_from(pressed.0 & 0xFFFF).unwrap_or_default();
-        let modifiers =
-            Modifiers::from_bits(u8::try_from((pressed.0 >> 16) & 0xFF).unwrap_or_default());
-        if self.recording_hotkey {
-            self.record_key(modifiers, key);
-            return;
-        }
-        if key == VK_ESCAPE.0 {
-            self.close_panel();
-            return;
-        }
-        let PanelContent::Pill(current) = content else {
-            return;
-        };
-        let step = match VIRTUAL_KEY(key) {
-            VK_LEFT => -1,
-            VK_RIGHT => 1,
-            VK_SPACE => {
-                if let Some(action) = self.presenter.space_action(current) {
-                    self.presenter.act(&action);
-                }
-                return;
-            }
-            _ => return,
-        };
-        let pills = self.panel_pills();
-        let Some(position) = pills.iter().position(|pill| *pill == current) else {
-            return;
-        };
-        let count = isize::try_from(pills.len()).unwrap_or(1);
-        let next = (isize::try_from(position).unwrap_or(0) + step).rem_euclid(count);
-        if let Some(&pill) = usize::try_from(next)
-            .ok()
-            .and_then(|index| pills.get(index))
-            && pill != current
-        {
-            self.close_panel();
-            self.open_panel(PanelContent::Pill(pill));
-        }
-    }
-
-    fn panel_pills(&mut self) -> Vec<usize> {
-        let shown: Vec<usize> = (0..self.pills.len())
-            .filter(|index| {
-                self.pills
-                    .get(*index)
-                    .is_some_and(|pill| pill.shown_rect().is_some())
-            })
-            .collect();
-        shown
-            .into_iter()
-            .filter(|pill| self.presenter.panel(*pill, self.glass.text()).is_some())
-            .collect()
     }
 
     fn toggle(&mut self, content: PanelContent) {

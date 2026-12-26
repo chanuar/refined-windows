@@ -6,6 +6,7 @@ pub mod cards;
 pub mod dock;
 pub mod dock_drag;
 pub mod dock_order;
+pub mod focus;
 pub mod freeze;
 pub mod freshness;
 pub mod fullscreen;

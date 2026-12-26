@@ -28,6 +28,7 @@ use crate::paint::Painter;
 
 pub(crate) const MARGIN_DIPS: f32 = 56.0;
 const HOVER_RADIUS_DIPS: f32 = 10.0;
+const FOCUS_STROKE_DIPS: f32 = 2.0;
 const SHADOW_BLUR_DIPS: f32 = 40.0;
 const SHADOW_OFFSET_DIPS: f32 = 14.0;
 const RISE_DIPS: f32 = 8.0;
@@ -37,6 +38,12 @@ const OPEN_DURATION: TimeSpan = TimeSpan {
 const CLOSE_DURATION: TimeSpan = TimeSpan {
     duration: 1_000_000,
 };
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Marked {
+    pub(crate) hovered: Option<Area>,
+    pub(crate) focused: Option<Area>,
+}
 
 pub(crate) struct PanelVisual {
     _target: DesktopWindowTarget,
@@ -119,7 +126,7 @@ impl PanelVisual {
         &self,
         glass: &Glass,
         scene: &Scene,
-        hover: Option<Area>,
+        marked: Marked,
         dpi: u32,
     ) -> Result<()> {
         let scale = scale_of(dpi);
@@ -167,16 +174,25 @@ impl PanelVisual {
         })?;
         draw_on(&self.content, |context, origin| {
             prepare(context, origin, dpi);
-            if let Some(area) = hover {
+            if let Some(area) = marked.hovered {
                 fill_area(context, area, HOVER_RADIUS_DIPS, glass.chrome().hover)?;
             }
             Painter::new(context, glass.text())?.paint(scene, Point { x: 0.0, y: 0.0 })?;
+            if let Some(area) = marked.focused {
+                let stroke = FOCUS_STROKE_DIPS;
+                outline(
+                    context,
+                    area,
+                    HOVER_RADIUS_DIPS,
+                    stroke,
+                    glass.chrome().focus,
+                )?;
+            }
             outline(
                 context,
-                scene.size.width,
-                scene.size.height,
+                Area::new(0.0, 0.0, scene.size.width, scene.size.height),
                 self.corner_dips,
-                scale,
+                scale.round().max(1.0) / scale,
                 glass.chrome().border,
             )
         })
@@ -317,23 +333,21 @@ fn fill_area(
 
 fn outline(
     context: &ID2D1DeviceContext,
-    width: f32,
-    height: f32,
-    corner_dips: f32,
-    scale: f32,
+    area: Area,
+    radius: f32,
+    stroke: f32,
     color: D2D1_COLOR_F,
 ) -> Result<()> {
-    let stroke = scale.round().max(1.0) / scale;
     let inset = stroke / 2.0;
     let rounded = D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
-            left: inset,
-            top: inset,
-            right: width - inset,
-            bottom: height - inset,
+            left: area.left + inset,
+            top: area.top + inset,
+            right: area.left + area.width - inset,
+            bottom: area.top + area.height - inset,
         },
-        radiusX: corner_dips - inset,
-        radiusY: corner_dips - inset,
+        radiusX: radius - inset,
+        radiusY: radius - inset,
     };
     // SAFETY: `context` is drawing and the color is a local that outlives the call.
     let brush = unsafe { context.CreateSolidColorBrush(&raw const color, None) }?;
