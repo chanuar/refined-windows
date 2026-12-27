@@ -1,8 +1,15 @@
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const EXECUTABLE: &str = "claude.exe";
+const PROGRAM_SIGNATURE: [u8; 2] = *b"MZ";
+const NPM_PLATFORM_PACKAGES: [&str; 2] = if cfg!(target_arch = "aarch64") {
+    ["claude-code-win32-arm64", "claude-code-win32-x64"]
+} else {
+    ["claude-code-win32-x64", "claude-code-win32-arm64"]
+};
 const DESKTOP_DATA_FOLDER: &str = "Claude-Data";
 const DESKTOP_INSTALL_PREFIX: &str = "claude_";
 const BUNDLED_CLI_FOLDER: &str = "claude-code";
@@ -12,13 +19,33 @@ pub fn locate_cli() -> Option<PathBuf> {
     paths
         .standalone_candidates()
         .into_iter()
-        .find(|candidate| candidate.is_file())
+        .chain(paths.npm_candidates())
+        .find(|candidate| is_program(candidate))
         .or_else(|| {
             paths
                 .bundled_candidates(&child_folders)
                 .into_iter()
-                .find(|candidate| candidate.is_file())
+                .find(|candidate| is_program(candidate))
         })
+}
+
+fn is_program(path: &Path) -> bool {
+    let mut signature = [0; PROGRAM_SIGNATURE.len()];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut signature))
+        .is_ok_and(|()| signature == PROGRAM_SIGNATURE)
+}
+
+fn npm_install_programs(npm_prefix: &Path) -> Vec<PathBuf> {
+    let scope = npm_prefix.join("node_modules").join("@anthropic-ai");
+    let package = scope.join("claude-code");
+    let nested_scope = package.join("node_modules").join("@anthropic-ai");
+    NPM_PLATFORM_PACKAGES
+        .iter()
+        .flat_map(|platform| [nested_scope.join(platform), scope.join(platform)])
+        .chain([package.join("bin")])
+        .map(|folder| folder.join(EXECUTABLE))
+        .collect()
 }
 
 fn child_folders(folder: &Path) -> Vec<PathBuf> {
@@ -35,6 +62,7 @@ fn child_folders(folder: &Path) -> Vec<PathBuf> {
 struct SearchPaths {
     user_profile: Option<PathBuf>,
     path_dirs: Vec<PathBuf>,
+    app_data: Option<PathBuf>,
     local_app_data: Option<PathBuf>,
 }
 
@@ -44,8 +72,20 @@ impl SearchPaths {
             user_profile: env::var_os("USERPROFILE").map(PathBuf::from),
             path_dirs: env::var_os("PATH")
                 .map_or_else(Vec::new, |path| env::split_paths(&path).collect()),
+            app_data: env::var_os("APPDATA").map(PathBuf::from),
             local_app_data: env::var_os("LOCALAPPDATA").map(PathBuf::from),
         }
+    }
+
+    fn npm_candidates(&self) -> Vec<PathBuf> {
+        let default_prefix = self.app_data.iter().map(|app_data| app_data.join("npm"));
+        self.path_dirs
+            .iter()
+            .cloned()
+            .chain(default_prefix)
+            .filter(|prefix| prefix.is_absolute())
+            .flat_map(|prefix| npm_install_programs(&prefix))
+            .collect()
     }
 
     fn standalone_candidates(&self) -> Vec<PathBuf> {
@@ -121,6 +161,7 @@ mod tests {
         SearchPaths {
             user_profile: user_profile.map(PathBuf::from),
             path_dirs: path_dirs.iter().map(PathBuf::from).collect(),
+            app_data: None,
             local_app_data: Some(PathBuf::from(LOCAL_APP_DATA)),
         }
     }
@@ -168,12 +209,53 @@ mod tests {
         let paths = SearchPaths {
             user_profile: None,
             path_dirs: Vec::new(),
+            app_data: Some(PathBuf::from("Roaming")),
             local_app_data: Some(PathBuf::from("Local")),
         };
         assert_eq!(
             paths.bundled_candidates(&|_| vec![PathBuf::from("anything")]),
             Vec::<PathBuf>::new()
         );
+        assert_eq!(paths.npm_candidates(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn npm_installs_are_searched_on_path_and_in_the_default_prefix() {
+        let paths = SearchPaths {
+            app_data: Some(PathBuf::from(r"D:\Profile\Roaming")),
+            ..search(None, &[r"C:\Node", "relative"])
+        };
+        let candidates = paths.npm_candidates();
+        let platform = NPM_PLATFORM_PACKAGES[0];
+        let position = |path: String| {
+            let wanted = PathBuf::from(path);
+            candidates.iter().position(|candidate| *candidate == wanted)
+        };
+        let on_path = position(format!(
+            r"C:\Node\node_modules\@anthropic-ai\claude-code\node_modules\@anthropic-ai\{platform}\claude.exe"
+        ));
+        let linked =
+            position(r"C:\Node\node_modules\@anthropic-ai\claude-code\bin\claude.exe".to_owned());
+        let hoisted = position(format!(
+            r"D:\Profile\Roaming\npm\node_modules\@anthropic-ai\{platform}\claude.exe"
+        ));
+        assert_eq!(on_path, Some(0));
+        assert!(on_path < linked);
+        assert!(linked < hoisted);
+    }
+
+    #[test]
+    fn the_script_npm_leaves_in_place_of_the_program_is_skipped() {
+        let folder =
+            env::temp_dir().join(format!("refined-windows-npm-stub-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("temp folder");
+        let file = folder.join(EXECUTABLE);
+        assert!(!is_program(&file));
+        fs::write(&file, "echo \"native binary not installed\"").expect("stub");
+        assert!(!is_program(&file));
+        fs::write(&file, b"MZ\x90\x00").expect("program");
+        assert!(is_program(&file));
+        fs::remove_dir_all(&folder).expect("cleanup");
     }
 
     #[test]
