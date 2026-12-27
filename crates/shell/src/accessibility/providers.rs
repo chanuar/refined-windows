@@ -22,11 +22,11 @@ use windows::Win32::UI::Accessibility::{
     NavigateDirection_Parent, NavigateDirection_PreviousSibling, ProviderOptions,
     ProviderOptions_ServerSideProvider, ToggleState, ToggleState_Off, ToggleState_On,
     UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId,
-    UIA_E_ELEMENTNOTAVAILABLE, UIA_HasKeyboardFocusPropertyId, UIA_HyperlinkControlTypeId,
-    UIA_InvokePatternId, UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
-    UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
-    UIA_PaneControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId, UiaAppendRuntimeId,
-    UiaHostProviderFromHwnd, UiaRect,
+    UIA_E_ELEMENTNOTAVAILABLE, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
+    UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsKeyboardFocusablePropertyId,
+    UIA_IsOffscreenPropertyId, UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId,
+    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId, UIA_TextControlTypeId,
+    UIA_TogglePatternId, UiaAppendRuntimeId, UiaHostProviderFromHwnd, UiaRect,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
 use windows::core::{Error, HRESULT, IUnknown, Interface, Result, implement};
@@ -132,6 +132,7 @@ impl IRawElementProviderSimple_Impl for WindowProvider_Impl {
             UIA_ControlTypePropertyId => match self.window.kind {
                 Kind::Panel => UIA_PaneControlTypeId.0.into(),
                 Kind::Pill => UIA_ButtonControlTypeId.0.into(),
+                Kind::Group => UIA_GroupControlTypeId.0.into(),
             },
             UIA_IsKeyboardFocusablePropertyId => (self.window.kind == Kind::Panel).into(),
             _ => VARIANT::default(),

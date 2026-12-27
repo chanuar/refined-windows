@@ -62,7 +62,12 @@ impl PillWindow {
         register_class(instance, CLASS_NAME, Some(pill_proc), HBRUSH::default())
     }
 
-    pub(crate) fn create(instance: HINSTANCE, taskbar: HWND, glass: &Glass) -> Result<Self> {
+    pub(crate) fn create(
+        instance: HINSTANCE,
+        taskbar: HWND,
+        glass: &Glass,
+        kind: Kind,
+    ) -> Result<Self> {
         // SAFETY: the class is registered by `register`, every pointer argument is null or static,
         // and owning the window by the taskbar keeps it above the taskbar in z-order.
         let hwnd = unsafe {
@@ -81,7 +86,7 @@ impl PillWindow {
                 None,
             )
         }?;
-        let created = Self::prepare(hwnd, glass);
+        let created = Self::prepare(hwnd, glass, kind);
         if created.is_err() {
             // SAFETY: the window was just created by this thread and nothing else refers to it.
             let _destroyed = unsafe { DestroyWindow(hwnd) };
@@ -89,12 +94,12 @@ impl PillWindow {
         created
     }
 
-    fn prepare(hwnd: HWND, glass: &Glass) -> Result<Self> {
+    fn prepare(hwnd: HWND, glass: &Glass, kind: Kind) -> Result<Self> {
         set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
         set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
         let visual = PillVisual::new(glass, hwnd)?;
         Ok(Self {
-            accessible: Accessible::new(hwnd, Kind::Pill),
+            accessible: Accessible::new(hwnd, kind),
             visual,
             hwnd,
             shown_at: None,
