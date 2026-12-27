@@ -33,6 +33,11 @@ impl SystemMonitor {
         }
     }
 
+    /// The load of the processor is an average since the last sample, so a pause starts it over.
+    pub(crate) fn start_over(&mut self) {
+        self.previous_cpu = read_cpu_times();
+    }
+
     pub(crate) fn sample(&mut self) -> SystemUsage {
         SystemUsage {
             cpu: self.sample_cpu(),

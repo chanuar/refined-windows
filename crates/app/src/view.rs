@@ -137,6 +137,7 @@ pub(crate) struct AppPresenter<C> {
     system: SystemMonitor,
     usage: Option<SystemUsage>,
     sampled_at: Option<Instant>,
+    system_in_sight: bool,
     media: Option<MediaWatcher>,
     start_media: Option<StartMedia>,
     notifications: Option<NotificationWatcher>,
@@ -183,6 +184,7 @@ impl<C: Clock> AppPresenter<C> {
             system: SystemMonitor::new(),
             usage: None,
             sampled_at: None,
+            system_in_sight: true,
             media: None,
             start_media: None,
             notifications: None,
@@ -439,6 +441,9 @@ impl<C: Clock> AppPresenter<C> {
         if !self.shows(SYSTEM_PILL) {
             self.usage = None;
             self.sampled_at = None;
+            return;
+        }
+        if !self.system_in_sight && self.usage.is_some() {
             return;
         }
         if self
@@ -841,6 +846,15 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
         self.own_taskbar.shown = shown;
         self.tell_taskbar_reader();
+    }
+
+    fn pills_in_sight(&mut self, in_sight: &[bool]) {
+        let in_sight = in_sight.get(SYSTEM_PILL).copied().unwrap_or_default();
+        if in_sight && !self.system_in_sight && self.usage.is_some() {
+            self.system.start_over();
+            self.sampled_at = Some(Instant::now());
+        }
+        self.system_in_sight = in_sight;
     }
 
     fn tray(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
