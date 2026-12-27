@@ -1,13 +1,17 @@
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+use windows::core::HSTRING;
 
-use crate::{durable_file, paths};
+use crate::{durable_file, paths, statusline};
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
 const BACKUP_SUFFIX: &str = ".refined-windows-backup";
@@ -16,6 +20,7 @@ const PREVIOUS_VERSION: u32 = 1;
 const STATUS_LINE_KEY: &str = "statusLine";
 const OUR_EXECUTABLE_NAME: &str = "refined-windows.exe";
 const OUR_SUBCOMMAND: &str = "statusline";
+const MAX_PATH_CHARACTERS: usize = 1024;
 const UTF8_BOM: &str = "\u{feff}";
 
 pub(crate) fn install_command() -> ExitCode {
@@ -180,25 +185,58 @@ fn claude_config_folder() -> Result<PathBuf, SetupError> {
 
 fn our_command() -> Result<String, SetupError> {
     let executable = std::env::current_exe().map_err(SetupError::NoExecutablePath)?;
-    Ok(command_for(&executable))
-}
-
-fn command_for(executable: &Path) -> String {
-    let text = executable.to_string_lossy();
-    let path = text
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&text)
-        .replace('\\', "/");
-    format!("{} {OUR_SUBCOMMAND}", shell_word(&path))
-}
-
-fn shell_word(path: &str) -> String {
-    let is_plain = path
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || "/:._-".contains(character));
-    if is_plain {
-        return path.to_owned();
+    if statusline::git_bash().is_some() {
+        return Ok(command_for_bash(&executable));
     }
+    let short = short_folder(&executable)
+        .map(|folder| folder.join(OUR_EXECUTABLE_NAME))
+        .filter(|short| short.is_file());
+    Ok(command_for_powershell(&executable, short.as_deref()))
+}
+
+fn command_for_bash(executable: &Path) -> String {
+    let path = with_forward_slashes(executable);
+    let word = if is_plain(&path) {
+        path
+    } else {
+        quoted_for_bash(&path)
+    };
+    format!("{word} {OUR_SUBCOMMAND}")
+}
+
+fn command_for_powershell(executable: &Path, short: Option<&Path>) -> String {
+    let path = with_forward_slashes(executable);
+    let plain = [Some(path.clone()), short.map(with_forward_slashes)]
+        .into_iter()
+        .flatten()
+        .find(|path| is_plain(path));
+    let word = plain.unwrap_or_else(|| format!("& '{}'", path.replace('\'', "''")));
+    format!("{word} {OUR_SUBCOMMAND}")
+}
+
+fn with_forward_slashes(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix(r"\\?\")
+        .unwrap_or(&text)
+        .replace('\\', "/")
+}
+
+fn is_plain(path: &str) -> bool {
+    path.chars()
+        .all(|character| character.is_ascii_alphanumeric() || "/:._-~".contains(character))
+}
+
+fn short_folder(executable: &Path) -> Option<PathBuf> {
+    let folder = HSTRING::from(executable.parent()?.as_os_str());
+    let mut short = vec![0; MAX_PATH_CHARACTERS];
+    // SAFETY: `folder` is a NUL-terminated wide string and `short` is writable for its whole
+    // length; both outlive the call.
+    let length = unsafe { GetShortPathNameW(&folder, Some(&mut short)) };
+    let written = short.get(..usize::try_from(length).ok()?)?;
+    (!written.is_empty()).then(|| PathBuf::from(OsString::from_wide(written)))
+}
+
+fn quoted_for_bash(path: &str) -> String {
     let escaped: String = path
         .chars()
         .flat_map(|character| {
@@ -230,9 +268,13 @@ fn is_ours(status_line: &Value) -> bool {
 }
 
 fn is_our_command(command: &str) -> bool {
-    let command = command.trim();
-    let (program, arguments) = match command.strip_prefix('"') {
-        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+    let command = command.trim_start_matches('&').trim();
+    let quote = command
+        .chars()
+        .next()
+        .filter(|first| "\"'".contains(*first));
+    let (program, arguments) = match quote {
+        Some(quote) => command[1..].rsplit_once(quote).unwrap_or((command, "")),
         None => command.split_once(' ').unwrap_or((command, "")),
     };
     let file_name = program.rsplit(['/', '\\']).next().unwrap_or(program);
@@ -598,21 +640,58 @@ mod tests {
     #[test]
     fn our_command_uses_forward_slashes_and_quotes_only_when_needed() {
         assert_eq!(
-            command_for(Path::new(r"C:\Tools\refined-windows.exe")),
+            command_for_bash(Path::new(r"C:\Tools\refined-windows.exe")),
             "C:/Tools/refined-windows.exe statusline"
         );
         assert_eq!(
-            command_for(Path::new(r"C:\Program Files (x86)\RW\refined-windows.exe")),
+            command_for_bash(Path::new(r"C:\Program Files (x86)\RW\refined-windows.exe")),
             "\"C:/Program Files (x86)/RW/refined-windows.exe\" statusline"
         );
         assert_eq!(
-            command_for(Path::new(r"\\?\C:\Tools\refined-windows.exe")),
+            command_for_bash(Path::new(r"\\?\C:\Tools\refined-windows.exe")),
             "C:/Tools/refined-windows.exe statusline"
         );
         assert_eq!(
-            command_for(Path::new(r"C:\Odd$Name\refined-windows.exe")),
+            command_for_bash(Path::new(r"C:\Odd$Name\refined-windows.exe")),
             "\"C:/Odd\\$Name/refined-windows.exe\" statusline"
         );
+    }
+
+    #[test]
+    fn without_git_bash_the_command_works_in_powershell() {
+        let plain = Path::new(r"C:\Tools\refined-windows.exe");
+        assert_eq!(
+            command_for_powershell(plain, None),
+            "C:/Tools/refined-windows.exe statusline"
+        );
+        let spaced = Path::new(r"C:\Ana's Apps\refined-windows.exe");
+        let short = Path::new(r"C:\ANA'SA~1\refined-windows.exe");
+        assert_eq!(
+            command_for_powershell(spaced, Some(Path::new(r"C:\ANASAP~1\refined-windows.exe"))),
+            "C:/ANASAP~1/refined-windows.exe statusline"
+        );
+        for command in [
+            command_for_powershell(spaced, None),
+            command_for_powershell(spaced, Some(short)),
+        ] {
+            assert_eq!(command, "& 'C:/Ana''s Apps/refined-windows.exe' statusline");
+            assert!(is_our_command(&command));
+        }
+    }
+
+    #[test]
+    fn powershell_runs_a_program_in_a_folder_with_spaces() {
+        let sandbox = Sandbox::new("with spaces it's");
+        let program = sandbox.root.join("copy.exe");
+        fs::copy(r"C:\Windows\System32\hostname.exe", &program).unwrap();
+        let command = command_for_powershell(&program, None);
+        let word = command.strip_suffix(OUR_SUBCOMMAND).unwrap();
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", word])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(short_folder(&program).is_some());
     }
 
     #[test]
