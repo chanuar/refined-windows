@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use windows::Wdk::Graphics::Direct3D::{
     D3DKMT_ADAPTER_PERFDATA, D3DKMT_ADAPTERINFO, D3DKMT_ADAPTERREGISTRYINFO, D3DKMT_CLOSEADAPTER,
     D3DKMT_ENUMADAPTERS2, D3DKMT_QUERYADAPTERINFO, D3DKMT_QUERYSTATISTICS,
@@ -14,9 +16,12 @@ use windows::Win32::System::Threading::GetSystemTimes;
 use refined_windows_core::system::{CpuTimes, Gpu, Memory, SystemUsage};
 use refined_windows_core::usage::Percent;
 
+const GPU_REOPEN_AFTER: Duration = Duration::from_secs(30);
+
 pub(crate) struct SystemMonitor {
     previous_cpu: Option<CpuTimes>,
     gpu: Option<GpuAdapter>,
+    gpu_opened_at: Instant,
 }
 
 impl SystemMonitor {
@@ -24,6 +29,7 @@ impl SystemMonitor {
         Self {
             previous_cpu: read_cpu_times(),
             gpu: GpuAdapter::open(),
+            gpu_opened_at: Instant::now(),
         }
     }
 
@@ -31,14 +37,32 @@ impl SystemMonitor {
         SystemUsage {
             cpu: self.sample_cpu(),
             memory: read_memory(),
-            gpu: self.gpu.as_ref().map(GpuAdapter::sample),
+            gpu: self.sample_gpu(),
         }
+    }
+
+    fn sample_gpu(&mut self) -> Option<Gpu> {
+        let sampled = self.gpu.as_ref().map(GpuAdapter::sample);
+        let reports_temperature = self.gpu.as_ref().is_some_and(|gpu| gpu.reports_temperature);
+        let is_lost = sampled
+            .as_ref()
+            .is_none_or(|gpu| has_lost_readings(gpu, reports_temperature));
+        if !is_lost || self.gpu_opened_at.elapsed() < GPU_REOPEN_AFTER {
+            return sampled;
+        }
+        self.gpu_opened_at = Instant::now();
+        self.gpu = GpuAdapter::open();
+        self.gpu.as_ref().map(GpuAdapter::sample)
     }
 
     fn sample_cpu(&mut self) -> Option<Percent> {
         let previous = std::mem::replace(&mut self.previous_cpu, read_cpu_times());
         self.previous_cpu?.busy_percent_since(previous?)
     }
+}
+
+fn has_lost_readings(gpu: &Gpu, reports_temperature: bool) -> bool {
+    gpu.memory_used_bytes.is_none() || (reports_temperature && gpu.temperature_celsius.is_none())
 }
 
 fn read_cpu_times() -> Option<CpuTimes> {
@@ -182,6 +206,7 @@ struct GpuAdapter {
     name: Option<String>,
     dedicated_bytes: u64,
     segment_count: Option<u32>,
+    reports_temperature: bool,
     adapter: Adapter,
 }
 
@@ -197,6 +222,7 @@ impl GpuAdapter {
             name: adapter.name(),
             dedicated_bytes,
             segment_count: segment_count(luid),
+            reports_temperature: adapter.temperature_celsius().is_some(),
             adapter,
         })
     }
@@ -265,8 +291,6 @@ fn segment_statistics(luid: LUID, segment_id: u32) -> Option<SegmentStatistics> 
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use windows::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
@@ -306,6 +330,28 @@ mod tests {
     #[test]
     fn temperature_of_zero_means_not_reported() {
         assert_eq!(celsius_from_tenths(0), None);
+    }
+
+    #[test]
+    fn a_gpu_that_stops_answering_has_lost_its_readings() {
+        let gpu = |temperature_celsius, memory_used_bytes| Gpu {
+            temperature_celsius,
+            memory_used_bytes,
+            ..Gpu::default()
+        };
+        assert!(!has_lost_readings(&gpu(Some(40), Some(1)), true));
+        assert!(!has_lost_readings(&gpu(None, Some(1)), false));
+        assert!(has_lost_readings(&gpu(None, Some(1)), true));
+        assert!(has_lost_readings(&gpu(None, None), false));
+    }
+
+    #[test]
+    fn an_adapter_opened_a_moment_ago_is_not_opened_again() {
+        let mut monitor = SystemMonitor::new();
+        monitor.gpu = None;
+        let opened_at = monitor.gpu_opened_at;
+        assert_eq!(monitor.sample().gpu, None);
+        assert_eq!(monitor.gpu_opened_at, opened_at);
     }
 
     #[test]
