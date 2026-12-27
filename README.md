@@ -12,7 +12,7 @@ Status: early development. Expect rough edges.
 
 1. Download `refined-windows-<version>-x64.zip` from [Releases](https://github.com/chanuar/refined-windows/releases).
 2. Unzip it to a folder that will stay put, for example `%LOCALAPPDATA%\Programs\Refined Windows`.
-3. Run `refined-windows.exe`. It replaces the Windows taskbar with its own from the first start; turn off **Barra de tareas propia** in the settings to keep the one from Windows.
+3. Run `refined-windows.exe`. It replaces the Windows taskbar with its own from the first start; turn off **Replace the Windows taskbar** in the settings to keep the one from Windows.
 
 The executable is not signed yet, so Windows SmartScreen may warn the first time. Choose **More info**, then **Run anyway**.
 
@@ -24,12 +24,12 @@ It needs Windows 11 and no administrator rights.
 - It follows the contrast themes of Windows, and its panels and alerts grow with the text size of Windows. The bar itself keeps its height.
 - Click a pill to open its panel. `Ctrl+Alt+B` opens the panels from the keyboard: left and right move between them, ending with the tray icons, the notifications and the settings. `Tab` or up and down move inside one, `Enter` or `Space` press, `Shift+F10` opens the menu of a tray icon and `Esc` closes.
 - Usage alerts appear as a glass card above the clock. A copy stays in the Windows notification center.
-- Turn on **Contar las notificaciones junto al reloj** in the settings to see how many notifications you have. Click the number to read, open or delete them. They are read from Windows, kept in memory only and never saved.
-- Right click a pill for settings: start with Windows, usage alerts at 80 %, the own taskbar, which pills to show, the keyboard shortcut and **Salir de Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
+- Turn on **Count notifications next to the clock** in the settings to see how many notifications you have. Click the number to read, open or delete them. They are read from Windows, kept in memory only and never saved.
+- Right click a pill for settings: start with Windows, usage alerts at 80 %, the own taskbar, the language, which pills to show, the keyboard shortcut and **Quit Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
 - With the own taskbar, right click an app in the dock to open, pin, unpin or close it. Drag an app to reorder it: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu.
 - The arrow next to the clock lists the tray icons of your apps. Click one to open it, right click for its menu.
 
-The app is in Spanish for now.
+The app is in English and Spanish. It follows the language of Windows, and **Language** in the settings changes it. The clock follows the 12 or 24 hour format of Windows.
 
 ## Where the numbers come from
 
@@ -52,7 +52,7 @@ If a Claude Code version ever sends `/usage` to a model instead of answering it 
 ## Uninstall
 
 1. If you ran `refined-windows statusline install`, run `refined-windows statusline uninstall`.
-2. Right click a pill, turn off **Iniciar con Windows** and choose **Salir de Refined Windows**.
+2. Right click a pill, turn off **Start with Windows** and choose **Quit Refined Windows**.
 3. Delete the app folder and `%LOCALAPPDATA%\Refined Windows`.
 4. Optional: delete the copy of your old Claude Code settings, `%USERPROFILE%\.claude\settings.json.refined-windows-backup`, and the registry key that names the app in notifications, `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\chanuar.RefinedWindows`.
 
