@@ -500,6 +500,10 @@ impl<C: Clock> AppPresenter<C> {
             own_taskbar: self.settings.own_taskbar,
             taskbar_islands: self.settings.taskbar_islands,
             count_notifications: self.settings.count_notifications,
+            notifications_denied: self
+                .notifications
+                .as_ref()
+                .is_some_and(NotificationWatcher::is_denied),
             pills: PILL_SWITCHES
                 .iter()
                 .map(|&(pill, id, label)| PillSwitch {
