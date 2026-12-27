@@ -553,14 +553,42 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn pin(&mut self, app: &AppId) {
-        let Some(launch) = self.dock.launch_target(app) else {
+        self.dock.pin(app);
+        self.take_new_pins();
+    }
+
+    fn take_new_pins(&mut self) {
+        let launches = self.dock.take_new_pins();
+        if launches.is_empty() {
             return;
-        };
+        }
         let pins = self.settings.pinned_apps.get_or_insert_with(Vec::new);
-        if !pins.contains(&launch) {
-            pins.push(launch);
+        for launch in launches {
+            if !pins.contains(&launch) {
+                pins.push(launch);
+            }
         }
         self.save_pins();
+    }
+
+    fn take_moved_pins(&mut self) {
+        let moved = self.dock.take_moved_pins();
+        let Some(pins) = self
+            .settings
+            .pinned_apps
+            .as_mut()
+            .filter(|_| !moved.is_empty())
+        else {
+            return;
+        };
+        for pin in pins {
+            if let Some((_, kept)) = moved.iter().find(|(before, _)| before == pin) {
+                pin.clone_from(kept);
+            }
+        }
+        if !self.settings_file_broken {
+            self.save_settings();
+        }
     }
 
     fn unpin(&mut self, app: &AppId) {
@@ -757,6 +785,8 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             .dock
             .scenes(&self.palette, metrics, flashing, spaces, self.locale());
         self.take_imported_pins();
+        self.take_moved_pins();
+        self.take_new_pins();
         let name = self.locale().pick("Barra de tareas", "Taskbar");
         scenes
             .into_iter()

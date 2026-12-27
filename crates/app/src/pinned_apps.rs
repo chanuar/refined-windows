@@ -14,9 +14,13 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HSTRING, Interface};
 
 use crate::open_windows::{self, AppSource};
+use crate::paths::data_folder;
+use crate::versioned_apps;
 
 const APPS_FOLDER_PREFIX: &str = "shell:AppsFolder\\";
 const WINDOWS_PINS: &str = r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar";
+const KEPT_PINS: &str = "Pins";
+const MAX_COPIES: u32 = 20;
 const MAX_PATH_CHARACTERS: usize = 32_768;
 const PIN_APP_PREFIX: &str = "pin:";
 
@@ -44,6 +48,38 @@ impl PinnedApp {
 pub(crate) fn windows_pins() -> Option<Vec<String>> {
     let data = std::env::var_os("APPDATA")?;
     links_in(&PathBuf::from(data).join(WINDOWS_PINS))
+}
+
+/// Windows deletes its own shortcut when the app is unpinned there, so the bar keeps a copy.
+pub(crate) fn keep_shortcuts(launches: &[String]) -> Vec<String> {
+    let folders = std::env::var_os("APPDATA")
+        .map(|data| PathBuf::from(data).join(WINDOWS_PINS))
+        .zip(data_folder().ok().map(|folder| folder.join(KEPT_PINS)));
+    let Some((windows, kept)) = folders else {
+        return launches.to_vec();
+    };
+    launches
+        .iter()
+        .map(|launch| keep_shortcut(launch, &windows, &kept).unwrap_or_else(|| launch.clone()))
+        .collect()
+}
+
+fn keep_shortcut(launch: &str, windows: &Path, kept: &Path) -> Option<String> {
+    let shortcut = Path::new(launch);
+    let folder = shortcut.parent()?.to_str()?;
+    if !folder.eq_ignore_ascii_case(windows.to_str()?) {
+        return None;
+    }
+    let contents = std::fs::read(shortcut).ok()?;
+    std::fs::create_dir_all(kept).ok()?;
+    let name = shortcut.file_stem()?.to_str()?;
+    let copy = std::iter::once(kept.join(format!("{name}.lnk")))
+        .chain((2..=MAX_COPIES).map(|number| kept.join(format!("{name} ({number}).lnk"))))
+        .find(|copy| !copy.exists() || std::fs::read(copy).is_ok_and(|kept| kept == contents))?;
+    if !copy.exists() {
+        std::fs::write(&copy, &contents).ok()?;
+    }
+    copy.to_str().map(str::to_owned)
 }
 
 fn links_in(folder: &Path) -> Option<Vec<String>> {
@@ -111,7 +147,7 @@ fn resolve(launch: &str) -> Option<PinnedApp> {
     } else {
         let source = AppSource {
             user_model_id: None,
-            executable: Some(PathBuf::from(launch)),
+            executable: Some(versioned_apps::installed_now(Path::new(launch))),
         };
         (source, String::new())
     };
@@ -124,7 +160,23 @@ fn resolve(launch: &str) -> Option<PinnedApp> {
 }
 
 pub(crate) fn launch_of(source: &AppSource) -> Option<String> {
-    launch_for(source, is_in_apps_folder)
+    let launch = launch_for(source, is_in_apps_folder)?;
+    Some(with_path(launch, versioned_apps::lasting))
+}
+
+/// A program pinned in one version opens in the one that is installed now.
+pub(crate) fn launch_now(launch: String) -> String {
+    with_path(launch, versioned_apps::installed_now)
+}
+
+fn with_path(launch: String, change: impl Fn(&Path) -> PathBuf) -> String {
+    if launch.starts_with(APPS_FOLDER_PREFIX) {
+        return launch;
+    }
+    change(Path::new(&launch))
+        .into_os_string()
+        .into_string()
+        .unwrap_or(launch)
 }
 
 fn launch_for(source: &AppSource, is_in_apps_folder: impl Fn(&str) -> bool) -> Option<String> {
@@ -173,6 +225,9 @@ fn read_link(path: &str) -> Option<(AppSource, String)> {
     // SAFETY: `arguments` is writable and its length is passed through the slice.
     let arguments = unsafe { link.GetArguments(&mut arguments) }
         .map_or_default(|()| text_until_nul(&arguments).trim().to_owned());
+    let executable = executable.map(|executable| {
+        versioned_apps::started_by_updater(&executable, &arguments).unwrap_or(executable)
+    });
     let store: Option<IPropertyStore> = link.cast().ok();
     let source = AppSource {
         user_model_id: store.and_then(|store| open_windows::stored_user_model_id(&store)),
@@ -215,6 +270,33 @@ mod tests {
         let expected = shortcut.to_str().expect("plain path").to_owned();
         assert_eq!(links_in(&folder), Some(vec![expected]));
         assert_eq!(links_in(&shortcut), None);
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn only_the_shortcuts_of_windows_are_copied() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-kept-{}", std::process::id()));
+        let (windows, kept) = (folder.join("TaskBar"), folder.join("Pins"));
+        std::fs::create_dir_all(&windows).expect("temp folder");
+        let shortcut = windows.join("Editor.lnk");
+        let launch = shortcut.to_str().expect("plain path");
+        let copied = |contents: &str| {
+            std::fs::write(&shortcut, contents).expect("shortcut");
+            keep_shortcut(launch, &windows, &kept).map(PathBuf::from)
+        };
+        assert_eq!(copied("first"), Some(kept.join("Editor.lnk")));
+        assert_eq!(copied("first"), Some(kept.join("Editor.lnk")));
+        assert_eq!(copied("second"), Some(kept.join("Editor (2).lnk")));
+        assert_eq!(
+            std::fs::read_to_string(kept.join("Editor.lnk")).expect("copy"),
+            "first"
+        );
+        for other in [r"C:\Apps\editor.exe", r"shell:AppsFolder\Example.App!Main"] {
+            assert_eq!(keep_shortcut(other, &windows, &kept), None);
+        }
+        std::fs::remove_file(&shortcut).expect("removed");
+        assert_eq!(keep_shortcut(launch, &windows, &kept), None);
         std::fs::remove_dir_all(&folder).expect("cleanup");
     }
 

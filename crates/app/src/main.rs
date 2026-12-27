@@ -62,6 +62,7 @@ mod tray_registry;
 mod tray_scenes;
 mod unread_badges;
 mod usage_alerts;
+mod versioned_apps;
 mod view;
 mod wifi;
 
