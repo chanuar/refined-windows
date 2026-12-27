@@ -16,6 +16,7 @@ mod failure;
 mod format;
 mod github_panel;
 mod kernel;
+mod language;
 mod local_time;
 mod media;
 mod media_scenes;
@@ -65,6 +66,7 @@ use refined_windows_core::time::SystemClock;
 
 use crate::data_thread::{DataThread, Demand};
 use crate::dock_loader::DockLoader;
+use crate::language::{Language, Locale};
 use crate::media::MediaWatcher;
 use crate::notifications::NotificationWatcher;
 use crate::settings::{Loaded, Settings};
@@ -120,10 +122,21 @@ fn run_alone(_instance: &SingleInstance) -> ExitCode {
 }
 
 fn warn_about_start(reason: &str) {
-    let body = format!("La barra de Windows sigue disponible. Motivo: {reason}");
+    let locale = Locale::of_settings_file();
+    let body = match locale.language {
+        Language::Spanish => {
+            format!("La barra de Windows sigue disponible. Motivo: {reason}")
+        }
+        Language::English => {
+            format!("The Windows taskbar is still available. Reason: {reason}")
+        }
+    };
     let _shown = thread::spawn(move || {
         toast::show_message(
-            "Refined Windows no ha podido abrirse",
+            locale.pick(
+                "Refined Windows no ha podido abrirse",
+                "Refined Windows could not open",
+            ),
             &body,
             toast::Popup::Shown,
         )
@@ -204,7 +217,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         PILL_PRIORITIES.to_vec(),
         material(),
         Box::new(
-            AppPresenter::new(inbox, SystemClock, settings, saver)
+            AppPresenter::new(inbox, SystemClock, settings, saver, Locale::of_windows())
                 .with_media(start_media)
                 .with_dock_loader(dock_loader)
                 .with_notifications(start_notifications)

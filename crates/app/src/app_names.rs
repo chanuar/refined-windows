@@ -8,11 +8,11 @@ use windows::Win32::Storage::FileSystem::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::dock_loader::{DockLoader, Request};
+use crate::language::Locale;
 use crate::media::friendly_app_name;
 use crate::open_windows::AppSource;
 
 const CHARACTER: usize = 1;
-const UNKNOWN_APP: &str = "Aplicación";
 
 #[derive(Default)]
 pub(crate) struct AppNames(HashMap<AppId, Option<String>>);
@@ -23,6 +23,7 @@ impl AppNames {
         app: &AppId,
         source: Option<&AppSource>,
         loader: Option<&DockLoader>,
+        locale: Locale,
     ) -> String {
         if let Some(source) = source
             && !self.0.contains_key(app)
@@ -36,7 +37,7 @@ impl AppNames {
             .cloned()
             .flatten()
             .or_else(|| file_name(source?))
-            .unwrap_or_else(|| UNKNOWN_APP.to_owned())
+            .unwrap_or_else(|| locale.pick("Aplicación", "App").to_owned())
     }
 
     pub(crate) fn accept(&mut self, app: AppId, name: Option<String>) {
@@ -111,6 +112,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::language::tests::SPANISH;
 
     fn editor() -> AppSource {
         AppSource {
@@ -123,16 +125,22 @@ mod tests {
     fn the_file_names_the_app_until_a_better_name_loads() {
         let app = AppId::new(r"C:\Apps\editor.exe");
         let mut names = AppNames::default();
-        assert_eq!(names.name(&app, Some(&editor()), None), "editor");
+        assert_eq!(names.name(&app, Some(&editor()), None, SPANISH), "editor");
         names.accept(app.clone(), Some("Editor de textos".to_owned()));
-        assert_eq!(names.name(&app, Some(&editor()), None), "Editor de textos");
+        assert_eq!(
+            names.name(&app, Some(&editor()), None, SPANISH),
+            "Editor de textos"
+        );
         names.keep_only(&HashSet::new());
-        assert_eq!(names.name(&app, Some(&editor()), None), "editor");
+        assert_eq!(names.name(&app, Some(&editor()), None, SPANISH), "editor");
     }
 
     #[test]
     fn a_window_without_a_program_still_gets_a_name() {
         let mut names = AppNames::default();
-        assert_eq!(names.name(&AppId::new("window"), None, None), UNKNOWN_APP);
+        assert_eq!(
+            names.name(&AppId::new("window"), None, None, SPANISH),
+            "Aplicación"
+        );
     }
 }

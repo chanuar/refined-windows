@@ -5,6 +5,7 @@ use refined_windows_core::hotkey::Hotkey;
 use toml::{Table, Value};
 
 use crate::durable_file;
+use crate::language::LanguageChoice;
 
 const MAX_BROKEN_COPIES: u32 = 100;
 
@@ -19,6 +20,7 @@ pub(crate) struct Settings {
     pub(crate) own_taskbar: bool,
     pub(crate) taskbar_islands: bool,
     pub(crate) count_notifications: bool,
+    pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
     pub(crate) pinned_apps: Option<Vec<String>>,
@@ -33,6 +35,7 @@ impl Default for Settings {
             own_taskbar: true,
             taskbar_islands: false,
             count_notifications: false,
+            language: LanguageChoice::default(),
             hotkey: Hotkey::DEFAULT.to_string(),
             hidden_pills: Vec::new(),
             pinned_apps: None,
@@ -62,6 +65,10 @@ impl Settings {
             }
             Err(error) => Err(error),
         }
+    }
+
+    pub(crate) fn read_language(path: &Path) -> LanguageChoice {
+        std::fs::read(path).map_or_default(|bytes| Self::parse_bytes(&bytes).settings.language)
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
@@ -99,12 +106,13 @@ impl Settings {
                 format!("pinned_apps = [{}]\n{pending}", pinned.join(", "))
             });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
             self.taskbar_islands,
             self.count_notifications,
+            quoted(self.language.id()),
             quoted(&self.hotkey),
             hidden.join(", ")
         )
@@ -148,6 +156,9 @@ impl Settings {
             "count_notifications",
             &mut settings.count_notifications,
         );
+        if let Some(language) = table.get("language").and_then(language_choice) {
+            settings.language = language;
+        }
         if let Some(hotkey) = table.get("hotkey").and_then(Value::as_str) {
             hotkey.clone_into(&mut settings.hotkey);
         }
@@ -220,6 +231,11 @@ fn has_unusable_values(table: &Table) -> bool {
     flags.iter().any(|key| unusable(key, Value::is_bool))
         || lists.iter().any(|key| unusable(key, is_text_list))
         || unusable("hotkey", is_hotkey)
+        || unusable("language", |value| language_choice(value).is_some())
+}
+
+fn language_choice(value: &Value) -> Option<LanguageChoice> {
+    LanguageChoice::from_id(value.as_str()?)
 }
 
 fn is_text_list(value: &Value) -> bool {
@@ -310,6 +326,7 @@ mod tests {
             own_taskbar: false,
             taskbar_islands: true,
             count_notifications: true,
+            language: LanguageChoice::English,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
             hidden_pills: Vec::new(),
             pinned_apps: Some(vec![
@@ -456,6 +473,7 @@ mod tests {
             "hotkey = \"Shift+B\"",
             "pinned_apps = \"C:/app.exe\"",
             "hidden_pills = [1]",
+            "language = \"fr\"",
         ] {
             assert!(Settings::parse(text).broken, "{text}");
         }

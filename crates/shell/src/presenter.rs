@@ -10,8 +10,19 @@ pub struct PillView {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct WindowNames {
+    pub settings: &'static str,
+    pub notifications: &'static str,
+    pub tray: &'static str,
+    pub dock_menu: &'static str,
+    pub band_menu: &'static str,
+}
+
 pub trait Presenter {
     fn refresh(&mut self, pills: &mut Pills<'_>);
+
+    fn window_names(&self) -> WindowNames;
 
     fn panel(&mut self, _pill: usize, _metrics: &dyn TextMetrics) -> Option<Scene> {
         None

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::card_scenes::{CardContent, UsageAlert};
 use crate::format;
+use crate::language::Locale;
 use crate::local_time::to_local;
 use crate::toast::{self, Popup};
 
@@ -74,9 +75,10 @@ impl AlertSender {
         window_label: &str,
         now: Timestamp,
         memory: &AlertMemory,
+        locale: Locale,
     ) {
         let _sent = self.notices.send(Notice {
-            content: CardContent::Usage(message(alert, window_label, now)),
+            content: CardContent::Usage(message(alert, window_label, now, locale)),
             records: Some(memory.records().iter().map(to_record).collect()),
         });
     }
@@ -143,7 +145,12 @@ fn save(path: &Path, records: &[Record]) -> io::Result<()> {
     std::fs::rename(&draft, path)
 }
 
-pub(crate) fn message(alert: Alert, window_label: &str, now: Timestamp) -> UsageAlert {
+pub(crate) fn message(
+    alert: Alert,
+    window_label: &str,
+    now: Timestamp,
+    locale: Locale,
+) -> UsageAlert {
     let service = match alert.service {
         Service::Codex => "Codex",
         Service::Claude => "Claude",
@@ -151,16 +158,16 @@ pub(crate) fn message(alert: Alert, window_label: &str, now: Timestamp) -> Usage
     let percent = format::percent(alert.percent.value());
     let reset = match (to_local(now), to_local(alert.resets_at)) {
         (Some(local_now), Some(reset)) => {
-            format::reset_text(local_now, reset, alert.resets_at.elapsed_since(now))
+            format::reset_text(local_now, reset, alert.resets_at.elapsed_since(now), locale)
         }
         _ => String::new(),
     };
     UsageAlert {
         service: alert.service,
-        title: format!("{service} al {percent}"),
+        title: format!("{service} {} {percent}", locale.pick("al", "at")),
         window_label: window_label.to_owned(),
         fraction: alert.percent.value() / 100.0,
-        used: format!("{percent} usado"),
+        used: format!("{percent} {}", locale.pick("usado", "used")),
         reset,
         critical: alert.level == Level::Critical,
     }
@@ -207,6 +214,7 @@ fn from_record(record: &Record) -> Option<Notified> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::SPANISH;
     use refined_windows_core::time::Timestamp;
     use refined_windows_core::usage::Percent;
 
@@ -250,7 +258,7 @@ mod tests {
                 resets_at: now,
             };
             let memory = AlertMemory::from_records(kept.iter().copied());
-            alert_sender.notify(alert, "Ventana de 5 horas", now, &memory);
+            alert_sender.notify(alert, "Ventana de 5 horas", now, &memory, SPANISH);
         }
         drop(alert_sender);
         let shown = std::cell::Cell::new(0);
@@ -319,7 +327,7 @@ mod tests {
             resets_at: Timestamp::from_unix_seconds(1_900_000_000),
         };
         let now = Timestamp::from_unix_seconds(1_900_000_000 - 2 * 3600 - 600);
-        let toast = message(alert, "Ventana de 5 horas", now);
+        let toast = message(alert, "Ventana de 5 horas", now, SPANISH);
         assert_eq!(toast.title, "Codex al 83%");
         assert_eq!(toast.window_label, "Ventana de 5 horas");
         assert_eq!(toast.used, "83% usado");
@@ -336,6 +344,7 @@ mod tests {
 #[cfg(test)]
 mod desktop {
     use super::*;
+    use crate::language::tests::SPANISH;
     use refined_windows_core::time::{Clock, SystemClock};
     use refined_windows_core::usage::Percent;
 
@@ -357,7 +366,7 @@ mod desktop {
                 percent: Percent::new(percent).expect("valid"),
                 resets_at: now.plus(Duration::from_mins(minutes_left)),
             };
-            toast::show_usage(&folder, &message(alert, label, now), Popup::Shown)
+            toast::show_usage(&folder, &message(alert, label, now, SPANISH), Popup::Shown)
                 .expect("toast shown");
         }
     }

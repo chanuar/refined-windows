@@ -2,6 +2,7 @@ use refined_windows_core::alerts::Service;
 use refined_windows_core::scene::{Action, Area, HitArea, Scene, TextMetrics, Weight};
 
 use crate::close_button;
+use crate::language::Locale;
 use crate::panel_scenes::Column;
 use crate::theme::{Palette, style};
 use crate::view::{LIMITS_PILL, percent_fraction};
@@ -44,6 +45,7 @@ pub(crate) fn card_scene(
     content: &CardContent,
     palette: &Palette,
     metrics: &dyn TextMetrics,
+    locale: Locale,
 ) -> Scene {
     let mut column = Column::new(metrics, palette, CARD_WIDTH, PADDING_X, PADDING_TOP);
     let action = match content {
@@ -70,7 +72,14 @@ pub(crate) fn card_scene(
         CLOSE_DIAMETER,
         CLOSE_DIAMETER,
     );
-    close_button::add(&mut scene, whole, button, Action::DismissCard, palette);
+    close_button::add(
+        &mut scene,
+        whole,
+        button,
+        Action::DismissCard,
+        palette,
+        locale,
+    );
     scene.hits.push(HitArea {
         area: whole,
         action,
@@ -127,6 +136,7 @@ pub(crate) fn wrapped(text: &str, room: f32, width_of: impl Fn(&str) -> f32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
     use refined_windows_core::scene::{Point, Shape};
 
@@ -150,7 +160,7 @@ mod tests {
     }
 
     fn scene(content: &CardContent) -> Scene {
-        card_scene(content, &Palette::dark(), &FixedWidthText)
+        card_scene(content, &Palette::dark(), &FixedWidthText, SPANISH)
     }
 
     fn action_at(scene: &Scene, x: f32, y: f32) -> Option<Action> {

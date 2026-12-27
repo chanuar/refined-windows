@@ -1,8 +1,9 @@
 use std::time::Duration;
 
+use crate::language::{Hours, Language, Locale};
 use crate::local_time::{LocalDateTime, Weekday};
 
-const MONTH_NAMES: [&str; 12] = [
+const SPANISH_MONTHS: [&str; 12] = [
     "enero",
     "febrero",
     "marzo",
@@ -17,57 +18,112 @@ const MONTH_NAMES: [&str; 12] = [
     "diciembre",
 ];
 
-const MONTH_SHORT_NAMES: [&str; 12] = [
+const SPANISH_SHORT_MONTHS: [&str; 12] = [
     "ene.", "feb.", "mar.", "abr.", "may.", "jun.", "jul.", "ago.", "sep.", "oct.", "nov.", "dic.",
 ];
 
-const MONTH_LABELS: [&str; 12] = [
+const SPANISH_MONTH_LABELS: [&str; 12] = [
     "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+];
+
+const ENGLISH_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+const ENGLISH_SHORT_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
 const MINUTES_PER_HOUR: u64 = 60;
 const MINUTES_PER_DAY: u64 = 24 * MINUTES_PER_HOUR;
 const LAST_WEEKDAY_NAMED_RESET: i64 = 6;
 
-pub(crate) fn clock(local: LocalDateTime) -> String {
-    format!("{:02}:{:02}", local.hour(), local.minute())
-}
-
-pub(crate) fn moment(today: LocalDateTime, at: LocalDateTime) -> String {
-    if at.days_until(today) == 0 {
-        clock(at)
-    } else {
-        short_date(at)
+pub(crate) fn clock(local: LocalDateTime, locale: Locale) -> String {
+    let (hour, minute) = (local.hour(), local.minute());
+    match locale.hours {
+        Hours::TwentyFour => format!("{hour:02}:{minute:02}"),
+        Hours::Twelve => {
+            let half = if hour < 12 {
+                locale.pick("a. m.", "AM")
+            } else {
+                locale.pick("p. m.", "PM")
+            };
+            let hour = match hour % 12 {
+                0 => 12,
+                hour => hour,
+            };
+            format!("{hour}:{minute:02} {half}")
+        }
     }
 }
 
-pub(crate) fn short_date(local: LocalDateTime) -> String {
-    format!(
-        "{} {} {}",
-        weekday_short_name(local.weekday()),
-        local.day(),
-        month_label(local.month())
-    )
+pub(crate) fn moment(today: LocalDateTime, at: LocalDateTime, locale: Locale) -> String {
+    if at.days_until(today) == 0 {
+        clock(at, locale)
+    } else {
+        short_date(at, locale)
+    }
 }
 
-pub(crate) fn ago(elapsed: Duration) -> String {
-    format!("hace {}", span(elapsed))
+pub(crate) fn short_date(local: LocalDateTime, locale: Locale) -> String {
+    let weekday = weekday_short_name(local.weekday(), locale);
+    let day = local.day();
+    let month = month_label(local.month(), locale);
+    match locale.language {
+        Language::Spanish => format!("{weekday} {day} {month}"),
+        Language::English => format!("{weekday}, {month} {day}"),
+    }
 }
 
-pub(crate) fn within(left: Duration) -> String {
-    format!("dentro de {}", span(left))
+pub(crate) fn ago(elapsed: Duration, locale: Locale) -> String {
+    let span = span(elapsed, locale);
+    match locale.language {
+        Language::Spanish => format!("hace {span}"),
+        Language::English => format!("{span} ago"),
+    }
 }
 
-pub(crate) fn reset_text(now: LocalDateTime, reset: LocalDateTime, left: Duration) -> String {
-    let time = clock(reset);
-    match now.days_until(reset) {
-        0 => format!("Se reinicia a las {time}, {}", within(left)),
-        1 => format!("Se reinicia mañana a las {time}"),
+pub(crate) fn within(left: Duration, locale: Locale) -> String {
+    format!("{} {}", locale.pick("dentro de", "in"), span(left, locale))
+}
+
+pub(crate) fn reset_text(
+    now: LocalDateTime,
+    reset: LocalDateTime,
+    left: Duration,
+    locale: Locale,
+) -> String {
+    let time = clock(reset, locale);
+    let day = match now.days_until(reset) {
+        0 => {
+            let within = within(left, locale);
+            return match locale.language {
+                Language::Spanish => format!("Se reinicia a las {time}, {within}"),
+                Language::English => format!("Resets at {time}, {within}"),
+            };
+        }
+        1 => locale.pick("mañana", "tomorrow").to_owned(),
         2..=LAST_WEEKDAY_NAMED_RESET => format!(
-            "Se reinicia el {} a las {time}",
-            weekday_name(reset.weekday())
+            "{} {}",
+            locale.pick("el", "on"),
+            weekday_name(reset.weekday(), locale)
         ),
-        _ => format!("Se reinicia el {} a las {time}", date(reset)),
+        _ => on_date(reset, locale),
+    };
+    match locale.language {
+        Language::Spanish => format!("Se reinicia {day} a las {time}"),
+        Language::English => format!("Resets {day} at {time}"),
     }
 }
 
@@ -76,14 +132,24 @@ pub(crate) fn updated_text(
     read_at: LocalDateTime,
     elapsed: Duration,
     fresh: bool,
+    locale: Locale,
 ) -> String {
-    let time = clock(read_at);
-    let ago = ago(elapsed);
-    match (fresh, day_before_time(now, read_at)) {
-        (true, None) => format!("Actualizado a las {time} ({ago})"),
-        (true, Some(day)) => format!("Actualizado {day} a las {time} ({ago})"),
-        (false, None) => format!("Sin datos nuevos desde las {time} ({ago})"),
-        (false, Some(day)) => format!("Sin datos nuevos desde {day} a las {time} ({ago})"),
+    let time = clock(read_at, locale);
+    let ago = ago(elapsed, locale);
+    let day = day_before_time(now, read_at, locale);
+    match locale.language {
+        Language::Spanish => match (fresh, day) {
+            (true, None) => format!("Actualizado a las {time} ({ago})"),
+            (true, Some(day)) => format!("Actualizado {day} a las {time} ({ago})"),
+            (false, None) => format!("Sin datos nuevos desde las {time} ({ago})"),
+            (false, Some(day)) => format!("Sin datos nuevos desde {day} a las {time} ({ago})"),
+        },
+        Language::English => match (fresh, day) {
+            (true, None) => format!("Updated at {time} ({ago})"),
+            (true, Some(day)) => format!("Updated {day} at {time} ({ago})"),
+            (false, None) => format!("No new data since {time} ({ago})"),
+            (false, Some(day)) => format!("Last updated {day} at {time} ({ago})"),
+        },
     }
 }
 
@@ -92,19 +158,26 @@ pub(crate) fn last_read_github(
     read_at: LocalDateTime,
     elapsed: Duration,
     failure: Option<&str>,
+    locale: Locale,
 ) -> String {
     if let Some(failure) = failure {
-        return format!("{failure}, {}", data_age(elapsed));
+        return format!("{failure}, {}", data_age(elapsed, locale));
     }
-    let time = clock(read_at);
-    match day_before_time(now, read_at) {
-        None => format!("actualizado a las {time}"),
-        Some(day) => format!("actualizado {day} a las {time}"),
+    let time = clock(read_at, locale);
+    match (locale.language, day_before_time(now, read_at, locale)) {
+        (Language::Spanish, None) => format!("actualizado a las {time}"),
+        (Language::Spanish, Some(day)) => format!("actualizado {day} a las {time}"),
+        (Language::English, None) => format!("updated at {time}"),
+        (Language::English, Some(day)) => format!("updated {day} at {time}"),
     }
 }
 
-pub(crate) fn data_age(elapsed: Duration) -> String {
-    format!("dato de {}", ago(elapsed))
+pub(crate) fn data_age(elapsed: Duration, locale: Locale) -> String {
+    format!(
+        "{} {}",
+        locale.pick("dato de", "data from"),
+        ago(elapsed, locale)
+    )
 }
 
 pub(crate) fn percent(value: f64) -> String {
@@ -114,54 +187,68 @@ pub(crate) fn percent(value: f64) -> String {
     format!("{:.0}%", value.round())
 }
 
-pub(crate) fn month_name(month: u8) -> &'static str {
-    by_month(&MONTH_NAMES, month)
+pub(crate) fn month_name(month: u8, locale: Locale) -> &'static str {
+    by_month(locale.pick(&SPANISH_MONTHS, &ENGLISH_MONTHS), month)
 }
 
-pub(crate) fn month_short(month: u8) -> &'static str {
-    by_month(&MONTH_SHORT_NAMES, month)
+pub(crate) fn month_short(month: u8, locale: Locale) -> &'static str {
+    by_month(
+        locale.pick(&SPANISH_SHORT_MONTHS, &ENGLISH_SHORT_MONTHS),
+        month,
+    )
 }
 
-pub(crate) fn month_label(month: u8) -> &'static str {
-    by_month(&MONTH_LABELS, month)
+pub(crate) fn month_label(month: u8, locale: Locale) -> &'static str {
+    by_month(
+        locale.pick(&SPANISH_MONTH_LABELS, &ENGLISH_SHORT_MONTHS),
+        month,
+    )
 }
 
-const fn weekday_short_name(weekday: Weekday) -> &'static str {
+pub(crate) const fn weekday_short_name(weekday: Weekday, locale: Locale) -> &'static str {
     match weekday {
-        Weekday::Monday => "lun",
-        Weekday::Tuesday => "mar",
-        Weekday::Wednesday => "mié",
-        Weekday::Thursday => "jue",
-        Weekday::Friday => "vie",
-        Weekday::Saturday => "sáb",
-        Weekday::Sunday => "dom",
+        Weekday::Monday => locale.pick("lun", "Mon"),
+        Weekday::Tuesday => locale.pick("mar", "Tue"),
+        Weekday::Wednesday => locale.pick("mié", "Wed"),
+        Weekday::Thursday => locale.pick("jue", "Thu"),
+        Weekday::Friday => locale.pick("vie", "Fri"),
+        Weekday::Saturday => locale.pick("sáb", "Sat"),
+        Weekday::Sunday => locale.pick("dom", "Sun"),
     }
 }
 
-pub(crate) fn weekday_name(weekday: Weekday) -> &'static str {
+pub(crate) fn weekday_name(weekday: Weekday, locale: Locale) -> &'static str {
     match weekday {
-        Weekday::Monday => "lunes",
-        Weekday::Tuesday => "martes",
-        Weekday::Wednesday => "miércoles",
-        Weekday::Thursday => "jueves",
-        Weekday::Friday => "viernes",
-        Weekday::Saturday => "sábado",
-        Weekday::Sunday => "domingo",
+        Weekday::Monday => locale.pick("lunes", "Monday"),
+        Weekday::Tuesday => locale.pick("martes", "Tuesday"),
+        Weekday::Wednesday => locale.pick("miércoles", "Wednesday"),
+        Weekday::Thursday => locale.pick("jueves", "Thursday"),
+        Weekday::Friday => locale.pick("viernes", "Friday"),
+        Weekday::Saturday => locale.pick("sábado", "Saturday"),
+        Weekday::Sunday => locale.pick("domingo", "Sunday"),
     }
 }
 
-pub(crate) fn commits_this_month(month: u8) -> String {
-    format!("commits en {}", month_name(month))
+pub(crate) fn commits_this_month(month: u8, locale: Locale) -> String {
+    format!(
+        "commits {} {}",
+        locale.pick("en", "in"),
+        month_name(month, locale)
+    )
 }
 
-pub(crate) fn commits_this_month_short(month: u8) -> String {
-    format!("commits en {}", month_short(month))
+pub(crate) fn commits_this_month_short(month: u8, locale: Locale) -> String {
+    format!(
+        "commits {} {}",
+        locale.pick("en", "in"),
+        month_short(month, locale)
+    )
 }
 
-fn span(duration: Duration) -> String {
+fn span(duration: Duration, locale: Locale) -> String {
     let minutes = duration.as_secs() / 60;
     if minutes == 0 {
-        return "menos de 1 min".to_owned();
+        return locale.pick("menos de 1 min", "less than 1 min").to_owned();
     }
     if minutes < MINUTES_PER_HOUR {
         return format!("{minutes} min");
@@ -174,21 +261,26 @@ fn span(duration: Duration) -> String {
         };
     }
     match minutes / MINUTES_PER_DAY {
-        1 => "1 día".to_owned(),
-        days => format!("{days} días"),
+        1 => locale.pick("1 día", "1 day").to_owned(),
+        days => format!("{days} {}", locale.pick("días", "days")),
     }
 }
 
-fn day_before_time(now: LocalDateTime, at: LocalDateTime) -> Option<String> {
+fn day_before_time(now: LocalDateTime, at: LocalDateTime, locale: Locale) -> Option<String> {
     match at.days_until(now) {
         ..=0 => None,
-        1 => Some("ayer".to_owned()),
-        _ => Some(format!("el {}", date(at))),
+        1 => Some(locale.pick("ayer", "yesterday").to_owned()),
+        _ => Some(on_date(at, locale)),
     }
 }
 
-pub(crate) fn date(local: LocalDateTime) -> String {
-    format!("{} de {}", local.day(), month_name(local.month()))
+fn on_date(local: LocalDateTime, locale: Locale) -> String {
+    let day = local.day();
+    let month = month_name(local.month(), locale);
+    match locale.language {
+        Language::Spanish => format!("el {day} de {month}"),
+        Language::English => format!("on {month} {day}"),
+    }
 }
 
 fn by_month(names: &[&'static str; 12], month: u8) -> &'static str {
@@ -201,12 +293,12 @@ fn by_month(names: &[&'static str; 12], month: u8) -> &'static str {
 
 const BYTES_PER_GIGABYTE: u64 = 1024 * 1024 * 1024;
 
-pub(crate) fn gigabytes(bytes: u64) -> String {
+pub(crate) fn gigabytes(bytes: u64, locale: Locale) -> String {
     let tenths = bytes
         .saturating_mul(10)
         .saturating_add(BYTES_PER_GIGABYTE / 2)
         / BYTES_PER_GIGABYTE;
-    format!("{},{}", tenths / 10, tenths % 10)
+    format!("{}{}{}", tenths / 10, locale.pick(',', '.'), tenths % 10)
 }
 
 pub(crate) fn track_time(elapsed: Duration) -> String {
@@ -222,6 +314,7 @@ pub(crate) fn track_time(elapsed: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::{ENGLISH, SPANISH};
 
     fn at(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> LocalDateTime {
         LocalDateTime::at(year, month, day, hour, minute)
@@ -237,56 +330,71 @@ mod tests {
 
     #[test]
     fn clock_pads_hours_and_minutes_to_two_digits() {
-        assert_eq!(clock(at(2026, 12, 25, 19, 23)), "19:23");
-        assert_eq!(clock(at(2026, 12, 25, 9, 5)), "09:05");
-        assert_eq!(clock(at(2026, 12, 25, 0, 0)), "00:00");
-        assert_eq!(clock(at(2026, 12, 25, 23, 59)), "23:59");
+        assert_eq!(clock(at(2026, 12, 25, 19, 23), SPANISH), "19:23");
+        assert_eq!(clock(at(2026, 12, 25, 9, 5), SPANISH), "09:05");
+        assert_eq!(clock(at(2026, 12, 25, 0, 0), SPANISH), "00:00");
+        assert_eq!(clock(at(2026, 12, 25, 23, 59), SPANISH), "23:59");
     }
 
     #[test]
     fn ago_under_a_minute_says_less_than_one_minute() {
-        assert_eq!(ago(Duration::ZERO), "hace menos de 1 min");
-        assert_eq!(ago(Duration::from_secs(59)), "hace menos de 1 min");
+        assert_eq!(ago(Duration::ZERO, SPANISH), "hace menos de 1 min");
+        assert_eq!(ago(Duration::from_secs(59), SPANISH), "hace menos de 1 min");
     }
 
     #[test]
     fn ago_counts_whole_minutes() {
-        assert_eq!(ago(Duration::from_secs(60)), "hace 1 min");
-        assert_eq!(ago(Duration::from_secs(119)), "hace 1 min");
-        assert_eq!(ago(minutes(12)), "hace 12 min");
-        assert_eq!(ago(minutes(59)), "hace 59 min");
-        assert_eq!(ago(Duration::from_secs(60 * 60 - 1)), "hace 59 min");
+        assert_eq!(ago(Duration::from_secs(60), SPANISH), "hace 1 min");
+        assert_eq!(ago(Duration::from_secs(119), SPANISH), "hace 1 min");
+        assert_eq!(ago(minutes(12), SPANISH), "hace 12 min");
+        assert_eq!(ago(minutes(59), SPANISH), "hace 59 min");
+        assert_eq!(
+            ago(Duration::from_secs(60 * 60 - 1), SPANISH),
+            "hace 59 min"
+        );
     }
 
     #[test]
     fn ago_switches_to_hours_at_sixty_minutes() {
-        assert_eq!(ago(minutes(60)), "hace 1 h");
-        assert_eq!(ago(minutes(61)), "hace 1 h 1 min");
-        assert_eq!(ago(hours_and_minutes(2, 21)), "hace 2 h 21 min");
-        assert_eq!(ago(Duration::from_hours(2)), "hace 2 h");
-        assert_eq!(ago(hours_and_minutes(23, 59)), "hace 23 h 59 min");
+        assert_eq!(ago(minutes(60), SPANISH), "hace 1 h");
+        assert_eq!(ago(minutes(61), SPANISH), "hace 1 h 1 min");
+        assert_eq!(ago(hours_and_minutes(2, 21), SPANISH), "hace 2 h 21 min");
+        assert_eq!(ago(Duration::from_hours(2), SPANISH), "hace 2 h");
+        assert_eq!(ago(hours_and_minutes(23, 59), SPANISH), "hace 23 h 59 min");
     }
 
     #[test]
     fn ago_switches_to_days_at_twenty_four_hours() {
-        assert_eq!(ago(Duration::from_hours(24)), "hace 1 día");
-        assert_eq!(ago(hours_and_minutes(47, 59)), "hace 1 día");
-        assert_eq!(ago(Duration::from_hours(48)), "hace 2 días");
-        assert_eq!(ago(Duration::from_hours(72)), "hace 3 días");
+        assert_eq!(ago(Duration::from_hours(24), SPANISH), "hace 1 día");
+        assert_eq!(ago(hours_and_minutes(47, 59), SPANISH), "hace 1 día");
+        assert_eq!(ago(Duration::from_hours(48), SPANISH), "hace 2 días");
+        assert_eq!(ago(Duration::from_hours(72), SPANISH), "hace 3 días");
     }
 
     #[test]
     fn within_uses_the_same_units_as_ago() {
-        assert_eq!(within(Duration::from_secs(30)), "dentro de menos de 1 min");
-        assert_eq!(within(minutes(1)), "dentro de 1 min");
-        assert_eq!(within(minutes(45)), "dentro de 45 min");
-        assert_eq!(within(minutes(59)), "dentro de 59 min");
-        assert_eq!(within(minutes(60)), "dentro de 1 h");
-        assert_eq!(within(hours_and_minutes(1, 11)), "dentro de 1 h 11 min");
-        assert_eq!(within(Duration::from_hours(2)), "dentro de 2 h");
-        assert_eq!(within(hours_and_minutes(23, 59)), "dentro de 23 h 59 min");
-        assert_eq!(within(Duration::from_hours(24)), "dentro de 1 día");
-        assert_eq!(within(Duration::from_hours(48)), "dentro de 2 días");
+        assert_eq!(
+            within(Duration::from_secs(30), SPANISH),
+            "dentro de menos de 1 min"
+        );
+        assert_eq!(within(minutes(1), SPANISH), "dentro de 1 min");
+        assert_eq!(within(minutes(45), SPANISH), "dentro de 45 min");
+        assert_eq!(within(minutes(59), SPANISH), "dentro de 59 min");
+        assert_eq!(within(minutes(60), SPANISH), "dentro de 1 h");
+        assert_eq!(
+            within(hours_and_minutes(1, 11), SPANISH),
+            "dentro de 1 h 11 min"
+        );
+        assert_eq!(within(Duration::from_hours(2), SPANISH), "dentro de 2 h");
+        assert_eq!(
+            within(hours_and_minutes(23, 59), SPANISH),
+            "dentro de 23 h 59 min"
+        );
+        assert_eq!(within(Duration::from_hours(24), SPANISH), "dentro de 1 día");
+        assert_eq!(
+            within(Duration::from_hours(48), SPANISH),
+            "dentro de 2 días"
+        );
     }
 
     #[test]
@@ -294,7 +402,7 @@ mod tests {
         let now = at(2026, 12, 25, 19, 23);
         let reset = at(2026, 12, 25, 20, 34);
         assert_eq!(
-            reset_text(now, reset, hours_and_minutes(1, 11)),
+            reset_text(now, reset, hours_and_minutes(1, 11), SPANISH),
             "Se reinicia a las 20:34, dentro de 1 h 11 min"
         );
     }
@@ -304,7 +412,7 @@ mod tests {
         let now = at(2026, 12, 25, 23, 50);
         let reset = at(2026, 12, 25, 23, 59);
         assert_eq!(
-            reset_text(now, reset, minutes(9)),
+            reset_text(now, reset, minutes(9), SPANISH),
             "Se reinicia a las 23:59, dentro de 9 min"
         );
     }
@@ -314,12 +422,12 @@ mod tests {
         let now = at(2026, 12, 25, 23, 59);
         let reset = at(2026, 12, 26, 0, 1);
         assert_eq!(
-            reset_text(now, reset, minutes(2)),
+            reset_text(now, reset, minutes(2), SPANISH),
             "Se reinicia mañana a las 00:01"
         );
         let reset = at(2026, 12, 26, 9, 0);
         assert_eq!(
-            reset_text(now, reset, hours_and_minutes(9, 1)),
+            reset_text(now, reset, hours_and_minutes(9, 1), SPANISH),
             "Se reinicia mañana a las 09:00"
         );
     }
@@ -329,7 +437,7 @@ mod tests {
         let now = at(2026, 12, 31, 22, 0);
         let reset = at(2027, 1, 1, 9, 0);
         assert_eq!(
-            reset_text(now, reset, Duration::from_hours(11)),
+            reset_text(now, reset, Duration::from_hours(11), SPANISH),
             "Se reinicia mañana a las 09:00"
         );
     }
@@ -339,12 +447,12 @@ mod tests {
         let friday = at(2026, 12, 25, 19, 23);
         let sunday = at(2026, 12, 27, 0, 35);
         assert_eq!(
-            reset_text(friday, sunday, hours_and_minutes(29, 12)),
+            reset_text(friday, sunday, hours_and_minutes(29, 12), SPANISH),
             "Se reinicia el domingo a las 00:35"
         );
         let thursday = at(2026, 12, 31, 8, 0);
         assert_eq!(
-            reset_text(friday, thursday, Duration::from_hours(132)),
+            reset_text(friday, thursday, Duration::from_hours(132), SPANISH),
             "Se reinicia el jueves a las 08:00"
         );
     }
@@ -354,12 +462,12 @@ mod tests {
         let friday = at(2026, 12, 25, 19, 23);
         let next_friday = at(2027, 1, 1, 9, 0);
         assert_eq!(
-            reset_text(friday, next_friday, Duration::from_hours(158)),
+            reset_text(friday, next_friday, Duration::from_hours(158), SPANISH),
             "Se reinicia el 1 de enero a las 09:00"
         );
         let later = at(2027, 1, 3, 9, 0);
         assert_eq!(
-            reset_text(friday, later, Duration::from_hours(206)),
+            reset_text(friday, later, Duration::from_hours(206), SPANISH),
             "Se reinicia el 3 de enero a las 09:00"
         );
     }
@@ -369,11 +477,11 @@ mod tests {
         let now = at(2026, 12, 25, 19, 24);
         let read_at = at(2026, 12, 25, 19, 23);
         assert_eq!(
-            updated_text(now, read_at, minutes(1), true),
+            updated_text(now, read_at, minutes(1), true, SPANISH),
             "Actualizado a las 19:23 (hace 1 min)"
         );
         assert_eq!(
-            updated_text(now, read_at, Duration::from_secs(20), true),
+            updated_text(now, read_at, Duration::from_secs(20), true, SPANISH),
             "Actualizado a las 19:23 (hace menos de 1 min)"
         );
     }
@@ -383,7 +491,7 @@ mod tests {
         let now = at(2026, 12, 25, 19, 23);
         let read_at = at(2026, 12, 25, 17, 2);
         assert_eq!(
-            updated_text(now, read_at, hours_and_minutes(2, 21), false),
+            updated_text(now, read_at, hours_and_minutes(2, 21), false, SPANISH),
             "Sin datos nuevos desde las 17:02 (hace 2 h 21 min)"
         );
     }
@@ -393,11 +501,11 @@ mod tests {
         let now = at(2026, 12, 26, 13, 5);
         let read_at = at(2026, 12, 25, 17, 2);
         assert_eq!(
-            updated_text(now, read_at, hours_and_minutes(20, 3), false),
+            updated_text(now, read_at, hours_and_minutes(20, 3), false, SPANISH),
             "Sin datos nuevos desde ayer a las 17:02 (hace 20 h 3 min)"
         );
         assert_eq!(
-            updated_text(now, read_at, hours_and_minutes(20, 3), true),
+            updated_text(now, read_at, hours_and_minutes(20, 3), true, SPANISH),
             "Actualizado ayer a las 17:02 (hace 20 h 3 min)"
         );
     }
@@ -407,7 +515,7 @@ mod tests {
         let now = at(2027, 1, 1, 0, 10);
         let read_at = at(2026, 12, 31, 23, 55);
         assert_eq!(
-            updated_text(now, read_at, minutes(15), true),
+            updated_text(now, read_at, minutes(15), true, SPANISH),
             "Actualizado ayer a las 23:55 (hace 15 min)"
         );
     }
@@ -417,11 +525,11 @@ mod tests {
         let now = at(2027, 1, 7, 18, 0);
         let read_at = at(2027, 1, 3, 17, 2);
         assert_eq!(
-            updated_text(now, read_at, hours_and_minutes(96, 58), false),
+            updated_text(now, read_at, hours_and_minutes(96, 58), false, SPANISH),
             "Sin datos nuevos desde el 3 de enero a las 17:02 (hace 4 días)"
         );
         assert_eq!(
-            updated_text(now, read_at, hours_and_minutes(96, 58), true),
+            updated_text(now, read_at, hours_and_minutes(96, 58), true, SPANISH),
             "Actualizado el 3 de enero a las 17:02 (hace 4 días)"
         );
     }
@@ -431,7 +539,7 @@ mod tests {
         let now = at(2026, 12, 25, 23, 59);
         let read_at = at(2026, 12, 26, 0, 1);
         assert_eq!(
-            updated_text(now, read_at, Duration::ZERO, true),
+            updated_text(now, read_at, Duration::ZERO, true, SPANISH),
             "Actualizado a las 00:01 (hace menos de 1 min)"
         );
     }
@@ -440,7 +548,7 @@ mod tests {
     fn github_online_gives_the_read_time() {
         let now = at(2026, 12, 25, 19, 23);
         assert_eq!(
-            last_read_github(now, at(2026, 12, 25, 19, 20), minutes(3), None),
+            last_read_github(now, at(2026, 12, 25, 19, 20), minutes(3), None, SPANISH),
             "actualizado a las 19:20"
         );
         assert_eq!(
@@ -448,12 +556,19 @@ mod tests {
                 now,
                 at(2026, 12, 24, 22, 10),
                 hours_and_minutes(21, 13),
-                None
+                None,
+                SPANISH
             ),
             "actualizado ayer a las 22:10"
         );
         assert_eq!(
-            last_read_github(now, at(2026, 12, 20, 9, 0), Duration::from_hours(130), None),
+            last_read_github(
+                now,
+                at(2026, 12, 20, 9, 0),
+                Duration::from_hours(130),
+                None,
+                SPANISH
+            ),
             "actualizado el 20 de diciembre a las 09:00"
         );
     }
@@ -463,11 +578,23 @@ mod tests {
         let now = at(2026, 12, 25, 19, 23);
         let read_at = at(2026, 12, 25, 17, 23);
         assert_eq!(
-            last_read_github(now, read_at, Duration::from_hours(2), Some("sin conexión")),
+            last_read_github(
+                now,
+                read_at,
+                Duration::from_hours(2),
+                Some("sin conexión"),
+                SPANISH
+            ),
             "sin conexión, dato de hace 2 h"
         );
         assert_eq!(
-            last_read_github(now, read_at, Duration::from_secs(10), Some("sin conexión")),
+            last_read_github(
+                now,
+                read_at,
+                Duration::from_secs(10),
+                Some("sin conexión"),
+                SPANISH
+            ),
             "sin conexión, dato de hace menos de 1 min"
         );
     }
@@ -508,31 +635,31 @@ mod tests {
             ("diciembre", "dic.", "dic"),
         ];
         for (month, (name, short, label)) in (1_u8..).zip(expected) {
-            assert_eq!(month_name(month), name);
-            assert_eq!(month_short(month), short);
-            assert_eq!(month_label(month), label);
+            assert_eq!(month_name(month, SPANISH), name);
+            assert_eq!(month_short(month, SPANISH), short);
+            assert_eq!(month_label(month, SPANISH), label);
         }
     }
 
     #[test]
     fn invalid_months_have_no_name() {
         for month in [0, 13, u8::MAX] {
-            assert_eq!(month_name(month), "");
-            assert_eq!(month_short(month), "");
-            assert_eq!(month_label(month), "");
+            assert_eq!(month_name(month, SPANISH), "");
+            assert_eq!(month_short(month, SPANISH), "");
+            assert_eq!(month_label(month, SPANISH), "");
         }
     }
 
     #[test]
     fn short_dates_name_the_weekday_day_and_month() {
-        assert_eq!(short_date(at(2026, 12, 26, 18, 13)), "sáb 26 dic");
-        assert_eq!(short_date(at(2026, 3, 4, 9, 0)), "mié 4 mar");
+        assert_eq!(short_date(at(2026, 12, 26, 18, 13), SPANISH), "sáb 26 dic");
+        assert_eq!(short_date(at(2026, 3, 4, 9, 0), SPANISH), "mié 4 mar");
     }
 
     #[test]
     fn weekday_names_are_lowercase_spanish() {
         let names: Vec<&str> = (21..=27)
-            .map(|day| weekday_name(at(2026, 12, day, 12, 0).weekday()))
+            .map(|day| weekday_name(at(2026, 12, day, 12, 0).weekday(), SPANISH))
             .collect();
         assert_eq!(
             names,
@@ -550,17 +677,91 @@ mod tests {
 
     #[test]
     fn commits_this_month_in_long_and_short_form() {
-        assert_eq!(commits_this_month(12), "commits en diciembre");
-        assert_eq!(commits_this_month_short(12), "commits en dic.");
-        assert_eq!(commits_this_month(5), "commits en mayo");
-        assert_eq!(commits_this_month_short(5), "commits en may.");
+        assert_eq!(commits_this_month(12, SPANISH), "commits en diciembre");
+        assert_eq!(commits_this_month_short(12, SPANISH), "commits en dic.");
+        assert_eq!(commits_this_month(5, SPANISH), "commits en mayo");
+        assert_eq!(commits_this_month_short(5, SPANISH), "commits en may.");
     }
 
     #[test]
     fn sizes_use_one_decimal_with_a_comma() {
-        assert_eq!(gigabytes(14_818_667_315), "13,8");
-        assert_eq!(gigabytes(0), "0,0");
-        assert_eq!(gigabytes(34_359_738_368), "32,0");
+        assert_eq!(gigabytes(14_818_667_315, SPANISH), "13,8");
+        assert_eq!(gigabytes(0, SPANISH), "0,0");
+        assert_eq!(gigabytes(34_359_738_368, SPANISH), "32,0");
+    }
+
+    #[test]
+    fn english_dates_put_the_month_first() {
+        assert_eq!(short_date(at(2026, 12, 26, 18, 13), ENGLISH), "Sat, Dec 26");
+        assert_eq!(on_date(at(2027, 1, 3, 9, 0), ENGLISH), "on January 3");
+    }
+
+    #[test]
+    fn a_clock_of_twelve_hours_names_the_half_of_the_day() {
+        let shown = [(0, 5), (9, 5), (12, 0), (23, 59)]
+            .map(|(hour, minute)| clock(at(2026, 12, 25, hour, minute), ENGLISH));
+        assert_eq!(shown, ["12:05 AM", "9:05 AM", "12:00 PM", "11:59 PM"]);
+        let spanish = Locale {
+            hours: Hours::Twelve,
+            ..SPANISH
+        };
+        assert_eq!(clock(at(2026, 12, 25, 15, 54), spanish), "3:54 p. m.");
+    }
+
+    #[test]
+    fn resets_in_english() {
+        let now = at(2026, 12, 25, 19, 23);
+        let text = |reset, left| reset_text(now, reset, left, ENGLISH);
+        assert_eq!(
+            text(at(2026, 12, 25, 20, 34), hours_and_minutes(1, 11)),
+            "Resets at 8:34 PM, in 1 h 11 min"
+        );
+        assert_eq!(
+            text(at(2026, 12, 26, 9, 0), Duration::from_hours(14)),
+            "Resets tomorrow at 9:00 AM"
+        );
+        assert_eq!(
+            text(at(2026, 12, 27, 0, 35), Duration::from_hours(29)),
+            "Resets on Sunday at 12:35 AM"
+        );
+        assert_eq!(
+            text(at(2027, 1, 3, 9, 0), Duration::from_hours(206)),
+            "Resets on January 3 at 9:00 AM"
+        );
+    }
+
+    #[test]
+    fn the_age_of_a_reading_in_english() {
+        let now = at(2027, 1, 7, 18, 0);
+        let text = |read_at, elapsed, fresh| updated_text(now, read_at, elapsed, fresh, ENGLISH);
+        let today = at(2027, 1, 7, 17, 48);
+        assert_eq!(
+            text(today, minutes(12), true),
+            "Updated at 5:48 PM (12 min ago)"
+        );
+        assert_eq!(
+            text(today, minutes(12), false),
+            "No new data since 5:48 PM (12 min ago)"
+        );
+        let yesterday = at(2027, 1, 6, 17, 2);
+        assert_eq!(
+            text(yesterday, Duration::from_hours(24), true),
+            "Updated yesterday at 5:02 PM (1 day ago)"
+        );
+        let older = at(2027, 1, 3, 17, 2);
+        assert_eq!(
+            text(older, hours_and_minutes(96, 58), false),
+            "Last updated on January 3 at 5:02 PM (4 days ago)"
+        );
+        assert_eq!(
+            last_read_github(now, today, Duration::from_secs(9), Some("offline"), ENGLISH),
+            "offline, data from less than 1 min ago"
+        );
+    }
+
+    #[test]
+    fn english_sizes_use_a_point() {
+        assert_eq!(gigabytes(14_818_667_315, ENGLISH), "13.8");
     }
 
     #[test]

@@ -1,9 +1,10 @@
 use refined_windows_core::accessibility::Label;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{
-    Action, Area, HitArea, Point, Scene, Shape, TextMetrics, Weight,
+    Action, Area, Color, HitArea, Point, Scene, Shape, TextMetrics, Weight,
 };
 
+use crate::language::{Language, LanguageChoice, Locale};
 use crate::panel_scenes::Column;
 use crate::theme::{Palette, style};
 
@@ -20,14 +21,26 @@ const KNOB_INSET: f32 = 2.0;
 const CHIP_PADDING_X: f32 = 8.0;
 const CHIP_HEIGHT: f32 = 22.0;
 const CHIP_FILL_ALPHA: u8 = 26;
-const STARTUP_BLOCKED_NOTE: [&str; 2] = [
-    "Windows lo tiene desactivado. Actívalo en",
-    "Configuración > Aplicaciones > Inicio.",
+const STARTUP_BLOCKED_NOTE: [[&str; 2]; 2] = [
+    [
+        "Windows lo tiene desactivado. Actívalo en",
+        "Configuración > Aplicaciones > Inicio.",
+    ],
+    [
+        "Windows has it turned off. Turn it on in",
+        "Settings > Apps > Startup.",
+    ],
 ];
 
-const NOTIFICATIONS_DENIED_NOTE: [&str; 2] = [
-    "Windows no deja leerlas. Actívalo en Configuración >",
-    "Privacidad y seguridad > Notificaciones.",
+const NOTIFICATIONS_DENIED_NOTE: [[&str; 2]; 2] = [
+    [
+        "Windows no deja leerlas. Actívalo en Configuración >",
+        "Privacidad y seguridad > Notificaciones.",
+    ],
+    [
+        "Windows does not let the app read them. Turn it on in",
+        "Settings > Privacy & security > Notifications.",
+    ],
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +57,7 @@ pub(crate) struct SettingsPanel {
     pub(crate) count_notifications: bool,
     pub(crate) notifications_denied: bool,
     pub(crate) pills: Vec<PillSwitch>,
+    pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
     pub(crate) hotkey_state: HotkeyState,
     pub(crate) problems: Vec<&'static str>,
@@ -68,6 +82,7 @@ pub(crate) fn settings_panel(
     panel: &SettingsPanel,
     palette: &Palette,
     metrics: &dyn TextMetrics,
+    locale: Locale,
 ) -> Scene {
     let mut column = Column::new(
         metrics,
@@ -76,55 +91,67 @@ pub(crate) fn settings_panel(
         PADDING_X,
         PADDING_TOP,
     );
-    column.line("Ajustes", style(15.0, Weight::Semibold, palette.text()));
+    column.line(
+        locale.pick("Ajustes", "Settings"),
+        style(15.0, Weight::Semibold, palette.text()),
+    );
     for problem in &panel.problems {
         column.line(problem, style(11.0, Weight::Regular, palette.amber_text));
     }
     column.gap(8.0);
     switch_row(
         &mut column,
-        "Iniciar con Windows",
+        locale.pick("Iniciar con Windows", "Start with Windows"),
         panel.start_with_windows,
         Preference::StartWithWindows,
     );
     if panel.startup_blocked {
-        warn(&mut column, &STARTUP_BLOCKED_NOTE, palette);
+        let [spanish, english] = STARTUP_BLOCKED_NOTE;
+        warn(&mut column, &locale.pick(spanish, english), palette);
     }
     switch_row(
         &mut column,
-        "Avisar al pasar del 80 % de uso",
+        locale.pick("Avisar al pasar del 80 % de uso", "Warn me above 80% usage"),
         panel.usage_alerts,
         Preference::UsageAlerts,
     );
     switch_row(
         &mut column,
-        "Barra de tareas propia",
+        locale.pick("Barra de tareas propia", "Replace the Windows taskbar"),
         panel.own_taskbar,
         Preference::OwnTaskbar,
     );
     if panel.own_taskbar {
         switch_row(
             &mut column,
-            "Islas cuando ninguna ventana toca la barra",
+            locale.pick(
+                "Islas cuando ninguna ventana toca la barra",
+                "Islands when no window touches the bar",
+            ),
             panel.taskbar_islands,
             Preference::TaskbarIslands,
         );
         switch_row(
             &mut column,
-            "Contar las notificaciones junto al reloj",
+            locale.pick(
+                "Contar las notificaciones junto al reloj",
+                "Count notifications next to the clock",
+            ),
             panel.count_notifications,
             Preference::CountNotifications,
         );
         if panel.notifications_denied {
-            warn(&mut column, &NOTIFICATIONS_DENIED_NOTE, palette);
+            let [spanish, english] = NOTIFICATIONS_DENIED_NOTE;
+            warn(&mut column, &locale.pick(spanish, english), palette);
         }
     }
-    hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state);
+    language_row(&mut column, panel.language, locale);
+    hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state, locale);
     column.gap(SECTION_GAP);
     column.divider();
     column.gap(SECTION_GAP);
     column.line(
-        "Píldoras",
+        locale.pick("Píldoras", "Pills"),
         style(11.0, Weight::Semibold, palette.secondary()),
     );
     column.gap(2.0);
@@ -142,7 +169,11 @@ pub(crate) fn settings_panel(
     column.gap(SECTION_GAP);
     column.divider();
     column.gap(4.0);
-    action_row(&mut column, "Salir de Refined Windows", Action::Quit);
+    action_row(
+        &mut column,
+        locale.pick("Salir de Refined Windows", "Quit Refined Windows"),
+        Action::Quit,
+    );
     column.into_scene(SETTINGS_PANEL_WIDTH, PADDING_BOTTOM)
 }
 
@@ -193,16 +224,72 @@ fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Prefer
     finish_row(column, top, Action::Toggle(preference));
 }
 
-fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState) {
+fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState, locale: Locale) {
     let palette = column.palette;
     let top = column.y;
-    row_label(column, "Atajo de teclado", top);
+    row_label(
+        column,
+        locale.pick("Atajo de teclado", "Keyboard shortcut"),
+        top,
+    );
     let (chip_text, chip_color) = match state {
-        HotkeyState::Recording => ("Pulsa la combinación", palette.amber_text),
+        HotkeyState::Recording => (
+            locale.pick("Pulsa la combinación", "Press the keys"),
+            palette.amber_text,
+        ),
         HotkeyState::Idle | HotkeyState::Failed(_) => (hotkey, palette.text()),
     };
-    let chip_style = style(12.0, Weight::Semibold, chip_color);
-    let size = column.measure(chip_text, chip_style);
+    chip(column, chip_text, chip_color, top);
+    finish_row(column, top, Action::RecordHotkey);
+    let (note, color) = match state {
+        HotkeyState::Idle => (
+            locale
+                .pick(
+                    "Abre el primer panel. Púlsalo para cambiarlo.",
+                    "Opens the first panel. Click it to change it.",
+                )
+                .to_owned(),
+            palette.secondary(),
+        ),
+        HotkeyState::Recording => (
+            locale
+                .pick("Esc para cancelar.", "Esc to cancel.")
+                .to_owned(),
+            palette.secondary(),
+        ),
+        HotkeyState::Failed(tried) => (
+            match locale.language {
+                Language::Spanish => {
+                    format!("No se pudo usar {tried}. Puede que otra aplicación ya lo use.")
+                }
+                Language::English => {
+                    format!("{tried} could not be used. Another app may be using it.")
+                }
+            },
+            palette.amber_text,
+        ),
+    };
+    column.line(&note, style(11.0, Weight::Regular, color));
+}
+
+fn language_row(column: &mut Column<'_>, choice: LanguageChoice, locale: Locale) {
+    let top = column.y;
+    let label = locale.pick("Idioma", "Language");
+    let name = choice.name(locale);
+    row_label(column, label, top);
+    chip(column, name, column.palette.text(), top);
+    column.labels.push(Label {
+        area: row_area(column, top),
+        text: format!("{label}: {name}"),
+        checked: None,
+    });
+    finish_row(column, top, Action::Toggle(Preference::Language));
+}
+
+fn chip(column: &mut Column<'_>, text: &str, color: Color, top: f32) {
+    let palette = column.palette;
+    let chip_style = style(12.0, Weight::Semibold, color);
+    let size = column.measure(text, chip_style);
     let chip = Area::new(
         column.right - size.width - 2.0 * CHIP_PADDING_X,
         top + (ROW_HEIGHT - CHIP_HEIGHT) / 2.0,
@@ -215,23 +302,10 @@ fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState) {
             x: chip.left + CHIP_PADDING_X,
             y: chip.top + (CHIP_HEIGHT - size.height) / 2.0,
         },
-        text: chip_text.to_owned(),
+        text: text.to_owned(),
         style: chip_style,
         max_width: None,
     });
-    finish_row(column, top, Action::RecordHotkey);
-    let (note, color) = match state {
-        HotkeyState::Idle => (
-            "Abre el primer panel. Púlsalo para cambiarlo.".to_owned(),
-            palette.secondary(),
-        ),
-        HotkeyState::Recording => ("Esc para cancelar.".to_owned(), palette.secondary()),
-        HotkeyState::Failed(tried) => (
-            format!("No se pudo usar {tried}. Puede que otra aplicación ya lo use."),
-            palette.amber_text,
-        ),
-    };
-    column.line(&note, style(11.0, Weight::Regular, color));
 }
 
 fn action_row(column: &mut Column<'_>, label: &str, action: Action) {
@@ -276,9 +350,8 @@ fn finish_row(column: &mut Column<'_>, top: f32, action: Action) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
-    use refined_windows_core::scene::Color;
-
     use crate::theme::MINT;
 
     fn panel(state: HotkeyState) -> SettingsPanel {
@@ -304,6 +377,7 @@ mod tests {
                     notes: Vec::new(),
                 },
             ],
+            language: LanguageChoice::Automatic,
             hotkey: "Ctrl+Alt+B".to_owned(),
             hotkey_state: state,
             problems: vec!["No se han podido guardar los ajustes"],
@@ -323,7 +397,12 @@ mod tests {
 
     #[test]
     fn every_row_has_its_action_in_order() {
-        let scene = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
+        let scene = settings_panel(
+            &panel(HotkeyState::Idle),
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
         let actions: Vec<&Action> = scene.hits.iter().map(|hit| &hit.action).collect();
         assert_eq!(
             actions,
@@ -331,6 +410,7 @@ mod tests {
                 &Action::Toggle(Preference::StartWithWindows),
                 &Action::Toggle(Preference::UsageAlerts),
                 &Action::Toggle(Preference::OwnTaskbar),
+                &Action::Toggle(Preference::Language),
                 &Action::RecordHotkey,
                 &Action::Toggle(Preference::ShowPill(0)),
                 &Action::Toggle(Preference::ShowPill(1)),
@@ -341,7 +421,12 @@ mod tests {
 
     #[test]
     fn problems_and_missing_data_are_explained() {
-        let scene = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
+        let scene = settings_panel(
+            &panel(HotkeyState::Idle),
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
         assert!(texts(&scene).contains(&"No se han podido guardar los ajustes"));
         assert!(texts(&scene).contains(&"Sin datos: falta GitHub CLI (gh)"));
     }
@@ -350,7 +435,7 @@ mod tests {
     fn a_blocked_startup_says_where_to_turn_it_on() {
         let mut state = panel(HotkeyState::Idle);
         let explained = |state: &SettingsPanel| {
-            let scene = settings_panel(state, &Palette::dark(), &FixedWidthText);
+            let scene = settings_panel(state, &Palette::dark(), &FixedWidthText, SPANISH);
             texts(&scene).contains(&"Configuración > Aplicaciones > Inicio.")
         };
         assert!(!explained(&state));
@@ -360,7 +445,12 @@ mod tests {
 
     #[test]
     fn rows_do_not_overlap() {
-        let scene = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
+        let scene = settings_panel(
+            &panel(HotkeyState::Idle),
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
         for pair in scene.hits.windows(2) {
             assert!(pair[0].area.top + pair[0].area.height <= pair[1].area.top);
         }
@@ -371,7 +461,12 @@ mod tests {
     #[test]
     fn switches_show_their_state() {
         let dark = Palette::dark();
-        let scene = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
+        let scene = settings_panel(
+            &panel(HotkeyState::Idle),
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
         let tracks: Vec<Color> = scene
             .shapes
             .iter()
@@ -396,8 +491,13 @@ mod tests {
                 notifications_denied,
                 ..panel(HotkeyState::Idle)
             };
-            texts(&settings_panel(&panel, &Palette::dark(), &FixedWidthText))
-                .contains(&NOTIFICATIONS_DENIED_NOTE[0])
+            texts(&settings_panel(
+                &panel,
+                &Palette::dark(),
+                &FixedWidthText,
+                SPANISH,
+            ))
+            .contains(&NOTIFICATIONS_DENIED_NOTE[0][0])
         };
         assert!(explained(true, true));
         assert!(!explained(true, false));
@@ -416,24 +516,32 @@ mod tests {
         assert!(!islands(&settings_panel(
             &state,
             &Palette::dark(),
-            &FixedWidthText
+            &FixedWidthText,
+            SPANISH
         )));
         state.own_taskbar = true;
         assert!(islands(&settings_panel(
             &state,
             &Palette::dark(),
-            &FixedWidthText
+            &FixedWidthText,
+            SPANISH
         )));
     }
 
     #[test]
     fn the_hotkey_row_follows_the_recording_state() {
-        let idle = settings_panel(&panel(HotkeyState::Idle), &Palette::dark(), &FixedWidthText);
+        let idle = settings_panel(
+            &panel(HotkeyState::Idle),
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
         assert!(texts(&idle).contains(&"Ctrl+Alt+B"));
         let recording = settings_panel(
             &panel(HotkeyState::Recording),
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert!(texts(&recording).contains(&"Pulsa la combinación"));
         assert!(texts(&recording).contains(&"Esc para cancelar."));
@@ -441,6 +549,7 @@ mod tests {
             &panel(HotkeyState::Failed("Ctrl+Alt+X".to_owned())),
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert!(
             texts(&failed)

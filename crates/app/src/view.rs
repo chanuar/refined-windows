@@ -15,7 +15,7 @@ use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{Action, Color, ColorMode, Point, Scene, TextMetrics};
 use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{Percent, UsageLimits, UsageWindow, WindowState};
-use refined_windows_shell::{PillView, Pills, Presenter};
+use refined_windows_shell::{PillView, Pills, Presenter, WindowNames};
 use refined_windows_sources::github::{
     CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList, RunConclusion,
     WorkflowRun,
@@ -30,6 +30,7 @@ use crate::format;
 use crate::github_panel::{
     GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
 };
+use crate::language::{Language, Locale};
 use crate::local_time::{LocalDateTime, calendar_date, to_local};
 use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
@@ -63,8 +64,6 @@ const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
 const PLAYBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 const IMPORT_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
-const DOCK_NAME: &str = "Barra de tareas";
-const STATUS_NAME: &str = "Reloj y estado";
 const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const MINI_GRID_WEEKS: usize = 8;
 const MIN_WEEKS_FOR_FIRST_MONTH: usize = 3;
@@ -73,18 +72,43 @@ const EPOCH_WEEKDAY_FROM_SUNDAY: i64 = 4;
 const PULLS_URL: &str = "https://github.com/pulls";
 const REVIEWS_URL: &str = "https://github.com/pulls/review-requested";
 const NO_CHECKS_ALPHA: u8 = 89;
-const CLAUDE_ORIGIN: &str = "Llegan desde Claude Code o la app de Claude";
-const NONE_IN_RECENT_REPOSITORIES: &str = "Ninguna en 7 días en tus repos recientes";
 const FIVE_HOURS: std::time::Duration = std::time::Duration::from_hours(5);
 const DAY: std::time::Duration = std::time::Duration::from_hours(24);
 const HALF_DAY: std::time::Duration = std::time::Duration::from_hours(12);
 
-const PILL_SWITCHES: [(usize, &str, &str); 4] = [
-    (GITHUB_PILL, "github", "GitHub"),
-    (LIMITS_PILL, "limits", "Límites de Codex y Claude"),
-    (SYSTEM_PILL, "system", "Sistema"),
-    (MEDIA_PILL, "media", "Música"),
+const PILL_SWITCHES: [PillText; 4] = [
+    PillText {
+        pill: GITHUB_PILL,
+        id: "github",
+        spanish: "GitHub",
+        english: "GitHub",
+    },
+    PillText {
+        pill: LIMITS_PILL,
+        id: "limits",
+        spanish: "Límites de Codex y Claude",
+        english: "Codex and Claude limits",
+    },
+    PillText {
+        pill: SYSTEM_PILL,
+        id: "system",
+        spanish: "Sistema",
+        english: "System",
+    },
+    PillText {
+        pill: MEDIA_PILL,
+        id: "media",
+        spanish: "Música",
+        english: "Music",
+    },
 ];
+
+struct PillText {
+    pill: usize,
+    id: &'static str,
+    spanish: &'static str,
+    english: &'static str,
+}
 
 type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
 type StartTaskbarReader = Box<dyn Fn() -> Option<TaskbarReader>>;
@@ -127,6 +151,7 @@ pub(crate) struct AppPresenter<C> {
     save_report: SaveReport,
     save_reports: Option<Receiver<SaveReport>>,
     startup_is_blocked: fn() -> bool,
+    windows_locale: Locale,
     palette: Palette,
 }
 
@@ -136,6 +161,7 @@ impl<C: Clock> AppPresenter<C> {
         clock: C,
         settings: Settings,
         saver: Sender<Settings>,
+        windows_locale: Locale,
     ) -> Self {
         Self {
             inbox,
@@ -171,8 +197,13 @@ impl<C: Clock> AppPresenter<C> {
             },
             save_reports: None,
             startup_is_blocked: || false,
+            windows_locale,
             palette: Palette::default(),
         }
+    }
+
+    const fn locale(&self) -> Locale {
+        self.windows_locale.with(self.settings.language)
     }
 
     pub(crate) fn with_timings(mut self, path: Option<PathBuf>) -> Self {
@@ -357,21 +388,26 @@ impl<C: Clock> AppPresenter<C> {
 
     fn system_pill(&self, metrics: &dyn TextMetrics) -> Option<PillView> {
         let usage = self.usage.as_ref()?;
-        let meters = system_scenes::meters(usage, &self.palette);
+        let meters = system_scenes::meters(usage, &self.palette, self.locale());
         if meters.is_empty() {
             return None;
         }
         Some(PillView {
             scene: system_pill(&meters, &self.palette, metrics),
-            name: system_scenes::accessible_name(usage),
+            name: system_scenes::accessible_name(usage, self.locale()),
         })
     }
 
     fn media_pill(&self, metrics: &dyn TextMetrics) -> Option<PillView> {
         let playing = self.now_playing()?;
         Some(PillView {
-            scene: media_pill(&media_scenes::track(&playing), &self.palette, metrics),
-            name: media_scenes::accessible_name(&playing),
+            scene: media_pill(
+                &media_scenes::track(&playing),
+                &self.palette,
+                metrics,
+                self.locale(),
+            ),
+            name: media_scenes::accessible_name(&playing, self.locale()),
         })
     }
 
@@ -400,10 +436,10 @@ impl<C: Clock> AppPresenter<C> {
                     && let Some(sender) = &self.alert_sender
                 {
                     let label = match kind {
-                        WindowKind::Short => short_label(&window),
-                        WindowKind::Weekly => long_label(&window),
+                        WindowKind::Short => short_label(&window, self.locale()),
+                        WindowKind::Weekly => long_label(&window, self.locale()),
                     };
-                    sender.notify(alert, label, now, &self.alerts);
+                    sender.notify(alert, label, now, &self.alerts, self.locale());
                 }
             }
         }
@@ -415,17 +451,27 @@ impl<C: Clock> AppPresenter<C> {
         };
         for unanswered in reader.take_unanswered() {
             sender.tell(
-                "Windows no ha respondido".to_owned(),
-                advice_for(&unanswered),
+                self.locale()
+                    .pick("Windows no ha respondido", "Windows did not answer")
+                    .to_owned(),
+                advice_for(&unanswered, self.locale()),
             );
         }
     }
 
     fn warn_about_hotkey(&self, hotkey: Hotkey) {
         if let Some(sender) = &self.alert_sender {
+            let locale = self.locale();
             sender.tell(
-                format!("No se pudo usar {hotkey}"),
-                "Puede que otra aplicación ya lo use. Elige otro en los ajustes: clic derecho en una píldora.".to_owned(),
+                match locale.language {
+                    Language::Spanish => format!("No se pudo usar {hotkey}"),
+                    Language::English => format!("{hotkey} could not be used"),
+                },
+                locale.pick(
+                    "Puede que otra aplicación ya lo use. Elige otro en los ajustes: clic derecho en una píldora.",
+                    "Another app may be using it. Choose another one in the settings: right click a pill.",
+                )
+                .to_owned(),
             );
         }
     }
@@ -433,8 +479,8 @@ impl<C: Clock> AppPresenter<C> {
     fn shows(&self, pill: usize) -> bool {
         PILL_SWITCHES
             .iter()
-            .find(|(index, _, _)| *index == pill)
-            .is_none_or(|(_, id, _)| self.settings.shows_pill(id))
+            .find(|text| text.pill == pill)
+            .is_none_or(|text| self.settings.shows_pill(text.id))
     }
 
     fn pin(&mut self, app: &AppId) {
@@ -516,6 +562,7 @@ impl<C: Clock> AppPresenter<C> {
 
     fn settings_panel(&self) -> SettingsPanel {
         let startup_blocked = self.startup_blocked();
+        let locale = self.locale();
         SettingsPanel {
             start_with_windows: self.settings.start_with_windows && !startup_blocked,
             startup_blocked,
@@ -529,22 +576,24 @@ impl<C: Clock> AppPresenter<C> {
                 .is_some_and(NotificationWatcher::is_denied),
             pills: PILL_SWITCHES
                 .iter()
-                .map(|&(pill, id, label)| PillSwitch {
-                    pill,
-                    label,
-                    shown: self.settings.shows_pill(id),
-                    notes: if self.settings.shows_pill(id) {
-                        self.view.missing_data(pill)
+                .map(|text| PillSwitch {
+                    pill: text.pill,
+                    label: locale.pick(text.spanish, text.english),
+                    shown: self.settings.shows_pill(text.id),
+                    notes: if self.settings.shows_pill(text.id) {
+                        self.view.missing_data(text.pill, locale)
                     } else {
                         Vec::new()
                     },
                 })
                 .collect(),
+            language: self.settings.language,
             hotkey: self.settings.hotkey().to_string(),
             hotkey_state: self.hotkey_state.clone(),
             problems: problems(
                 self.save_report,
                 self.settings.own_taskbar && self.guard.has_given_up(),
+                locale,
             ),
         }
     }
@@ -557,8 +606,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
         self.take_save_reports();
         let now = self.clock.now();
-        let limits = self.view.limits_pill(now, &self.palette, pills.metrics());
-        let github = self.view.github_pill(now, &self.palette, pills.metrics());
+        let limits = self
+            .view
+            .limits_pill(now, &self.palette, pills.metrics(), self.locale());
+        let github = self
+            .view
+            .github_pill(now, &self.palette, pills.metrics(), self.locale());
         pills.set(LIMITS_PILL, limits.filter(|_| self.shows(LIMITS_PILL)));
         pills.set(GITHUB_PILL, github.filter(|_| self.shows(GITHUB_PILL)));
         self.check_alerts(now);
@@ -573,7 +626,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             .map_or_default(AlertSender::take_cards)
             .iter()
             .map(|content| PillView {
-                scene: card_scene(content, &self.palette, metrics),
+                scene: card_scene(content, &self.palette, metrics, self.locale()),
                 name: accessible_name(content),
             })
             .collect()
@@ -631,13 +684,16 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             self.dock.set_badges(&reader.latest());
         }
         self.tell_what_did_not_answer();
-        let scenes = self.dock.scenes(&self.palette, metrics, flashing, spaces);
+        let scenes = self
+            .dock
+            .scenes(&self.palette, metrics, flashing, spaces, self.locale());
         self.take_imported_pins();
+        let name = self.locale().pick("Barra de tareas", "Taskbar");
         scenes
             .into_iter()
             .map(|scene| PillView {
                 scene,
-                name: DOCK_NAME.to_owned(),
+                name: name.to_owned(),
             })
             .collect()
     }
@@ -657,8 +713,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 .is_some_and(|reader| !reader.latest().tray.is_empty()),
         };
         Some(PillView {
-            scene: status_scene(&reading, &self.palette, metrics),
-            name: STATUS_NAME.to_owned(),
+            scene: status_scene(&reading, &self.palette, metrics, self.locale()),
+            name: self
+                .locale()
+                .pick("Reloj y estado", "Clock and status")
+                .to_owned(),
         })
     }
 
@@ -666,13 +725,13 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         if !self.settings.own_taskbar {
             return None;
         }
-        self.dock.menu(dock, point, &self.palette)
+        self.dock.menu(dock, point, &self.palette, self.locale())
     }
 
     fn band_menu(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
         self.settings
             .own_taskbar
-            .then(|| band_menu_scene(&self.palette, metrics))
+            .then(|| band_menu_scene(&self.palette, metrics, self.locale()))
     }
 
     fn dock_new_window(&mut self, dock: usize, point: Point) -> Option<Action> {
@@ -686,7 +745,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         if !self.settings.own_taskbar {
             return None;
         }
-        self.dock.preview(dock, point, &self.palette)
+        self.dock.preview(dock, point, &self.palette, self.locale())
     }
 
     fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
@@ -694,7 +753,19 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             &self.settings_panel(),
             &self.palette,
             metrics,
+            self.locale(),
         ))
+    }
+
+    fn window_names(&self) -> WindowNames {
+        let locale = self.locale();
+        WindowNames {
+            settings: locale.pick("Ajustes de Refined Windows", "Refined Windows settings"),
+            notifications: locale.pick("Notificaciones", "Notifications"),
+            tray: locale.pick("Iconos de la bandeja", "Tray icons"),
+            dock_menu: locale.pick("Opciones de la app", "App options"),
+            band_menu: locale.pick("Opciones de la barra de tareas", "Taskbar options"),
+        }
     }
 
     fn shown_changed(&mut self, shown: bool) {
@@ -707,21 +778,26 @@ impl<C: Clock> Presenter for AppPresenter<C> {
 
     fn tray(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
         let reading = self.taskbar_reader.as_ref()?.latest();
-        (!reading.tray.is_empty()).then(|| tray_panel(&reading.tray, &self.palette, metrics))
+        (!reading.tray.is_empty())
+            .then(|| tray_panel(&reading.tray, &self.palette, metrics, self.locale()))
     }
 
     fn notifications(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
         let now = self.clock.now();
         let today = to_local(now)?;
+        let locale = self.locale();
         let list = self.notifications.as_mut()?.list()?;
         Some(notifications_panel(
             &NotificationsPanel {
                 notifications: &list.notifications,
                 icons: &list.icons,
             },
-            |notification| to_local(notification.at).map_or_default(|at| format::moment(today, at)),
+            |notification| {
+                to_local(notification.at).map_or_default(|at| format::moment(today, at, locale))
+            },
             &self.palette,
             metrics,
+            locale,
         ))
     }
 
@@ -776,8 +852,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.settings.count_notifications = !self.settings.count_notifications;
                 self.watch_notifications_if_counted();
             }
+            Preference::Language => self.settings.language = self.settings.language.next(),
             Preference::ShowPill(pill) => {
-                if let Some((_, id, _)) = PILL_SWITCHES.iter().find(|(index, _, _)| *index == pill)
+                if let Some(&PillText { id, .. }) =
+                    PILL_SWITCHES.iter().find(|text| text.pill == pill)
                 {
                     let shown = self.settings.shows_pill(id);
                     self.settings.set_pill_shown(id, !shown);
@@ -814,8 +892,8 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             return;
         };
         let name = pill
-            .and_then(|pill| PILL_SWITCHES.iter().find(|(index, _, _)| *index == pill))
-            .map_or("settings", |(_, id, _)| id);
+            .and_then(|pill| PILL_SWITCHES.iter().find(|text| text.pill == pill))
+            .map_or("settings", |text| text.id);
         let line = format!("panel_open_ms {name} {}\n", elapsed.as_millis());
         let _writer = std::thread::Builder::new()
             .name("timings".to_owned())
@@ -851,43 +929,76 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let now = self.clock.now();
         let local = to_local(now)?;
         match pill {
-            LIMITS_PILL => self.view.limits_panel(now, local, &self.palette, metrics),
-            GITHUB_PILL => self.view.github_panel(now, local, &self.palette, metrics),
+            LIMITS_PILL => {
+                self.view
+                    .limits_panel(now, local, &self.palette, metrics, self.locale())
+            }
+            GITHUB_PILL => {
+                self.view
+                    .github_panel(now, local, &self.palette, metrics, self.locale())
+            }
             SYSTEM_PILL => self.usage.as_ref().map(|usage| {
                 system_panel(
-                    &system_scenes::panel(usage, &self.palette),
+                    &system_scenes::panel(usage, &self.palette, self.locale()),
                     &self.palette,
                     metrics,
+                    self.locale(),
                 )
             }),
-            MEDIA_PILL => self
-                .now_playing()
-                .map(|playing| media_panel(&media_scenes::track(&playing), &self.palette, metrics)),
+            MEDIA_PILL => self.now_playing().map(|playing| {
+                media_panel(
+                    &media_scenes::track(&playing),
+                    &self.palette,
+                    metrics,
+                    self.locale(),
+                )
+            }),
             _ => None,
         }
     }
 }
 
-fn advice_for(unanswered: &Unanswered) -> String {
+fn advice_for(unanswered: &Unanswered, locale: Locale) -> String {
     match unanswered {
-        Unanswered::Icon(name) => {
-            format!("{name}: si sigue igual, cierra y abre la aplicación.")
-        }
+        Unanswered::Icon(name) => match locale.language {
+            Language::Spanish => format!("{name}: si sigue igual, cierra y abre la aplicación."),
+            Language::English => format!("{name}: if it stays like this, close and open the app."),
+        },
         Unanswered::Button(button) => match button {
-            SystemButton::Start => "Para abrir el menú Inicio, pulsa la tecla Windows.",
-            SystemButton::StartTools => "Para abrir el menú de herramientas, pulsa Win + X.",
-            SystemButton::QuickSettings => "Para abrir los ajustes rápidos, pulsa Win + A.",
-            SystemButton::Clock => "Para abrir las notificaciones, pulsa Win + N.",
+            SystemButton::Start => locale.pick(
+                "Para abrir el menú Inicio, pulsa la tecla Windows.",
+                "To open the Start menu, press the Windows key.",
+            ),
+            SystemButton::StartTools => locale.pick(
+                "Para abrir el menú de herramientas, pulsa Win + X.",
+                "To open the tools menu, press Win + X.",
+            ),
+            SystemButton::QuickSettings => locale.pick(
+                "Para abrir los ajustes rápidos, pulsa Win + A.",
+                "To open the quick settings, press Win + A.",
+            ),
+            SystemButton::Clock => locale.pick(
+                "Para abrir las notificaciones, pulsa Win + N.",
+                "To open the notifications, press Win + N.",
+            ),
         }
         .to_owned(),
     }
 }
 
-fn problems(report: SaveReport, no_guard: bool) -> Vec<&'static str> {
-    let unsaved = (!report.saved).then_some("No se han podido guardar los ajustes");
-    let startup =
-        (!report.startup_applied).then_some("No se ha podido cambiar el inicio con Windows");
-    let taskbar = no_guard.then_some("No se ha podido activar la barra de tareas propia");
+fn problems(report: SaveReport, no_guard: bool, locale: Locale) -> Vec<&'static str> {
+    let unsaved = (!report.saved).then_some(locale.pick(
+        "No se han podido guardar los ajustes",
+        "The settings could not be saved",
+    ));
+    let startup = (!report.startup_applied).then_some(locale.pick(
+        "No se ha podido cambiar el inicio con Windows",
+        "Starting with Windows could not be changed",
+    ));
+    let taskbar = no_guard.then_some(locale.pick(
+        "No se ha podido activar la barra de tareas propia",
+        "The Windows taskbar could not be replaced",
+    ));
     unsaved.into_iter().chain(startup).chain(taskbar).collect()
 }
 
@@ -929,11 +1040,17 @@ impl View {
         }
     }
 
-    fn missing_data(&self, pill: usize) -> Vec<String> {
+    fn missing_data(&self, pill: usize, locale: Locale) -> Vec<String> {
         match pill {
             GITHUB_PILL if self.github.is_none() => self
                 .github_failure
-                .map(|cause| format!("Sin datos: {}", cause.text(Source::GitHub)))
+                .map(|cause| {
+                    format!(
+                        "{}: {}",
+                        locale.pick("Sin datos", "No data"),
+                        cause.text(Source::GitHub, locale)
+                    )
+                })
                 .into_iter()
                 .collect(),
             LIMITS_PILL if self.codex.is_none() && self.claude.is_none() => [
@@ -941,7 +1058,7 @@ impl View {
                 (self.claude_failure, Source::Claude),
             ]
             .into_iter()
-            .filter_map(|(failure, source)| Some(failure?.text(source).to_owned()))
+            .filter_map(|(failure, source)| Some(failure?.text(source, locale).to_owned()))
             .collect(),
             _ => Vec::new(),
         }
@@ -952,17 +1069,32 @@ impl View {
         now: Timestamp,
         palette: &Palette,
         metrics: &dyn TextMetrics,
+        locale: Locale,
     ) -> Option<PillView> {
         if self.codex.is_none() && self.claude.is_none() {
             return None;
         }
         let gauges = [
-            gauge("Codex", self.codex.as_ref(), Source::Codex, now, palette),
-            gauge("Claude", self.claude.as_ref(), Source::Claude, now, palette),
+            gauge(
+                "Codex",
+                self.codex.as_ref(),
+                Source::Codex,
+                now,
+                palette,
+                locale,
+            ),
+            gauge(
+                "Claude",
+                self.claude.as_ref(),
+                Source::Claude,
+                now,
+                palette,
+                locale,
+            ),
         ];
         Some(PillView {
             scene: limits_pill(&gauges, palette, metrics),
-            name: limits_name(&gauges),
+            name: limits_name(&gauges, locale),
         })
     }
 
@@ -972,6 +1104,7 @@ impl View {
         local: LocalDateTime,
         palette: &Palette,
         metrics: &dyn TextMetrics,
+        locale: Locale,
     ) -> Option<Scene> {
         if self.codex.is_none() && self.claude.is_none() {
             return None;
@@ -979,30 +1112,35 @@ impl View {
         let sections = [
             ServiceSection {
                 name: "Codex",
-                plan: self.codex_plan.as_ref().map(|plan| format!("plan {plan}")),
-                windows: window_rows(self.codex.as_ref(), now, local, palette),
+                plan: self.codex_plan.as_ref().map(|plan| match locale.language {
+                    Language::Spanish => format!("plan {plan}"),
+                    Language::English => format!("{plan} plan"),
+                }),
+                windows: window_rows(self.codex.as_ref(), now, local, palette, locale),
                 note: service_note(
                     self.codex.as_ref(),
                     Source::Codex,
                     self.codex_failure,
                     now,
                     local,
+                    locale,
                 ),
             },
             ServiceSection {
                 name: "Claude Code",
                 plan: None,
-                windows: window_rows(self.claude.as_ref(), now, local, palette),
+                windows: window_rows(self.claude.as_ref(), now, local, palette, locale),
                 note: service_note(
                     self.claude.as_ref(),
                     Source::Claude,
                     self.claude_failure,
                     now,
                     local,
+                    locale,
                 ),
             },
         ];
-        Some(limits_panel(&sections, palette, metrics))
+        Some(limits_panel(&sections, palette, metrics, locale))
     }
 
     fn github_panel(
@@ -1011,15 +1149,27 @@ impl View {
         local: LocalDateTime,
         palette: &Palette,
         metrics: &dyn TextMetrics,
+        locale: Locale,
     ) -> Option<Scene> {
         let reading = self.github.as_ref()?;
         let snapshot = &reading.value;
         let stale = reading.freshness(Source::GitHub, now) == Freshness::Stale;
-        let failure = self.github_failure.map(|cause| cause.text(Source::GitHub));
-        let read =
-            format::last_read_github(local, to_local(reading.read_at)?, reading.age(now), failure);
+        let failure = self
+            .github_failure
+            .map(|cause| cause.text(Source::GitHub, locale));
+        let read = format::last_read_github(
+            local,
+            to_local(reading.read_at)?,
+            reading.age(now),
+            failure,
+            locale,
+        );
         let partial = !snapshot.warnings.is_empty();
-        let scope = if partial { " · datos incompletos" } else { "" };
+        let scope = if partial {
+            locale.pick(" · datos incompletos", " · incomplete data")
+        } else {
+            ""
+        };
         let month = month_of(reading);
         let profile = format!("https://github.com/{}", snapshot.login);
         let panel = GitHubPanel {
@@ -1028,50 +1178,63 @@ impl View {
             tiles: vec![
                 tile(
                     snapshot.calendar.total,
-                    "contribuciones en un año".to_owned(),
+                    locale
+                        .pick("contribuciones en un año", "contributions in a year")
+                        .to_owned(),
                     &profile,
                     false,
                 ),
                 tile(
                     snapshot.month_commits.total,
-                    format::commits_this_month(month),
+                    format::commits_this_month(month, locale),
                     &profile,
                     false,
                 ),
                 tile(
                     snapshot.authored_pull_requests.total,
-                    "PRs tuyas abiertas".to_owned(),
+                    locale
+                        .pick("PRs tuyas abiertas", "your open PRs")
+                        .to_owned(),
                     PULLS_URL,
                     false,
                 ),
                 tile(
                     snapshot.review_requests.total,
-                    "pendientes de tu revisión".to_owned(),
+                    locale
+                        .pick("pendientes de tu revisión", "waiting for your review")
+                        .to_owned(),
                     REVIEWS_URL,
                     snapshot.review_requests.total > 0,
                 ),
             ],
             weeks: snapshot.calendar.weeks.iter().map(week_slots).collect(),
-            months: month_starts(&snapshot.calendar.weeks),
+            months: month_starts(&snapshot.calendar.weeks, locale),
             left_lists: vec![
                 pull_request_list(
-                    "Pendientes de tu revisión",
+                    locale.pick("Pendientes de tu revisión", "Waiting for your review"),
                     &snapshot.review_requests,
                     REVIEWS_URL,
                     now,
                     |_| (palette.amber, None),
+                    locale,
                 ),
                 pull_request_list(
-                    "Tus PRs abiertas",
+                    locale.pick("Tus PRs abiertas", "Your open PRs"),
                     &snapshot.authored_pull_requests,
                     PULLS_URL,
                     now,
-                    |pull| (check_color(pull.checks, palette), check_text(pull.checks)),
+                    |pull| {
+                        (
+                            check_color(pull.checks, palette),
+                            check_text(pull.checks, locale),
+                        )
+                    },
+                    locale,
                 ),
             ],
             right_lists: vec![
-                failure_list(snapshot, now, palette),
-                last_run_list(snapshot, now, palette),
+                failure_list(snapshot, now, palette, locale),
+                last_run_list(snapshot, now, palette, locale),
             ],
             month,
             repositories: snapshot
@@ -1085,7 +1248,7 @@ impl View {
                 })
                 .collect(),
         };
-        Some(github_panel(&panel, palette, metrics))
+        Some(github_panel(&panel, palette, metrics, locale))
     }
 
     fn github_pill(
@@ -1093,6 +1256,7 @@ impl View {
         now: Timestamp,
         palette: &Palette,
         metrics: &dyn TextMetrics,
+        locale: Locale,
     ) -> Option<PillView> {
         let reading = self.github.as_ref()?;
         let snapshot = &reading.value;
@@ -1101,9 +1265,13 @@ impl View {
         let month = month_of(reading);
         let count = snapshot.month_commits.total.to_string();
         let caption = match failure {
-            Some(Cause::Offline) => format!("sin conexión, {}", format::data_age(reading.age(now))),
-            Some(_) => format::data_age(reading.age(now)),
-            None => format::commits_this_month_short(month),
+            Some(cause @ Cause::Offline) => format!(
+                "{}, {}",
+                cause.text(Source::GitHub, locale),
+                format::data_age(reading.age(now), locale)
+            ),
+            Some(_) => format::data_age(reading.age(now), locale),
+            None => format::commits_this_month_short(month, locale),
         };
         let pill = ActivityPill {
             weeks: if failure.is_some() {
@@ -1119,8 +1287,9 @@ impl View {
         Some(PillView {
             scene: github_pill(&pill, palette, metrics),
             name: format!(
-                "Actividad en GitHub: {count} {}",
-                format::commits_this_month(month)
+                "{}: {count} {}",
+                locale.pick("Actividad en GitHub", "GitHub activity"),
+                format::commits_this_month(month, locale)
             ),
         })
     }
@@ -1132,12 +1301,13 @@ fn gauge(
     source: Source,
     now: Timestamp,
     palette: &Palette,
+    locale: Locale,
 ) -> Gauge {
     let window = reading.and_then(|reading| reading.value.short.or(reading.value.weekly));
     let (Some(reading), Some(window)) = (reading, window) else {
         return Gauge {
             name,
-            value: "sin datos".to_owned(),
+            value: locale.pick("sin datos", "no data").to_owned(),
             fraction: None,
             color: TRANSPARENT,
             stale: false,
@@ -1163,24 +1333,30 @@ pub(crate) fn percent_fraction(percent: f64) -> f32 {
     (percent / 100.0) as f32
 }
 
-fn limits_name(gauges: &[Gauge]) -> String {
+fn limits_name(gauges: &[Gauge], locale: Locale) -> String {
     let parts: Vec<String> = gauges
         .iter()
         .map(|gauge| match gauge.fraction {
-            None => format!("{} sin datos", gauge.name),
+            None => format!("{} {}", gauge.name, locale.pick("sin datos", "no data")),
             Some(_) if gauge.stale => format!(
-                "{} {} por ciento, dato desactualizado",
+                "{} {} {}",
                 gauge.name,
-                gauge.value.trim_end_matches('%')
+                gauge.value.trim_end_matches('%'),
+                locale.pick("por ciento, dato desactualizado", "percent, outdated")
             ),
             Some(_) => format!(
-                "{} {} por ciento",
+                "{} {} {}",
                 gauge.name,
-                gauge.value.trim_end_matches('%')
+                gauge.value.trim_end_matches('%'),
+                locale.pick("por ciento", "percent")
             ),
         })
         .collect();
-    format!("Límites de uso: {}", parts.join(", "))
+    format!(
+        "{}: {}",
+        locale.pick("Límites de uso", "Usage limits"),
+        parts.join(", ")
+    )
 }
 
 fn window_rows(
@@ -1188,6 +1364,7 @@ fn window_rows(
     now: Timestamp,
     local: LocalDateTime,
     palette: &Palette,
+    locale: Locale,
 ) -> Vec<WindowRow> {
     let Some(reading) = reading else {
         return Vec::new();
@@ -1195,29 +1372,33 @@ fn window_rows(
     let short = reading
         .value
         .short
-        .map(|window| (short_label(&window), window));
+        .map(|window| (short_label(&window, locale), window));
     let weekly = reading
         .value
         .weekly
-        .map(|window| (long_label(&window), window));
+        .map(|window| (long_label(&window, locale), window));
     short
         .into_iter()
         .chain(weekly)
-        .map(|(label, window)| window_row(label, &window, now, local, palette))
+        .map(|(label, window)| window_row(label, &window, now, local, palette, locale))
         .collect()
 }
 
-fn short_label(window: &UsageWindow) -> &'static str {
+fn short_label(window: &UsageWindow, locale: Locale) -> &'static str {
     if window.length == FIVE_HOURS {
-        "Ventana de 5 horas"
+        locale.pick("Ventana de 5 horas", "5-hour window")
     } else {
-        "Ventana corta"
+        locale.pick("Ventana corta", "Short window")
     }
 }
 
-fn long_label(window: &UsageWindow) -> &'static str {
+fn long_label(window: &UsageWindow, locale: Locale) -> &'static str {
     let days = (window.length + HALF_DAY).as_secs() / DAY.as_secs();
-    if days == 7 { "Semana" } else { "Ventana larga" }
+    if days == 7 {
+        locale.pick("Semana", "Week")
+    } else {
+        locale.pick("Ventana larga", "Long window")
+    }
 }
 
 fn window_row(
@@ -1226,17 +1407,27 @@ fn window_row(
     now: Timestamp,
     local: LocalDateTime,
     palette: &Palette,
+    locale: Locale,
 ) -> WindowRow {
     let state = window.state_at(now);
     let shown = state.shown_percent().value();
     let reset = match (state, window.resets_at.and_then(to_local)) {
         (WindowState::Active { time_left, .. }, Some(reset)) => {
-            format::reset_text(local, reset, time_left)
+            format::reset_text(local, reset, time_left, locale)
         }
         (WindowState::Active { .. }, None) => String::new(),
-        (WindowState::Undated { used }, _) if used == Percent::ZERO => "Sin uso todavía".to_owned(),
-        (WindowState::Undated { .. }, _) => "Sin hora de reinicio".to_owned(),
-        (WindowState::Expired, _) => "Reiniciada, pendiente de confirmar".to_owned(),
+        (WindowState::Undated { used }, _) if used == Percent::ZERO => {
+            locale.pick("Sin uso todavía", "Not used yet").to_owned()
+        }
+        (WindowState::Undated { .. }, _) => locale
+            .pick("Sin hora de reinicio", "No reset time")
+            .to_owned(),
+        (WindowState::Expired, _) => locale
+            .pick(
+                "Reiniciada, pendiente de confirmar",
+                "Reset, waiting for confirmation",
+            )
+            .to_owned(),
     };
     WindowRow {
         label,
@@ -1257,14 +1448,20 @@ fn service_note(
     failure: Option<Cause>,
     now: Timestamp,
     local: LocalDateTime,
+    locale: Locale,
 ) -> Option<Note> {
     let detail = failure
-        .map(|cause| cause.text(source))
-        .or_else(|| (source == Source::Claude).then_some(CLAUDE_ORIGIN))
+        .map(|cause| cause.text(source, locale))
+        .or_else(|| {
+            (source == Source::Claude).then_some(locale.pick(
+                "Llegan desde Claude Code o la app de Claude",
+                "They come from Claude Code or the Claude app",
+            ))
+        })
         .map(str::to_owned);
     let Some(reading) = reading else {
         return Some(Note {
-            text: "Sin datos todavía".to_owned(),
+            text: locale.pick("Sin datos todavía", "No data yet").to_owned(),
             detail,
             warning: false,
         });
@@ -1272,7 +1469,7 @@ fn service_note(
     let fresh = reading.freshness(source, now) != Freshness::Stale;
     let read_at = to_local(reading.read_at)?;
     Some(Note {
-        text: format::updated_text(local, read_at, reading.age(now), fresh),
+        text: format::updated_text(local, read_at, reading.age(now), fresh, locale),
         detail: detail.filter(|_| !fresh),
         warning: !fresh,
     })
@@ -1305,7 +1502,7 @@ fn week_slots(week: &ContributionWeek) -> [Option<u32>; 7] {
     days
 }
 
-fn month_starts(weeks: &[ContributionWeek]) -> Vec<MonthStart> {
+fn month_starts(weeks: &[ContributionWeek], locale: Locale) -> Vec<MonthStart> {
     let mut starts: Vec<MonthStart> = Vec::new();
     let mut previous = None;
     for (index, week) in weeks.iter().enumerate() {
@@ -1316,7 +1513,7 @@ fn month_starts(weeks: &[ContributionWeek]) -> Vec<MonthStart> {
         if previous != Some(month) {
             starts.push(MonthStart {
                 week: index,
-                label: format::month_label(month),
+                label: format::month_label(month, locale),
             });
             previous = Some(month);
         }
@@ -1344,6 +1541,7 @@ fn pull_request_list(
     all_url: &str,
     now: Timestamp,
     mark: impl Fn(&PullRequest) -> (Color, Option<&'static str>),
+    locale: Locale,
 ) -> RowList {
     let rows: Vec<Row> = list
         .items
@@ -1353,7 +1551,7 @@ fn pull_request_list(
             let (dot, checks) = mark(pull);
             Row {
                 title: pull.title.clone(),
-                meta: pull_request_meta(pull, checks, now),
+                meta: pull_request_meta(pull, checks, now, locale),
                 dot,
                 url: pull.url.clone(),
             }
@@ -1363,20 +1561,28 @@ fn pull_request_list(
     RowList {
         title: title.to_owned(),
         more: (list.total > shown).then(|| Row {
-            title: format!("Ver las {} en GitHub", list.total),
+            title: match locale.language {
+                Language::Spanish => format!("Ver las {} en GitHub", list.total),
+                Language::English => format!("See all {} on GitHub", list.total),
+            },
             meta: String::new(),
             dot: TRANSPARENT,
             url: all_url.to_owned(),
         }),
         rows,
-        empty: "Ninguna",
+        empty: locale.pick("Ninguna", "None"),
     }
 }
 
-fn pull_request_meta(pull: &PullRequest, checks: Option<&str>, now: Timestamp) -> String {
+fn pull_request_meta(
+    pull: &PullRequest,
+    checks: Option<&str>,
+    now: Timestamp,
+    locale: Locale,
+) -> String {
     let updated = pull
         .updated_at
-        .map(|at| format::ago(now.elapsed_since(Timestamp::from_unix_seconds(at))));
+        .map(|at| format::ago(now.elapsed_since(Timestamp::from_unix_seconds(at)), locale));
     [
         Some(format!("{} #{}", pull.repository, pull.number)),
         checks.map(str::to_owned),
@@ -1388,7 +1594,12 @@ fn pull_request_meta(pull: &PullRequest, checks: Option<&str>, now: Timestamp) -
     .join(" · ")
 }
 
-fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) -> RowList {
+fn failure_list(
+    snapshot: &GitHubSnapshot,
+    now: Timestamp,
+    palette: &Palette,
+    locale: Locale,
+) -> RowList {
     let runs: Vec<Row> = snapshot
         .actions
         .failed_runs
@@ -1396,7 +1607,7 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
         .take(MAX_ROWS)
         .map(|run| Row {
             title: run.workflow.clone(),
-            meta: run_meta(run, now),
+            meta: run_meta(run, now, locale),
             dot: palette.red,
             url: run.url.clone(),
         })
@@ -1412,7 +1623,7 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
             .take(MAX_ROWS)
             .map(|branch| Row {
                 title: branch.repository.clone(),
-                meta: format!("falló en {}", branch.branch),
+                meta: format!("{} {}", locale.pick("falló en", "failed on"), branch.branch),
                 dot: palette.red,
                 url: format!("{}/actions", branch.repository_url),
             })
@@ -1420,51 +1631,70 @@ fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) ->
     } else {
         runs
     };
+    let title = locale.pick("GitHub Actions fallidas", "Failed GitHub Actions");
     RowList {
         title: if failed > rows.len() {
-            format!("GitHub Actions fallidas: {} de {failed}", rows.len())
+            format!(
+                "{title}: {} {} {failed}",
+                rows.len(),
+                locale.pick("de", "of")
+            )
         } else {
-            "GitHub Actions fallidas".to_owned()
+            title.to_owned()
         },
         rows,
-        empty: NONE_IN_RECENT_REPOSITORIES,
+        empty: none_in_recent_repositories(locale),
         more: None,
     }
 }
 
-fn last_run_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) -> RowList {
+const fn none_in_recent_repositories(locale: Locale) -> &'static str {
+    locale.pick(
+        "Ninguna en 7 días en tus repos recientes",
+        "None in 7 days in your recent repositories",
+    )
+}
+
+fn last_run_list(
+    snapshot: &GitHubSnapshot,
+    now: Timestamp,
+    palette: &Palette,
+    locale: Locale,
+) -> RowList {
     RowList {
-        title: "Última ejecución".to_owned(),
+        title: locale.pick("Última ejecución", "Latest run").to_owned(),
         rows: snapshot
             .actions
             .latest_run
             .iter()
             .map(|run| Row {
                 title: run.workflow.clone(),
-                meta: run_meta(run, now),
+                meta: run_meta(run, now, locale),
                 dot: conclusion_color(run.conclusion, palette),
                 url: run.url.clone(),
             })
             .collect(),
-        empty: NONE_IN_RECENT_REPOSITORIES,
+        empty: none_in_recent_repositories(locale),
         more: None,
     }
 }
 
-fn run_meta(run: &WorkflowRun, now: Timestamp) -> String {
-    let when = format::ago(now.elapsed_since(Timestamp::from_unix_seconds(run.updated_at)));
+fn run_meta(run: &WorkflowRun, now: Timestamp, locale: Locale) -> String {
+    let when = format::ago(
+        now.elapsed_since(Timestamp::from_unix_seconds(run.updated_at)),
+        locale,
+    );
     let outcome = match run.conclusion {
-        RunConclusion::Success => "correcta",
-        RunConclusion::Failure => "falló",
-        RunConclusion::Cancelled => "cancelada",
-        RunConclusion::Skipped => "omitida",
-        RunConclusion::InProgress => "en curso",
-        RunConclusion::Other => "terminada",
+        RunConclusion::Success => locale.pick("correcta", "passed"),
+        RunConclusion::Failure => locale.pick("falló", "failed"),
+        RunConclusion::Cancelled => locale.pick("cancelada", "cancelled"),
+        RunConclusion::Skipped => locale.pick("omitida", "skipped"),
+        RunConclusion::InProgress => locale.pick("en curso", "in progress"),
+        RunConclusion::Other => locale.pick("terminada", "finished"),
     };
-    let job = run
-        .failed_job
-        .as_ref()
-        .map_or_else(String::new, |job| format!(" en {job}"));
+    let job = run.failed_job.as_ref().map_or_else(String::new, |job| {
+        format!(" {} {job}", locale.pick("en", "in"))
+    });
     format!("{} · {outcome}{job} {when}", run.repository)
 }
 
@@ -1488,10 +1718,10 @@ fn check_color(checks: CheckState, palette: &Palette) -> Color {
     }
 }
 
-const fn check_text(checks: CheckState) -> Option<&'static str> {
+const fn check_text(checks: CheckState, locale: Locale) -> Option<&'static str> {
     match checks {
-        CheckState::Failure => Some("checks fallidos"),
-        CheckState::Pending => Some("checks en curso"),
+        CheckState::Failure => Some(locale.pick("checks fallidos", "checks failed")),
+        CheckState::Pending => Some(locale.pick("checks en curso", "checks running")),
         CheckState::Success | CheckState::NoChecks => None,
     }
 }
@@ -1521,6 +1751,8 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::dock_loader::Loaded;
+    use crate::language::LanguageChoice;
+    use crate::language::tests::{ENGLISH, SPANISH};
     use crate::pill_scenes::tests::FixedWidthText;
 
     const NOW: i64 = 1_900_000_000;
@@ -1555,11 +1787,11 @@ pub(crate) mod tests {
             .collect()
     }
 
-    fn panel(view: &View) -> Vec<String> {
+    fn panel(view: &View, locale: Locale) -> Vec<String> {
         let local = to_local(now()).expect("local time");
         texts(
             &view
-                .limits_panel(now(), local, &Palette::dark(), &FixedWidthText)
+                .limits_panel(now(), local, &Palette::dark(), &FixedWidthText, locale)
                 .expect("panel"),
         )
     }
@@ -1568,12 +1800,12 @@ pub(crate) mod tests {
     fn nothing_known_shows_no_limits() {
         let view = View::default();
         assert_eq!(
-            view.limits_pill(now(), &Palette::dark(), &FixedWidthText),
+            view.limits_pill(now(), &Palette::dark(), &FixedWidthText, SPANISH),
             None
         );
         let local = to_local(now()).expect("local time");
         assert_eq!(
-            view.limits_panel(now(), local, &Palette::dark(), &FixedWidthText),
+            view.limits_panel(now(), local, &Palette::dark(), &FixedWidthText, SPANISH),
             None
         );
     }
@@ -1583,7 +1815,7 @@ pub(crate) mod tests {
         let mut view = View::default();
         view.apply(Update::Codex(limits(93.6, 600, 30)));
         let pill = view
-            .limits_pill(now(), &Palette::dark(), &FixedWidthText)
+            .limits_pill(now(), &Palette::dark(), &FixedWidthText, SPANISH)
             .expect("pill");
         assert_eq!(
             pill.name,
@@ -1592,10 +1824,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_text_of_the_usage_panels_has_an_english_version() {
+        let mut view = View::default();
+        view.apply(Update::Codex(limits(93.6, 600, 30)));
+        view.apply(Update::CodexPlan(Some("Plus".to_owned())));
+        let pill = view
+            .limits_pill(now(), &Palette::dark(), &FixedWidthText, ENGLISH)
+            .expect("pill");
+        assert_eq!(pill.name, "Usage limits: Codex 94 percent, Claude no data");
+        let shown = panel(&view, ENGLISH);
+        for text in [
+            "Usage limits",
+            "Plus plan",
+            "5-hour window",
+            "No data yet",
+            "They come from Claude Code or the Claude app",
+        ] {
+            assert!(shown.contains(&text.to_owned()), "{text}: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn the_language_changes_with_the_setting_and_is_saved() {
+        let (mut presenter, saved) = presenter();
+        let title = |presenter: &mut AppPresenter<FixedClock>| {
+            let scene = presenter.settings(&FixedWidthText).expect("settings");
+            texts(&scene).remove(0)
+        };
+        assert_eq!(title(&mut presenter), "Ajustes");
+        for _ in 0..2 {
+            presenter.act(&Action::Toggle(Preference::Language));
+        }
+        assert_eq!(title(&mut presenter), "Settings");
+        assert_eq!(presenter.window_names().tray, "Tray icons");
+        assert_eq!(
+            saved.try_iter().last().expect("saved").language,
+            LanguageChoice::English
+        );
+    }
+
+    #[test]
     fn an_expired_window_shows_zero_pending_confirmation() {
         let mut view = View::default();
         view.apply(Update::Codex(limits(94.0, -60, 30)));
-        let shown = panel(&view);
+        let shown = panel(&view, SPANISH);
         assert!(shown.contains(&"0%".to_owned()));
         assert!(shown.contains(&"Reiniciada, pendiente de confirmar".to_owned()));
     }
@@ -1614,13 +1886,13 @@ pub(crate) mod tests {
         let mut view = View::default();
         view.apply(Update::Claude(reading));
         let pill = view
-            .limits_pill(now(), &Palette::dark(), &FixedWidthText)
+            .limits_pill(now(), &Palette::dark(), &FixedWidthText, SPANISH)
             .expect("pill");
         assert_eq!(
             pill.name,
             "Límites de uso: Codex sin datos, Claude 0 por ciento"
         );
-        assert!(panel(&view).contains(&"Sin uso todavía".to_owned()));
+        assert!(panel(&view, SPANISH).contains(&"Sin uso todavía".to_owned()));
     }
 
     #[test]
@@ -1630,9 +1902,9 @@ pub(crate) mod tests {
             length: Duration::from_mins(minutes),
             resets_at: None,
         };
-        assert_eq!(long_label(&window(10_080)), "Semana");
-        assert_eq!(long_label(&window(10_079)), "Semana");
-        assert_eq!(long_label(&window(43_200)), "Ventana larga");
+        assert_eq!(long_label(&window(10_080), SPANISH), "Semana");
+        assert_eq!(long_label(&window(10_079), SPANISH), "Semana");
+        assert_eq!(long_label(&window(43_200), SPANISH), "Ventana larga");
     }
 
     #[test]
@@ -1640,7 +1912,7 @@ pub(crate) mod tests {
         let mut view = View::default();
         view.apply(Update::Codex(limits(40.0, 600, 30)));
         view.apply(Update::CodexPlan(Some("Plus".to_owned())));
-        assert!(panel(&view).contains(&"plan Plus".to_owned()));
+        assert!(panel(&view, SPANISH).contains(&"plan Plus".to_owned()));
     }
 
     #[test]
@@ -1648,11 +1920,11 @@ pub(crate) mod tests {
         let mut view = View::default();
         view.apply(Update::Codex(limits(40.0, 6000, 3 * 60 * 60)));
         let pill = view
-            .limits_pill(now(), &Palette::dark(), &FixedWidthText)
+            .limits_pill(now(), &Palette::dark(), &FixedWidthText, SPANISH)
             .expect("pill");
         assert!(pill.name.contains("dato desactualizado"));
         assert!(
-            panel(&view)
+            panel(&view, SPANISH)
                 .iter()
                 .any(|text| text.starts_with("Sin datos nuevos desde"))
         );
@@ -1693,7 +1965,7 @@ pub(crate) mod tests {
             week(&[(2027, 1, 3)]),
         ];
         assert_eq!(
-            month_starts(&weeks),
+            month_starts(&weeks, SPANISH),
             vec![
                 MonthStart {
                     week: 2,
@@ -1711,7 +1983,10 @@ pub(crate) mod tests {
     fn claude_without_data_explains_where_it_comes_from() {
         let mut view = View::default();
         view.apply(Update::Codex(limits(40.0, 600, 30)));
-        assert!(panel(&view).contains(&"Llegan desde Claude Code o la app de Claude".to_owned()));
+        assert!(
+            panel(&view, SPANISH)
+                .contains(&"Llegan desde Claude Code o la app de Claude".to_owned())
+        );
     }
 
     #[test]
@@ -1721,13 +1996,13 @@ pub(crate) mod tests {
         view.apply(Update::Codex(limits(40.0, 6000, 30)));
         view.apply(Update::Failed(Source::Codex, Cause::NotSignedIn));
         view.apply(Update::Failed(Source::Claude, Cause::NotInstalled));
-        let shown = panel(&view);
+        let shown = panel(&view, SPANISH);
         assert!(!shown.contains(&signed_out));
         assert!(shown.contains(&"No se ha encontrado Claude Code".to_owned()));
 
         view.apply(Update::Codex(limits(40.0, 6000, 3 * 60 * 60)));
         view.apply(Update::Failed(Source::Codex, Cause::NotSignedIn));
-        assert!(panel(&view).contains(&signed_out));
+        assert!(panel(&view, SPANISH).contains(&signed_out));
     }
 
     const LAST_MINUTE_OF_2026_UTC: i64 = 1_798_761_540;
@@ -1764,10 +2039,10 @@ pub(crate) mod tests {
         let local = to_local(now).expect("local time");
         let palette = Palette::dark();
         let pill = view
-            .github_pill(now, &palette, &FixedWidthText)
+            .github_pill(now, &palette, &FixedWidthText, SPANISH)
             .expect("pill");
         let panel = view
-            .github_panel(now, local, &palette, &FixedWidthText)
+            .github_panel(now, local, &palette, &FixedWidthText, SPANISH)
             .expect("panel");
         (texts(&pill.scene), texts(&panel))
     }
@@ -1815,10 +2090,10 @@ pub(crate) mod tests {
         let mut view = View::default();
         view.apply(Update::GitHub(github(NOW, &[])));
         view.apply(Update::Failed(Source::GitHub, Cause::NotSignedIn));
-        let pill = view.github_pill(now(), &Palette::dark(), &FixedWidthText);
+        let pill = view.github_pill(now(), &Palette::dark(), &FixedWidthText, SPANISH);
         assert_eq!(pill, None);
         assert_eq!(
-            view.missing_data(GITHUB_PILL),
+            view.missing_data(GITHUB_PILL, SPANISH),
             ["Sin datos: inicia sesión con gh auth login"]
         );
     }
@@ -1826,7 +2101,13 @@ pub(crate) mod tests {
     fn presenter() -> (AppPresenter<FixedClock>, Receiver<Settings>) {
         let (_updates, inbox) = std::sync::mpsc::channel();
         let (saver, written) = std::sync::mpsc::channel();
-        let presenter = AppPresenter::new(inbox, FixedClock(now()), Settings::default(), saver);
+        let presenter = AppPresenter::new(
+            inbox,
+            FixedClock(now()),
+            Settings::default(),
+            saver,
+            SPANISH,
+        );
         (presenter, written)
     }
 
@@ -1943,6 +2224,7 @@ pub(crate) mod tests {
                 snapshot,
                 Timestamp::from_unix_seconds(NOW),
                 &Palette::default(),
+                SPANISH,
             )
             .title
         };
@@ -2046,7 +2328,14 @@ pub(crate) mod tests {
             checks: CheckState::NoChecks,
             updated_at,
         };
-        let meta = |checks| pull_request_meta(&pull(Some(1_899_996_400)), check_text(checks), now);
+        let meta = |checks| {
+            pull_request_meta(
+                &pull(Some(1_899_996_400)),
+                check_text(checks, SPANISH),
+                now,
+                SPANISH,
+            )
+        };
         assert_eq!(
             meta(CheckState::Failure),
             "ana-sample/demo #7 · checks fallidos · hace 1 h"
@@ -2057,7 +2346,7 @@ pub(crate) mod tests {
         );
         assert_eq!(meta(CheckState::Success), "ana-sample/demo #7 · hace 1 h");
         assert_eq!(
-            pull_request_meta(&pull(None), None, now),
+            pull_request_meta(&pull(None), None, now, SPANISH),
             "ana-sample/demo #7"
         );
     }

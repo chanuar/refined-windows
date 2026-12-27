@@ -3,6 +3,7 @@ use refined_windows_core::system::{Memory, SystemUsage};
 use refined_windows_core::usage::{Level, Percent};
 
 use crate::format;
+use crate::language::{Language, Locale};
 
 use crate::panel_scenes::Column;
 use crate::pill_scenes::{MIDDLE, scene, text};
@@ -17,7 +18,7 @@ const PADDING_TOP: f32 = 20.0;
 const PADDING_BOTTOM: f32 = 18.0;
 const HOT_GPU_CELSIUS: u32 = 85;
 
-pub(crate) fn meters(usage: &SystemUsage, palette: &Palette) -> Vec<Meter> {
+pub(crate) fn meters(usage: &SystemUsage, palette: &Palette, locale: Locale) -> Vec<Meter> {
     let cpu = usage.cpu.map(|cpu| Meter {
         label: "CPU",
         value: format::percent(cpu.value()),
@@ -26,8 +27,8 @@ pub(crate) fn meters(usage: &SystemUsage, palette: &Palette) -> Vec<Meter> {
     });
     let memory = usage.memory.map(|memory| Meter {
         label: "RAM",
-        value: format!("{} GB", format::gigabytes(memory.used_bytes)),
-        widest: "88,8 GB",
+        value: format!("{} GB", format::gigabytes(memory.used_bytes, locale)),
+        widest: locale.pick("88,8 GB", "88.8 GB"),
         color: pill_color(
             memory.used_percent().map_or(Level::Normal, level_of),
             palette,
@@ -42,52 +43,64 @@ pub(crate) fn meters(usage: &SystemUsage, palette: &Palette) -> Vec<Meter> {
     cpu.into_iter().chain(memory).chain(gpu).collect()
 }
 
-pub(crate) fn accessible_name(usage: &SystemUsage) -> String {
+pub(crate) fn accessible_name(usage: &SystemUsage, locale: Locale) -> String {
     let mut parts = Vec::new();
     if let Some(cpu) = usage.cpu {
         parts.push(format!(
-            "procesador {}",
-            format::percent(cpu.value()).replace('%', " por ciento")
+            "{} {}",
+            locale.pick("procesador", "processor"),
+            format::percent(cpu.value()).replace('%', locale.pick(" por ciento", " percent"))
         ));
     }
     if let Some(memory) = usage.memory {
         parts.push(format!(
-            "memoria {} de {} gigas",
-            format::gigabytes(memory.used_bytes),
-            format::gigabytes(memory.total_bytes)
+            "{} {} {} {} {}",
+            locale.pick("memoria", "memory"),
+            format::gigabytes(memory.used_bytes, locale),
+            locale.pick("de", "of"),
+            format::gigabytes(memory.total_bytes, locale),
+            locale.pick("gigas", "gigabytes")
         ));
     }
     if let Some(celsius) = temperature(usage) {
-        parts.push(format!("gráfica a {celsius} grados"));
+        parts.push(match locale.language {
+            Language::Spanish => format!("gráfica a {celsius} grados"),
+            Language::English => format!("graphics card at {celsius} degrees"),
+        });
     }
-    format!("Uso del sistema: {}", parts.join(", "))
+    format!(
+        "{}: {}",
+        locale.pick("Uso del sistema", "System usage"),
+        parts.join(", ")
+    )
 }
 
-pub(crate) fn panel(usage: &SystemUsage, palette: &Palette) -> SystemPanel {
+pub(crate) fn panel(usage: &SystemUsage, palette: &Palette, locale: Locale) -> SystemPanel {
     let cpu = usage.cpu.map(|cpu| MeterRow {
-        label: "Procesador",
+        label: locale.pick("Procesador", "Processor"),
         value: format::percent(cpu.value()),
         fraction: Some(fraction(cpu)),
         color: palette.level(level_of(cpu)),
     });
     let memory = usage
         .memory
-        .map(|memory| memory_row("Memoria", memory, palette));
+        .map(|memory| memory_row(locale.pick("Memoria", "Memory"), memory, palette, locale));
     let gpu = usage.gpu.as_ref();
     let temperature_row = temperature(usage).map(|celsius| MeterRow {
-        label: "Temperatura",
+        label: locale.pick("Temperatura", "Temperature"),
         value: format!("{celsius} °C"),
         fraction: None,
         color: temperature_color(celsius, palette),
     });
     let video_memory = gpu.and_then(|gpu| {
         Some(memory_row(
-            "Memoria de vídeo",
+            locale.pick("Memoria de vídeo", "Video memory"),
             Memory {
                 used_bytes: gpu.memory_used_bytes?,
                 total_bytes: gpu.memory_total_bytes?,
             },
             palette,
+            locale,
         ))
     });
     let gpu_rows: Vec<MeterRow> = temperature_row.into_iter().chain(video_memory).collect();
@@ -96,20 +109,21 @@ pub(crate) fn panel(usage: &SystemUsage, palette: &Palette) -> SystemPanel {
         gpu_name: gpu.filter(|_| !gpu_rows.is_empty()).map(|gpu| {
             gpu.name
                 .clone()
-                .unwrap_or_else(|| "Tarjeta gráfica".to_owned())
+                .unwrap_or_else(|| locale.pick("Tarjeta gráfica", "Graphics card").to_owned())
         }),
         gpu_rows,
     }
 }
 
-fn memory_row(label: &'static str, memory: Memory, palette: &Palette) -> MeterRow {
+fn memory_row(label: &'static str, memory: Memory, palette: &Palette, locale: Locale) -> MeterRow {
     let used = memory.used_percent();
     MeterRow {
         label,
         value: format!(
-            "{} de {} GB",
-            format::gigabytes(memory.used_bytes),
-            format::gigabytes(memory.total_bytes)
+            "{} {} {} GB",
+            format::gigabytes(memory.used_bytes, locale),
+            locale.pick("de", "of"),
+            format::gigabytes(memory.total_bytes, locale)
         ),
         fraction: used.map(fraction),
         color: palette.level(used.map_or(Level::Normal, level_of)),
@@ -205,9 +219,13 @@ pub(crate) fn system_panel(
     panel: &SystemPanel,
     palette: &Palette,
     metrics: &dyn TextMetrics,
+    locale: Locale,
 ) -> Scene {
     let mut column = Column::new(metrics, palette, SYSTEM_PANEL_WIDTH, PADDING_X, PADDING_TOP);
-    column.line("Sistema", style(15.0, Weight::Semibold, palette.text()));
+    column.line(
+        locale.pick("Sistema", "System"),
+        style(15.0, Weight::Semibold, palette.text()),
+    );
     column.gap(14.0);
     meter_rows(&mut column, &panel.rows);
     if let Some(name) = &panel.gpu_name {
@@ -220,7 +238,10 @@ pub(crate) fn system_panel(
     }
     column.gap(4.0);
     column.line(
-        "Se actualiza cada 2 segundos mientras se ve la píldora.",
+        locale.pick(
+            "Se actualiza cada 2 segundos mientras se ve la píldora.",
+            "Updates every 2 seconds while the pill is visible.",
+        ),
         style(11.0, Weight::Regular, palette.secondary()),
     );
     column.into_scene(SYSTEM_PANEL_WIDTH, PADDING_BOTTOM)
@@ -247,6 +268,7 @@ mod tests {
     use refined_windows_core::scene::Shape;
 
     use super::*;
+    use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
 
     fn meter(value: &str) -> Meter {
@@ -301,9 +323,15 @@ mod tests {
             ..without.clone()
         };
         assert!(
-            !texts(&system_panel(&without, &Palette::dark(), &FixedWidthText)).contains(&"Tarjeta")
+            !texts(&system_panel(
+                &without,
+                &Palette::dark(),
+                &FixedWidthText,
+                SPANISH
+            ))
+            .contains(&"Tarjeta")
         );
-        let shown = system_panel(&with, &Palette::dark(), &FixedWidthText);
+        let shown = system_panel(&with, &Palette::dark(), &FixedWidthText, SPANISH);
         assert!(texts(&shown).contains(&"Tarjeta"));
         assert_eq!(
             texts(&shown)

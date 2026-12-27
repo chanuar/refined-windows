@@ -2,6 +2,7 @@ use refined_windows_core::accessibility::Label;
 use refined_windows_core::media::{Artwork, MediaCommand, NowPlaying};
 
 use crate::format;
+use crate::language::Locale;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, TextMetrics, Weight,
 };
@@ -73,16 +74,21 @@ pub(crate) fn track(now: &NowPlaying) -> Track {
     }
 }
 
-pub(crate) fn accessible_name(now: &NowPlaying) -> String {
+pub(crate) fn accessible_name(now: &NowPlaying, locale: Locale) -> String {
     let state = if now.playing {
-        "Reproduciendo"
+        locale.pick("Reproduciendo", "Playing")
     } else {
-        "En pausa"
+        locale.pick("En pausa", "Paused")
     };
     if now.artist.is_empty() {
         format!("{state}: {}", now.title)
     } else {
-        format!("{state}: {} de {}", now.title, now.artist)
+        format!(
+            "{state}: {} {} {}",
+            now.title,
+            locale.pick("de", "by"),
+            now.artist
+        )
     }
 }
 
@@ -118,7 +124,12 @@ enum Icon {
     Previous,
 }
 
-pub(crate) fn media_pill(track: &Track, palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
+pub(crate) fn media_pill(
+    track: &Track,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+    locale: Locale,
+) -> Scene {
     let mut shapes = Vec::new();
     let mut hits = Vec::new();
     let mut labels = Vec::new();
@@ -171,6 +182,7 @@ pub(crate) fn media_pill(track: &Track, palette: &Palette, metrics: &dyn TextMet
             icon,
             enabled.then_some(command),
             palette,
+            locale,
         );
         x += PILL_BUTTON;
     }
@@ -180,7 +192,12 @@ pub(crate) fn media_pill(track: &Track, palette: &Palette, metrics: &dyn TextMet
     pill
 }
 
-pub(crate) fn media_panel(track: &Track, palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
+pub(crate) fn media_panel(
+    track: &Track,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+    locale: Locale,
+) -> Scene {
     let mut column = Column::new(metrics, palette, MEDIA_PANEL_WIDTH, PADDING_X, PADDING_TOP);
     let top = column.y;
     let art = Area::new(column.left, top, PANEL_ART, PANEL_ART);
@@ -256,6 +273,7 @@ pub(crate) fn media_panel(track: &Track, palette: &Palette, metrics: &dyn TextMe
             icon,
             enabled.then_some(command),
             palette,
+            locale,
         );
         x += PANEL_BUTTON + spacing;
     }
@@ -337,12 +355,12 @@ fn note_icon(shapes: &mut Vec<Shape>, area: Area, color: Color) {
     });
 }
 
-const fn name_of(icon: Icon) -> &'static str {
+const fn name_of(icon: Icon, locale: Locale) -> &'static str {
     match icon {
-        Icon::Play => "Reproducir",
-        Icon::Pause => "Pausar",
-        Icon::Next => "Siguiente",
-        Icon::Previous => "Anterior",
+        Icon::Play => locale.pick("Reproducir", "Play"),
+        Icon::Pause => locale.pick("Pausar", "Pause"),
+        Icon::Next => locale.pick("Siguiente", "Next"),
+        Icon::Previous => locale.pick("Anterior", "Previous"),
     }
 }
 
@@ -359,6 +377,7 @@ fn button(
     icon: Icon,
     command: Option<MediaCommand>,
     palette: &Palette,
+    locale: Locale,
 ) {
     let center = Point {
         x: area.left + area.width / 2.0,
@@ -378,7 +397,7 @@ fn button(
     if let Some(command) = command {
         into.labels.push(Label {
             area,
-            text: name_of(icon).to_owned(),
+            text: name_of(icon, locale).to_owned(),
             checked: None,
         });
         into.hits.push(HitArea {
@@ -431,6 +450,7 @@ fn draw_icon(shapes: &mut Vec<Shape>, icon: Icon, center: Point, size: f32, colo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
 
     fn track(playing: bool) -> Track {
@@ -510,7 +530,7 @@ mod tests {
             app: String::new(),
             ..track(true)
         };
-        let scene = media_pill(&lone, &Palette::dark(), &FixedWidthText);
+        let scene = media_pill(&lone, &Palette::dark(), &FixedWidthText, SPANISH);
         assert_eq!(texts(&scene), vec!["Canción"]);
         let centered_top = (MIDDLE - 13.0 * 1.3 / 2.0).round();
         let title_top = scene
@@ -531,13 +551,13 @@ mod tests {
             app: String::new(),
             ..track(true)
         };
-        let scene = media_panel(&lone, &Palette::dark(), &FixedWidthText);
+        let scene = media_panel(&lone, &Palette::dark(), &FixedWidthText, SPANISH);
         assert!(!texts(&scene).contains(&""));
     }
 
     #[test]
     fn the_pill_buttons_toggle_and_skip() {
-        let scene = media_pill(&track(true), &Palette::dark(), &FixedWidthText);
+        let scene = media_pill(&track(true), &Palette::dark(), &FixedWidthText, SPANISH);
         assert_eq!(
             actions(&scene),
             vec![
@@ -550,14 +570,20 @@ mod tests {
     #[test]
     fn a_paused_track_shows_play_instead_of_pause() {
         assert_eq!(
-            polygons(&media_pill(&track(true), &Palette::dark(), &FixedWidthText)),
+            polygons(&media_pill(
+                &track(true),
+                &Palette::dark(),
+                &FixedWidthText,
+                SPANISH
+            )),
             1
         );
         assert_eq!(
             polygons(&media_pill(
                 &track(false),
                 &Palette::dark(),
-                &FixedWidthText
+                &FixedWidthText,
+                SPANISH
             )),
             2
         );
@@ -565,7 +591,7 @@ mod tests {
 
     #[test]
     fn unavailable_commands_have_no_button() {
-        let scene = media_panel(&track(true), &Palette::dark(), &FixedWidthText);
+        let scene = media_panel(&track(true), &Palette::dark(), &FixedWidthText, SPANISH);
         assert_eq!(
             actions(&scene),
             vec![
@@ -577,7 +603,7 @@ mod tests {
 
     #[test]
     fn the_panel_shows_the_track_times() {
-        let scene = media_panel(&track(true), &Palette::dark(), &FixedWidthText);
+        let scene = media_panel(&track(true), &Palette::dark(), &FixedWidthText, SPANISH);
         let texts = texts(&scene);
         assert!(texts.contains(&"1:00"));
         assert!(texts.contains(&"2:00"));
