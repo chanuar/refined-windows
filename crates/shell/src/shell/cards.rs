@@ -9,11 +9,14 @@ use crate::taskbar::Band;
 
 impl State {
     pub(super) fn show_new_cards(&mut self) {
-        let views = self.presenter.take_cards(self.glass.text());
         let (Some(taskbar), Some(band)) = (self.owner, self.band().map(Band::docked)) else {
             return;
         };
-        if views.is_empty() || self.fullscreen {
+        if self.fullscreen {
+            return;
+        }
+        let views = self.presenter.take_cards(self.glass.text());
+        if views.is_empty() {
             return;
         }
         let owner = self.band_window.as_ref().map_or(taskbar, BandWindow::hwnd);
