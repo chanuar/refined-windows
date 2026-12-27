@@ -952,7 +952,10 @@ mod tests {
 
     fn with_github() -> Cache {
         Cache {
-            github: Some(Reading::new(crate::view::tests::snapshot(&[]), at(NOW))),
+            github: Some(Reading::new(
+                crate::account_view::tests::snapshot(&[]),
+                at(NOW),
+            )),
             ..Cache::default()
         }
     }

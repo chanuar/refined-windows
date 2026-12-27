@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod account_view;
 mod app_icons;
 mod app_names;
 mod app_search;
