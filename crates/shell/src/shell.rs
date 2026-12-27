@@ -51,12 +51,12 @@ use crate::autohide::register_edge_trigger;
 use crate::band_window::BandWindow;
 use crate::card_windows::CardWindows;
 use crate::control::{
-    self, WM_ACCESSIBLE_FOCUS, WM_ACCESSIBLE_PRESS, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED,
-    WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_OPEN_SETTINGS, WM_PANEL_CAPTURE_LOST,
-    WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY,
-    WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK,
-    WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_PILL_PRESS, WM_PILL_WHEEL, WM_TASKBAR_MOVED,
-    WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
+    self, WM_ACCESSIBLE_FOCUS, WM_ACCESSIBLE_PRESS, WM_BAND_CLICK, WM_BAND_MENU, WM_CLOCK_CHANGED,
+    WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_OPEN_SETTINGS,
+    WM_PANEL_CAPTURE_LOST, WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER,
+    WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL, WM_PILL_CAPTURE_LOST,
+    WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_PILL_PRESS, WM_PILL_WHEEL,
+    WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::deferred;
 use crate::event_hook::EventHook;
@@ -2052,6 +2052,7 @@ fn timer_fired(control: HWND, timer: usize) {
         }),
         RELAYOUT_TIMER | DISPLAY_SETTLE_TIMER => {
             with_state(|state| {
+                state.windows_settings_changed();
                 state.sync_autohide();
                 state.relayout();
                 state.show_new_cards();
@@ -2240,11 +2241,10 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            with_state(State::windows_settings_changed);
             schedule_relayout(hwnd);
             LRESULT(0)
         }
-        WM_TIMECHANGE => {
+        WM_TIMECHANGE | WM_CLOCK_CHANGED => {
             with_state(State::clock_changed);
             LRESULT(0)
         }

@@ -1087,6 +1087,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             return None;
         }
         let today = to_local(self.clock.now())?;
+        self.clock_panel.follow_today(today.year(), today.month());
         let locale = self.locale();
         let notices = match self.notifications.as_mut() {
             None => Notices::Off,

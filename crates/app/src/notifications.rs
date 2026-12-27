@@ -34,6 +34,11 @@ enum Request {
     Dismiss(Vec<NotificationId>),
 }
 
+struct Numbered<T> {
+    number: u64,
+    content: T,
+}
+
 enum Answer {
     NothingNew,
     Denied,
@@ -88,12 +93,13 @@ pub(crate) struct NotificationList {
 }
 
 pub(crate) struct NotificationWatcher {
-    requests: Sender<Request>,
-    answers: Receiver<Answer>,
+    requests: Sender<Numbered<Request>>,
+    answers: Receiver<Numbered<Answer>>,
     list: Option<NotificationList>,
     denied: bool,
     asked_at: Option<Instant>,
     waiting: bool,
+    sent: u64,
 }
 
 impl NotificationWatcher {
@@ -120,13 +126,17 @@ impl NotificationWatcher {
             denied: false,
             asked_at: None,
             waiting: false,
+            sent: 0,
         })
     }
 
     pub(crate) fn list(&mut self) -> Option<&NotificationList> {
-        for answer in self.answers.try_iter() {
+        for Numbered { number, content } in self.answers.try_iter() {
+            if number != self.sent {
+                continue;
+            }
             self.waiting = false;
-            match answer {
+            match content {
                 Answer::NothingNew => {}
                 Answer::Denied => {
                     self.list = None;
@@ -147,8 +157,7 @@ impl NotificationWatcher {
 
     pub(crate) fn read_if_due(&mut self) {
         let due = self.asked_at.is_none_or(|at| at.elapsed() >= CHECK_EVERY);
-        if due && !self.waiting && self.requests.send(Request::Read).is_ok() {
-            self.waiting = true;
+        if due && !self.waiting && self.send(Request::Read) {
             self.asked_at = Some(Instant::now());
         }
     }
@@ -179,19 +188,38 @@ impl NotificationWatcher {
             .extract_if(.., |notification| chosen(notification))
             .map(|notification| notification.id)
             .collect();
-        if self.requests.send(Request::Dismiss(ids)).is_ok() {
-            self.waiting = true;
-        }
+        self.send(Request::Dismiss(ids));
+    }
+
+    fn send(&mut self, content: Request) -> bool {
+        self.sent += 1;
+        self.waiting = self
+            .requests
+            .send(Numbered {
+                number: self.sent,
+                content,
+            })
+            .is_ok();
+        self.waiting
     }
 }
 
-fn serve(inbox: &Receiver<Request>, outbox: &Sender<Answer>, on_change: impl Fn()) {
+fn serve(
+    inbox: &Receiver<Numbered<Request>>,
+    outbox: &Sender<Numbered<Answer>>,
+    on_change: impl Fn(),
+) {
     let mut previous = None;
     let mut was_denied = false;
     let mut icons = HashMap::new();
     let mut watch = ChangeWatch::default();
     let log_path = known_folder(&FOLDERID_LocalAppData).map(|folder| folder.join(WINDOWS_LOG));
-    for request in inbox {
+    for Numbered {
+        number,
+        content: request,
+    } in inbox
+    {
+        let answer = |content| outbox.send(Numbered { number, content }).is_ok();
         let log = log_path.as_deref().and_then(LogState::of);
         let should_read = match &request {
             Request::Read => watch.should_read(log, Instant::now()),
@@ -201,7 +229,7 @@ fn serve(inbox: &Receiver<Request>, outbox: &Sender<Answer>, on_change: impl Fn(
             }
         };
         if !should_read {
-            if outbox.send(Answer::NothingNew).is_err() {
+            if !answer(Answer::NothingNew) {
                 break;
             }
             continue;
@@ -220,7 +248,7 @@ fn serve(inbox: &Receiver<Request>, outbox: &Sender<Answer>, on_change: impl Fn(
             }
             Err(_) => {
                 watch.read_failed();
-                if outbox.send(Answer::NothingNew).is_err() {
+                if !answer(Answer::NothingNew) {
                     break;
                 }
                 continue;
@@ -230,10 +258,7 @@ fn serve(inbox: &Receiver<Request>, outbox: &Sender<Answer>, on_change: impl Fn(
         let changed = list != previous || denied != was_denied;
         was_denied = denied;
         previous.clone_from(&list);
-        if outbox
-            .send(list.map_or(Answer::Denied, Answer::List))
-            .is_err()
-        {
+        if !answer(list.map_or(Answer::Denied, Answer::List)) {
             break;
         }
         if changed {
@@ -412,6 +437,50 @@ mod tests {
         assert!(watch.should_read(log(2), start + CHECK_EVERY * 2));
         assert!(!watch.should_read(log(2), start + CHECK_EVERY * 3));
         assert!(watch.should_read(log(2), start + CHECK_EVERY * 2 + READ_ANYWAY_AFTER));
+    }
+
+    fn list_of(ids: &[u32]) -> NotificationList {
+        let notifications = ids.iter().map(|&id| Notification {
+            id: NotificationId(id),
+            app: NotifyingApp {
+                user_model_id: "chat".to_owned(),
+                name: "Chat".to_owned(),
+            },
+            title: "Hola".to_owned(),
+            body: String::new(),
+            at: Timestamp::from_unix_seconds(1_900_000_000),
+        });
+        NotificationList {
+            notifications: notifications.collect(),
+            icons: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn an_answer_from_before_the_last_dismissal_brings_nothing_back() {
+        let (requests, _inbox) = mpsc::channel();
+        let (outbox, answers) = mpsc::channel();
+        let mut watcher = NotificationWatcher {
+            requests,
+            answers,
+            list: Some(list_of(&[1, 2, 3])),
+            denied: false,
+            asked_at: None,
+            waiting: false,
+            sent: 0,
+        };
+        watcher.dismiss(NotificationId(1));
+        watcher.dismiss(NotificationId(2));
+        let answer = |number, ids: &[u32]| {
+            let content = Answer::List(list_of(ids));
+            outbox.send(Numbered { number, content }).expect("sent");
+        };
+        answer(1, &[2, 3]);
+        assert_eq!(watcher.list(), Some(&list_of(&[3])));
+        assert!(watcher.waiting);
+        answer(2, &[3, 4]);
+        assert_eq!(watcher.list(), Some(&list_of(&[3, 4])));
+        assert!(!watcher.waiting);
     }
 
     #[test]

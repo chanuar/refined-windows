@@ -6,11 +6,13 @@ use refined_windows_core::scene::Action;
 use crate::scrolled_list::ListLayout;
 
 const FARTHEST_MONTH: i32 = 1_200;
+const MONTHS_PER_YEAR: i32 = 12;
 
 /// What the user moved in the panel, forgotten when it closes.
 #[derive(Debug, Default)]
 pub(crate) struct ClockPanelState {
     pub(crate) months_away: i32,
+    this_month: Option<i32>,
     pub(crate) open_apps: HashSet<String>,
     pub(crate) list: ListLayout,
 }
@@ -32,6 +34,16 @@ impl ClockPanelState {
                 self.list.scroll(*distance);
             }
             ClockPanelCommand::ToggleCalendar => {}
+        }
+    }
+
+    /// The month on screen stays when the current one ends with the panel open.
+    pub(crate) fn follow_today(&mut self, year: i32, month: u8) {
+        let this_month = year * MONTHS_PER_YEAR + i32::from(month);
+        if let Some(before) = self.this_month.replace(this_month)
+            && self.months_away != 0
+        {
+            self.months_away -= this_month - before;
         }
     }
 
@@ -100,6 +112,18 @@ mod tests {
         state.run(&ClockPanelCommand::MoveMonths(-3));
         assert_eq!(state.months_away, -3);
         state.run(&ClockPanelCommand::ShowThisMonth);
+        assert_eq!(state.months_away, 0);
+    }
+
+    #[test]
+    fn the_month_on_screen_stays_when_the_year_ends() {
+        let mut state = ClockPanelState::default();
+        state.follow_today(2026, 12);
+        state.run(&ClockPanelCommand::MoveMonths(2));
+        state.follow_today(2027, 1);
+        assert_eq!(state.months_away, 1);
+        state.run(&ClockPanelCommand::ShowThisMonth);
+        state.follow_today(2027, 2);
         assert_eq!(state.months_away, 0);
     }
 
