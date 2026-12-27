@@ -120,6 +120,19 @@ pub enum DockCommand {
     },
 }
 
+impl DockCommand {
+    /// Such a panel closes with the same button, so it is left open for the command.
+    pub const fn toggles_a_windows_flyout(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenStart
+                | Self::OpenStartTools
+                | Self::OpenQuickSettings
+                | Self::OpenNotifications
+        )
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct WindowOrder(Vec<WindowId>);
 
@@ -266,6 +279,16 @@ pub fn on_click(item: &DockItem, foreground: Option<WindowId>) -> DockCommand {
 mod tests {
     use super::*;
     use crate::scene::Size;
+
+    #[test]
+    fn only_the_buttons_of_windows_panels_find_them_open() {
+        assert!(DockCommand::OpenStart.toggles_a_windows_flyout());
+        assert!(DockCommand::OpenStartTools.toggles_a_windows_flyout());
+        assert!(DockCommand::OpenQuickSettings.toggles_a_windows_flyout());
+        assert!(DockCommand::OpenNotifications.toggles_a_windows_flyout());
+        assert!(!DockCommand::Activate(WindowId(1)).toggles_a_windows_flyout());
+        assert!(!DockCommand::OpenTaskManager.toggles_a_windows_flyout());
+    }
 
     fn window(id: u64, app: &str) -> DockWindow {
         DockWindow {
