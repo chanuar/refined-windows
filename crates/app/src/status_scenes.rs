@@ -81,12 +81,12 @@ pub(crate) fn status_scene(
         width,
         height: PILL_HEIGHT,
     });
-    scene.shapes.push(Shape::Box {
+    scene.island_shapes.push(Shape::Box {
         area: Area::new(0.0, 0.0, width, PILL_HEIGHT),
         radius: PILL_HEIGHT / 2.0,
         fill: palette.ink(CAPSULE_ALPHA),
     });
-    scene.shapes.push(Shape::Line {
+    scene.island_shapes.push(Shape::Line {
         from: Point {
             x: quick_end,
             y: (PILL_HEIGHT - DIVIDER_HEIGHT) / 2.0,
@@ -284,6 +284,25 @@ mod tests {
                 "09:05".to_owned(),
                 "sáb 7 mar".to_owned()
             ]
+        );
+    }
+
+    #[test]
+    fn the_capsule_and_its_divider_are_only_for_islands() {
+        let scene = status_scene(
+            &reading(Network::Wired, None),
+            &Palette::dark(),
+            &FixedWidthText,
+        );
+        assert!(matches!(
+            scene.island_shapes[..],
+            [Shape::Box { .. }, Shape::Line { .. }]
+        ));
+        assert!(
+            scene
+                .shapes
+                .iter()
+                .all(|shape| matches!(shape, Shape::Text { .. }))
         );
     }
 
