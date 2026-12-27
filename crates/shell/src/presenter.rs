@@ -17,6 +17,7 @@ pub struct WindowNames {
     pub tray: &'static str,
     pub dock_menu: &'static str,
     pub band_menu: &'static str,
+    pub switch: &'static str,
 }
 
 pub trait Presenter {

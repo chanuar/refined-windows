@@ -1381,6 +1381,7 @@ impl State {
             PanelContent::Notifications => names.notifications,
             PanelContent::Tray => names.tray,
         };
+        panel.set_switch_name(names.switch);
         panel.set_accessible_name(name);
     }
 

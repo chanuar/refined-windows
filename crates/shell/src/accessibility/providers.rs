@@ -37,8 +37,6 @@ use refined_windows_core::scene::{Area, Point};
 
 use super::{Described, Focus, Kind, Press};
 
-const SWITCH_NAME: &str = "interruptor";
-
 #[implement(
     IRawElementProviderSimple,
     IRawElementProviderFragment,
@@ -248,7 +246,7 @@ impl IRawElementProviderSimple_Impl for ElementProvider_Impl {
             UIA_NamePropertyId => element.name.as_str().into(),
             UIA_ControlTypePropertyId => control_type(element.role).0.into(),
             UIA_LocalizedControlTypePropertyId if matches!(element.role, Role::Switch { .. }) => {
-                SWITCH_NAME.into()
+                self.window.snapshot().switch_name.into()
             }
             UIA_IsKeyboardFocusablePropertyId => {
                 (self.window.kind == Kind::Panel && element.action.is_some()).into()

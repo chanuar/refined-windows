@@ -316,6 +316,10 @@ impl PanelWindow {
         let _set = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) };
     }
 
+    pub(crate) fn set_switch_name(&self, name: &'static str) {
+        self.accessible.set_switch_name(name);
+    }
+
     fn to_scene(&self, (x, y): (i32, i32)) -> Point {
         let scale = scale_of(self.dpi);
         let margin = (MARGIN_DIPS * scale).round();
