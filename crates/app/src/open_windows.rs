@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
@@ -78,8 +79,34 @@ impl OpenWindow {
     }
 }
 
-pub(crate) fn open_windows() -> Vec<OpenWindow> {
-    taskbar_handles().into_iter().map(describe).collect()
+/// The program of a window never changes, and asking for it is most of the work of listing them.
+#[derive(Default)]
+pub(crate) struct KnownPrograms(HashMap<(WindowId, u32), WindowProcess>);
+
+impl KnownPrograms {
+    fn of(&mut self, window: WindowId, process: u32) -> WindowProcess {
+        self.0.get(&(window, process)).cloned().unwrap_or_else(|| {
+            let found = window_process(process);
+            if found.executable.is_some() {
+                self.0.insert((window, process), found.clone());
+            }
+            found
+        })
+    }
+
+    fn forget_closed(&mut self, open: &[OpenWindow]) {
+        self.0
+            .retain(|(window, _), _| open.iter().any(|open| open.dock.id == *window));
+    }
+}
+
+pub(crate) fn open_windows(known: &mut KnownPrograms) -> Vec<OpenWindow> {
+    let open: Vec<OpenWindow> = taskbar_handles()
+        .into_iter()
+        .map(|window| describe(window, known))
+        .collect();
+    known.forget_closed(&open);
+    open
 }
 
 pub(crate) fn window_states() -> Vec<WindowState> {
@@ -208,18 +235,18 @@ fn is_minimized(window: HWND) -> bool {
     unsafe { IsIconic(window) }.as_bool()
 }
 
-fn describe(window: HWND) -> OpenWindow {
+fn describe(window: HWND, known: &mut KnownPrograms) -> OpenWindow {
+    let id = id_of(window);
     let WindowProcess {
         executable,
         package_app,
-    } = window_process(process_of(window));
+    } = known.of(id, process_of(window));
     let source = AppSource {
         user_model_id: user_model_id(window)
             .or(package_app)
             .or_else(|| executable.as_deref().and_then(implicit_user_model_id)),
         executable,
     };
-    let id = id_of(window);
     OpenWindow {
         dock: DockWindow {
             id,
@@ -330,7 +357,7 @@ pub(crate) fn take_co_task_string(text: PWSTR) -> Option<String> {
     owned
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WindowProcess {
     pub(crate) executable: Option<PathBuf>,
     pub(crate) package_app: Option<String>,
@@ -403,6 +430,29 @@ pub(crate) fn window_of(id: WindowId) -> HWND {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_program_of_a_window_is_asked_for_once_and_forgotten_when_it_closes() {
+        let own = std::process::id();
+        let mut known = KnownPrograms::default();
+        assert_eq!(known.of(WindowId(1), own), window_process(own));
+        let remembered = WindowProcess {
+            executable: Some(PathBuf::from(r"C:\Apps\Remembered.exe")),
+            package_app: None,
+        };
+        known.0.insert((WindowId(1), own), remembered.clone());
+        assert_eq!(known.of(WindowId(1), own), remembered);
+        assert_eq!(known.of(WindowId(2), own), window_process(own));
+        known.forget_closed(&[]);
+        assert!(known.0.is_empty());
+    }
+
+    #[test]
+    fn a_program_that_could_not_be_read_is_asked_for_again() {
+        let mut known = KnownPrograms::default();
+        assert_eq!(known.of(WindowId(1), 0), WindowProcess::default());
+        assert!(known.0.is_empty());
+    }
 
     #[test]
     fn a_window_without_an_app_gets_its_own_id() {
