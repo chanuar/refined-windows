@@ -1,5 +1,4 @@
 use windows::Foundation::Numerics::{Vector2, Vector3};
-use windows::Foundation::TimeSpan;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{ContainerVisual, SpriteVisual};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -20,6 +19,7 @@ use refined_windows_core::layout::{Dpi, Rect};
 
 use crate::appearance::Look;
 use crate::control::{self, WM_BAND_CLICK, WM_BAND_MENU, WM_PILL_HOVER};
+use crate::fade::Fade;
 use crate::glass::{Glass, STANDARD_DPI, filling_sprite, to_f32};
 use crate::pill_window::{PillWindow, set_window_attribute};
 use crate::pointer_light::PointerLight;
@@ -28,9 +28,6 @@ use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
 
 pub(crate) const CLASS_NAME: PCWSTR = w!("RefinedWindows.Band");
 const DIVIDER_HEIGHT: f32 = 24.0;
-const MERGE_DURATION: TimeSpan = TimeSpan {
-    duration: 2_000_000,
-};
 
 #[derive(Clone, PartialEq, Eq)]
 struct Layout {
@@ -49,6 +46,7 @@ pub(crate) struct BandWindow {
     light: PointerLight,
     dividers: ContainerVisual,
     shown: Option<Layout>,
+    fade: Option<Fade>,
 }
 
 impl BandWindow {
@@ -120,6 +118,7 @@ impl BandWindow {
             light,
             dividers,
             shown: None,
+            fade: None,
         })
     }
 
@@ -156,16 +155,29 @@ impl BandWindow {
         let _aimed = self.light.aim(glass, target);
     }
 
-    pub(crate) fn fade(&self, glass: &Glass, shown: bool, animate: bool) -> Result<()> {
-        let opacity = if shown { 1.0 } else { 0.0 };
-        if !animate {
-            self.root.StopAnimation(&"Opacity".into())?;
-            return self.root.SetOpacity(opacity);
+    pub(crate) fn fade(&mut self, shown: bool, animate: bool) {
+        if animate {
+            self.fade = Some(if shown {
+                Fade::entering()
+            } else {
+                Fade::leaving()
+            });
+            return;
         }
-        let fade = glass.compositor.CreateScalarKeyFrameAnimation()?;
-        fade.InsertKeyFrame(1.0, opacity)?;
-        fade.SetDuration(MERGE_DURATION)?;
-        self.root.StartAnimation(&"Opacity".into(), &fade)
+        self.fade = None;
+        let _set = self.root.SetOpacity(if shown { 1.0 } else { 0.0 });
+    }
+
+    pub(crate) fn step_fade(&mut self) -> bool {
+        let Some(fade) = self.fade else {
+            return false;
+        };
+        let (opacity, finished) = fade.opacity_now();
+        let _set = self.root.SetOpacity(opacity);
+        if finished {
+            self.fade = None;
+        }
+        !finished
     }
 
     pub(crate) fn slide(&self, glass: &Glass, distance: f32, direction: Slide, animate: bool) {
