@@ -27,7 +27,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 
 - Codex limits: `account/rateLimits/read` over `codex app-server` stdio; session `.jsonl` files as fallback. Field names follow the installed Codex version, check `codex app-server generate-json-schema` when they change.
 - Claude limits: `statusLine` stdin JSON, `rate_limits.five_hour` and `rate_limits.seven_day`; and the text of `claude -p /usage --output-format json` (lines `Current session:` and `Current week (all models):`, reset times in local time), run directly without a shell, with `--tools "" --model haiku` as a second guard and `--strict-mcp-config` so it starts no MCP servers. If its JSON reports `num_turns` or `total_cost_usd` other than 0, the app stops polling `/usage` until restart. Never read `credential_expires_at`. The view shows whichever reading is newest.
-- Timestamps from sources are Unix seconds, UTC. Convert to local time only for display.
+- Timestamps from sources are Unix seconds, UTC. Convert to local time only for display. The GitHub query is the exception: GitHub counts contributions by calendar date, so it takes the local date.
 - Every hit area needs a spoken name: its own text, or a label when it only has an icon.
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
 - Notifications from other apps are read only while the user turns the count on, are kept in memory and are never written or logged. The list is read again when the notification log of Windows changes size or date; its contents are never opened.
