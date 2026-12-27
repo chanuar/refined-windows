@@ -877,7 +877,12 @@ impl View {
             }
             Update::Failed(Source::Codex, cause) => self.codex_failure = Some(cause),
             Update::Failed(Source::Claude, cause) => self.claude_failure = Some(cause),
-            Update::Failed(Source::GitHub, cause) => self.github_failure = Some(cause),
+            Update::Failed(Source::GitHub, cause) => {
+                if cause == Cause::NotSignedIn {
+                    self.github = None;
+                }
+                self.github_failure = Some(cause);
+            }
         }
     }
 
@@ -1463,7 +1468,7 @@ fn attention_dot(snapshot: &GitHubSnapshot, palette: &Palette) -> Option<Color> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use refined_windows_core::scene::Shape;
@@ -1684,29 +1689,30 @@ mod tests {
     const LAST_MINUTE_OF_2026_UTC: i64 = 1_798_761_540;
 
     fn github(read_at: i64, warnings: &[&str]) -> Reading<GitHubSnapshot> {
+        Reading::new(snapshot(warnings), Timestamp::from_unix_seconds(read_at))
+    }
+
+    pub(crate) fn snapshot(warnings: &[&str]) -> GitHubSnapshot {
         let nothing = PullRequestList {
             total: 0,
             items: Vec::new(),
         };
-        Reading::new(
-            GitHubSnapshot {
-                login: "ana-sample".to_owned(),
-                calendar: ContributionCalendar {
-                    total: 0,
-                    weeks: Vec::new(),
-                },
-                month_commits: MonthCommits {
-                    total: 7,
-                    top_repositories: Vec::new(),
-                },
-                authored_pull_requests: nothing.clone(),
-                review_requests: nothing,
-                default_branches: Vec::new(),
-                actions: ActionsSummary::default(),
-                warnings: warnings.iter().map(|&text| text.to_owned()).collect(),
+        GitHubSnapshot {
+            login: "ana-sample".to_owned(),
+            calendar: ContributionCalendar {
+                total: 0,
+                weeks: Vec::new(),
             },
-            Timestamp::from_unix_seconds(read_at),
-        )
+            month_commits: MonthCommits {
+                total: 7,
+                top_repositories: Vec::new(),
+            },
+            authored_pull_requests: nothing.clone(),
+            review_requests: nothing,
+            default_branches: Vec::new(),
+            actions: ActionsSummary::default(),
+            warnings: warnings.iter().map(|&text| text.to_owned()).collect(),
+        }
     }
 
     fn github_texts(view: &View, at: i64) -> (Vec<String>, Vec<String>) {
@@ -1749,15 +1755,28 @@ mod tests {
     fn github_says_why_it_failed() {
         let mut view = View::default();
         view.apply(Update::GitHub(github(NOW, &[])));
-        view.apply(Update::Failed(Source::GitHub, Cause::NotSignedIn));
+        view.apply(Update::Failed(Source::GitHub, Cause::RateLimited));
         let (pill, panel) = github_texts(&view, NOW + 7_200);
         assert!(pill.contains(&"dato de hace 2 h".to_owned()));
         assert!(panel.contains(
-            &"ana-sample · inicia sesión con gh auth login, dato de hace 2 h".to_owned()
+            &"ana-sample · límite de consultas a GitHub alcanzado, dato de hace 2 h".to_owned()
         ));
         view.apply(Update::Failed(Source::GitHub, Cause::Offline));
         let (pill, _) = github_texts(&view, NOW + 7_200);
         assert!(pill.contains(&"sin conexión, dato de hace 2 h".to_owned()));
+    }
+
+    #[test]
+    fn signing_out_of_github_takes_its_data_away() {
+        let mut view = View::default();
+        view.apply(Update::GitHub(github(NOW, &[])));
+        view.apply(Update::Failed(Source::GitHub, Cause::NotSignedIn));
+        let pill = view.github_pill(now(), &Palette::dark(), &FixedWidthText);
+        assert_eq!(pill, None);
+        assert_eq!(
+            view.missing_data(GITHUB_PILL),
+            ["Sin datos: inicia sesión con gh auth login"]
+        );
     }
 
     fn presenter() -> (AppPresenter<FixedClock>, Receiver<Settings>) {
