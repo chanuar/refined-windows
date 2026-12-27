@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -8,9 +9,10 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegG
 use windows::Win32::UI::Accessibility::{
     AutomationElementMode, AutomationElementMode_Full, AutomationElementMode_None, CUIAutomation8,
     IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationElement3,
-    IUIAutomationInvokePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_NamePropertyId,
+    IUIAutomationInvokePattern, IUIAutomationTogglePattern, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
+    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_HelpTextPropertyId,
+    UIA_InvokePatternId, UIA_NamePropertyId, UIA_TogglePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, FindWindowExW, FindWindowW, IsHungAppWindow,
@@ -28,6 +30,8 @@ const TASKBAR_SETTINGS: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\
 const ONLY_WHERE_THE_WINDOW_IS: u32 = 2;
 const OVERLAY_ID: &str = "OverlayIcon";
 const SYSTEM_BUTTON_ID: &str = "SystemTrayIcon";
+const START_ID: &str = "StartButton";
+const STATUS_CLASS_PREFIX: &str = "SystemTray.OmniButton";
 const CONNECTION_TIMEOUT_MS: u32 = 500;
 const TRANSACTION_TIMEOUT_MS: u32 = 1000;
 const HIDDEN_ICONS_WAIT: Duration = Duration::from_millis(1500);
@@ -45,6 +49,37 @@ pub(crate) struct TaskbarButton {
 impl TaskbarButton {
     pub(crate) fn is_system(&self) -> bool {
         self.automation_id == SYSTEM_BUTTON_ID
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SystemButton {
+    Start,
+    StartTools,
+    QuickSettings,
+    Clock,
+}
+
+impl SystemButton {
+    /// The clock is the last of the status buttons and quick settings the one before it.
+    fn choose<T>(
+        self,
+        start: Option<T>,
+        mut status_from_the_right: impl Iterator<Item = T>,
+    ) -> Option<T> {
+        match self {
+            Self::Start | Self::StartTools => start,
+            Self::Clock => status_from_the_right.next(),
+            Self::QuickSettings => status_from_the_right.nth(1),
+        }
+    }
+
+    fn press(self, element: &IUIAutomationElement) -> Result<()> {
+        match self {
+            Self::Start => toggle(element),
+            Self::StartTools => show_menu(element),
+            Self::QuickSettings | Self::Clock => invoke(element),
+        }
     }
 }
 
@@ -107,9 +142,7 @@ impl TaskbarAutomation {
         } else {
             element
         };
-        // SAFETY: this only lets the owner of the icon bring its window to the front; it fails
-        // harmlessly when this process may not grant it.
-        let _allowed = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        let_others_come_to_the_front();
         let done = match action {
             TrayGesture::Press => invoke(&element),
             TrayGesture::ShowMenu => show_menu(&element),
@@ -118,6 +151,34 @@ impl TaskbarAutomation {
             ActionOutcome::Done
         } else {
             ActionOutcome::Refused
+        }
+    }
+
+    pub(crate) fn press(&self, button: SystemButton) -> ActionOutcome {
+        let Some(root) = responsive_taskbar()
+            .and_then(xaml_bridge)
+            .and_then(|taskbar| self.root(taskbar, &self.acting).ok())
+        else {
+            return ActionOutcome::IconNotFound;
+        };
+        let mut start = None;
+        let mut status = Vec::new();
+        for_each_element(&root, &mut |element| {
+            if automation_id(element) == START_ID {
+                start = Some(element.clone());
+            } else if class_name(element).starts_with(STATUS_CLASS_PREFIX) {
+                // SAFETY: the bounds were requested in the cache.
+                let bounds = unsafe { element.CachedBoundingRectangle() }.unwrap_or_default();
+                status.push((bounds.left, element.clone()));
+            }
+        });
+        status.sort_by_key(|&(left, _)| Reverse(left));
+        let chosen = button.choose(start, status.into_iter().map(|(_, element)| element));
+        let_others_come_to_the_front();
+        match chosen.map(|element| button.press(&element)) {
+            Some(Ok(())) => ActionOutcome::Done,
+            Some(Err(_)) => ActionOutcome::Refused,
+            None => ActionOutcome::IconNotFound,
         }
     }
 
@@ -174,6 +235,7 @@ fn cache_request(
     for property in [
         UIA_AutomationIdPropertyId,
         UIA_NamePropertyId,
+        UIA_ClassNamePropertyId,
         UIA_HelpTextPropertyId,
         UIA_BoundingRectanglePropertyId,
         UIA_ControlTypePropertyId,
@@ -238,6 +300,11 @@ fn automation_id(element: &IUIAutomationElement) -> String {
     text_of(unsafe { element.CachedAutomationId() })
 }
 
+fn class_name(element: &IUIAutomationElement) -> String {
+    // SAFETY: the class name was requested in the cache.
+    text_of(unsafe { element.CachedClassName() })
+}
+
 fn text_of(text: Result<BSTR>) -> String {
     text.map_or_else(|_| String::new(), |text| String::from_utf16_lossy(&text))
 }
@@ -251,12 +318,26 @@ pub(crate) const fn area_of(bounds: RECT) -> ScreenArea {
     }
 }
 
+fn let_others_come_to_the_front() {
+    // SAFETY: this only lets the pressed button bring its window to the front; it fails
+    // harmlessly when this process may not grant it.
+    let _allowed = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
 fn invoke(element: &IUIAutomationElement) -> Result<()> {
     // SAFETY: `element` is a live reference to a taskbar button.
     let pattern: IUIAutomationInvokePattern =
         unsafe { element.GetCurrentPatternAs(UIA_InvokePatternId) }?;
     // SAFETY: `pattern` is live.
     unsafe { pattern.Invoke() }
+}
+
+fn toggle(element: &IUIAutomationElement) -> Result<()> {
+    // SAFETY: `element` is a live reference to a taskbar button.
+    let pattern: IUIAutomationTogglePattern =
+        unsafe { element.GetCurrentPatternAs(UIA_TogglePatternId) }?;
+    // SAFETY: `pattern` is live.
+    unsafe { pattern.Toggle() }
 }
 
 fn show_menu(element: &IUIAutomationElement) -> Result<()> {
@@ -320,4 +401,23 @@ fn open_hidden_icons() -> Option<HWND> {
 fn xaml_bridge(window: HWND) -> Option<HWND> {
     // SAFETY: the class name is static and a closed window makes the call fail.
     unsafe { FindWindowExW(Some(window), None, XAML_BRIDGE, None) }.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_is_the_last_status_button_and_quick_settings_the_one_before() {
+        let chosen =
+            |button: SystemButton| button.choose(Some("start"), ["clock", "volume"].into_iter());
+        assert_eq!(chosen(SystemButton::Start), Some("start"));
+        assert_eq!(chosen(SystemButton::StartTools), Some("start"));
+        assert_eq!(chosen(SystemButton::Clock), Some("clock"));
+        assert_eq!(chosen(SystemButton::QuickSettings), Some("volume"));
+        assert_eq!(
+            SystemButton::QuickSettings.choose(None, ["clock"].into_iter()),
+            None
+        );
+    }
 }
