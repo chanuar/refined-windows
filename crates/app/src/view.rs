@@ -1160,6 +1160,7 @@ impl View {
                 self.github = Some(reading);
                 self.github_failure = None;
             }
+            Update::GitHubAccountChanged => self.github = None,
             Update::Failed(Source::Codex, cause) => self.codex_failure = Some(cause),
             Update::Failed(Source::Claude, cause) => self.claude_failure = Some(cause),
             Update::Failed(Source::GitHub, cause) => {
