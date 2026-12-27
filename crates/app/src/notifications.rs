@@ -13,6 +13,7 @@ use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
 use windows::core::Result;
@@ -65,6 +66,10 @@ impl ChangeWatch {
         self.seen = log;
         self.read_at = Some(now);
         true
+    }
+
+    fn read_failed(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -181,13 +186,23 @@ fn serve(inbox: &Receiver<Request>, outbox: &Sender<Answer>, on_change: impl Fn(
             }
             continue;
         }
-        let list = read(previous.as_ref()).ok().map(|notifications| {
-            load_missing_icons(&mut icons, &notifications);
-            NotificationList {
-                notifications,
-                icons: icons.clone(),
+        let list = match read(previous.as_ref()) {
+            Ok(notifications) => {
+                load_missing_icons(&mut icons, &notifications);
+                Some(NotificationList {
+                    notifications,
+                    icons: icons.clone(),
+                })
             }
-        });
+            Err(error) if error.code() == E_ACCESSDENIED => None,
+            Err(_) => {
+                watch.read_failed();
+                if outbox.send(Answer::NothingNew).is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
         let changed = list != previous;
         previous.clone_from(&list);
         if outbox
@@ -213,7 +228,7 @@ fn listener() -> Result<UserNotificationListener> {
     if status == UserNotificationListenerAccessStatus::Allowed {
         Ok(listener)
     } else {
-        Err(windows::Win32::Foundation::E_ACCESSDENIED.into())
+        Err(E_ACCESSDENIED.into())
     }
 }
 
@@ -374,6 +389,20 @@ mod tests {
         assert!(watch.should_read(log(2), start + CHECK_EVERY * 2));
         assert!(!watch.should_read(log(2), start + CHECK_EVERY * 3));
         assert!(watch.should_read(log(2), start + CHECK_EVERY * 2 + READ_ANYWAY_AFTER));
+    }
+
+    #[test]
+    fn a_failed_read_is_tried_again_at_the_next_check() {
+        let start = Instant::now();
+        let log = Some(LogState {
+            length: 1,
+            modified: SystemTime::UNIX_EPOCH,
+        });
+        let mut watch = ChangeWatch::default();
+        assert!(watch.should_read(log, start));
+        watch.read_failed();
+        assert!(watch.should_read(log, start + CHECK_EVERY));
+        assert!(!watch.should_read(log, start + CHECK_EVERY * 2));
     }
 
     #[test]
