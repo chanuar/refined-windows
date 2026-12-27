@@ -158,9 +158,7 @@ impl PanelWindow {
             content,
         };
         panel.place(anchor)?;
-        // SAFETY: this only acts on the handle. Windows may refuse when a screen reader opened the
-        // panel; then the next change of foreground closes it.
-        let _focused = unsafe { SetForegroundWindow(hwnd) };
+        panel.come_to_front();
         panel.visual.animate_open(glass, dpi)?;
         Ok(panel)
     }
@@ -265,6 +263,12 @@ impl PanelWindow {
             hit: self.focused?,
             action: self.focused_action()?.clone(),
         })
+    }
+
+    pub(crate) fn come_to_front(&self) {
+        // SAFETY: this only acts on the handle. Windows may refuse when a screen reader opened the
+        // panel; then the next change of foreground closes it.
+        let _focused = unsafe { SetForegroundWindow(self.hwnd) };
     }
 
     pub(crate) fn is_in_front(&self) -> bool {

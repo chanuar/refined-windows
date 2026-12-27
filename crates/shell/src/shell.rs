@@ -1,6 +1,7 @@
 mod autohiding;
 mod cards;
 mod dragging;
+mod flyouts;
 mod keyboard;
 mod screen_reader;
 mod tray_menu;
@@ -109,6 +110,7 @@ const CARD_TIMER: usize = 12;
 const BAND_FADE_TIMER: usize = 13;
 const BAND_FADE_FRAME_MS: u32 = 15;
 const TRAY_MENU_TIMER: usize = 14;
+const FLYOUT_TIMER: usize = 15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandMode {
@@ -220,6 +222,7 @@ struct State {
     closing_panel: Option<PanelWindow>,
     panel_closed: Option<(PanelContent, Instant)>,
     tray_menu: Option<tray_menu::OpenMenu>,
+    closing_flyout: Option<flyouts::ClosingFlyout>,
     hotkey: Option<Hotkey>,
     recording_hotkey: bool,
     autohide: Option<autohiding::AutoHiding>,
@@ -971,7 +974,7 @@ impl State {
     }
 
     fn close_panel_left_behind(&mut self) {
-        if self.tray_menu.is_some() {
+        if self.tray_menu.is_some() || self.closing_flyout.is_some() {
             return;
         }
         if self
@@ -1199,11 +1202,7 @@ impl State {
                 self.refresh_panel();
                 self.refresh_status();
             }
-            Action::Dock(_) => {
-                self.close_panel();
-                self.presenter.act(action);
-                schedule_dock_refresh(self.control);
-            }
+            Action::Dock(_) => self.act_on_dock(action),
             Action::Media(_) => {
                 self.presenter.act(action);
                 self.refresh_panel();
@@ -1376,6 +1375,7 @@ impl State {
             };
             self.presenter.panel_opened(opened, started.elapsed());
             self.panel = Some(panel);
+            self.focus_panel_over_flyout();
         }
     }
 
@@ -1702,6 +1702,7 @@ impl Shell {
             closing_panel: None,
             panel_closed: None,
             tray_menu: None,
+            closing_flyout: None,
             hotkey: None,
             recording_hotkey: false,
             autohide: None,
@@ -1925,6 +1926,7 @@ fn timer_fired(control: HWND, timer: usize) {
         CARD_TIMER => with_state(State::step_cards),
         BAND_FADE_TIMER => with_state(State::step_band_fades),
         TRAY_MENU_TIMER => with_state(State::follow_tray_menu),
+        FLYOUT_TIMER => with_state(State::follow_closing_flyout),
         _ => {}
     }
 }
@@ -1995,7 +1997,7 @@ fn pointer_on_band(message: u32, wparam: WPARAM, lparam: LPARAM) {
         WM_PILL_MENU | WM_PILL_MIDDLE if is_dragging_icon() => {}
         WM_PILL_MENU => with_state(|state| state.pill_menu(wparam, lparam)),
         WM_PILL_MIDDLE => with_state(|state| state.pill_middle_clicked(wparam, lparam)),
-        WM_BAND_CLICK => with_state(State::close_panel),
+        WM_BAND_CLICK => with_state(State::empty_band_clicked),
         WM_BAND_MENU => with_state(|state| state.band_menu(wparam, lparam)),
         _ => {}
     }

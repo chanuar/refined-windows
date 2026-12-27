@@ -8,6 +8,7 @@ mod control;
 mod deferred;
 mod event_hook;
 mod fade;
+mod foreground;
 mod fullscreen;
 mod glass;
 mod hidden_icons;
