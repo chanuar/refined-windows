@@ -19,6 +19,7 @@ use crate::dock_scenes::{
 use crate::open_windows::{self, AppSource, OpenWindow, WindowState};
 use crate::pinned_apps::{self, PinnedApp};
 use crate::system_flyouts;
+use crate::taskbar_automation::app_spread;
 use crate::taskbar_reader::TaskbarReading;
 use crate::theme::Palette;
 use crate::unread_badges::{Badge, Badges};
@@ -177,7 +178,7 @@ impl TaskbarDock {
                 window
             })
             .collect();
-        let placed = self
+        let placed: Vec<_> = self
             .app_order
             .arrange(self.order.arrange(windows))
             .into_iter()
@@ -186,7 +187,7 @@ impl TaskbarDock {
         let pinned: Vec<AppId> = self.pinned.iter().map(|pin| pin.app.clone()).collect();
         let flashing: Vec<WindowId> = flashing.iter().copied().map(WindowId).collect();
         let monitors: Vec<Rect> = spaces.iter().map(|space| space.monitor).collect();
-        let shown: Vec<ShownDock> = split_by_monitor(placed, &monitors)
+        let shown: Vec<ShownDock> = split_by_monitor(&placed, &monitors, app_spread())
             .iter()
             .zip(spaces)
             .map(|(windows, space)| {
