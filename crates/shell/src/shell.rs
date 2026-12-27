@@ -1067,6 +1067,15 @@ impl State {
         self.wake();
     }
 
+    fn windows_settings_changed(&mut self) {
+        if self.presenter.windows_settings_changed() {
+            self.refresh_views();
+            self.refresh_dock();
+            self.refresh_status();
+            self.refresh_panel();
+        }
+    }
+
     fn repaint_in_new_colors(&mut self) {
         self.hide_preview();
         for pill in self
@@ -2178,6 +2187,7 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
+            with_state(State::windows_settings_changed);
             schedule_relayout(hwnd);
             LRESULT(0)
         }

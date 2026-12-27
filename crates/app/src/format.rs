@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use refined_windows_core::hotkey::Hotkey;
+
 use crate::language::{Hours, Language, Locale};
 use crate::local_time::{LocalDateTime, Weekday};
 
@@ -68,6 +70,25 @@ pub(crate) fn clock(local: LocalDateTime, locale: Locale) -> String {
     }
 }
 
+fn at_time(time: &str) -> String {
+    format!("a {}", the_time(time))
+}
+
+fn the_time(time: &str) -> String {
+    let hour = time.split(':').next();
+    let is_one = hour.is_some_and(|hour| matches!(hour, "1" | "01"));
+    let article = if is_one { "la" } else { "las" };
+    format!("{article} {time}")
+}
+
+pub(crate) fn hotkey(hotkey: Hotkey, locale: Locale) -> String {
+    let text = hotkey.to_string();
+    match text.strip_suffix("Space") {
+        Some(modifiers) => format!("{modifiers}{}", locale.pick("Espacio", "Space")),
+        None => text,
+    }
+}
+
 pub(crate) fn moment(today: LocalDateTime, at: LocalDateTime, locale: Locale) -> String {
     if at.days_until(today) == 0 {
         clock(at, locale)
@@ -109,7 +130,7 @@ pub(crate) fn reset_text(
         0 => {
             let within = within(left, locale);
             return match locale.language {
-                Language::Spanish => format!("Se reinicia a las {time}, {within}"),
+                Language::Spanish => format!("Se reinicia {}, {within}", at_time(&time)),
                 Language::English => format!("Resets at {time}, {within}"),
             };
         }
@@ -122,7 +143,7 @@ pub(crate) fn reset_text(
         _ => on_date(reset, locale),
     };
     match locale.language {
-        Language::Spanish => format!("Se reinicia {day} a las {time}"),
+        Language::Spanish => format!("Se reinicia {day} {}", at_time(&time)),
         Language::English => format!("Resets {day} at {time}"),
     }
 }
@@ -139,10 +160,14 @@ pub(crate) fn updated_text(
     let day = day_before_time(now, read_at, locale);
     match locale.language {
         Language::Spanish => match (fresh, day) {
-            (true, None) => format!("Actualizado a las {time} ({ago})"),
-            (true, Some(day)) => format!("Actualizado {day} a las {time} ({ago})"),
-            (false, None) => format!("Sin datos nuevos desde las {time} ({ago})"),
-            (false, Some(day)) => format!("Sin datos nuevos desde {day} a las {time} ({ago})"),
+            (true, None) => format!("Actualizado {} ({ago})", at_time(&time)),
+            (true, Some(day)) => format!("Actualizado {day} {} ({ago})", at_time(&time)),
+            (false, None) => {
+                format!("Sin datos nuevos desde {} ({ago})", the_time(&time))
+            }
+            (false, Some(day)) => {
+                format!("Sin datos nuevos desde {day} {} ({ago})", at_time(&time))
+            }
         },
         Language::English => match (fresh, day) {
             (true, None) => format!("Updated at {time} ({ago})"),
@@ -165,8 +190,8 @@ pub(crate) fn last_read_github(
     }
     let time = clock(read_at, locale);
     match (locale.language, day_before_time(now, read_at, locale)) {
-        (Language::Spanish, None) => format!("actualizado a las {time}"),
-        (Language::Spanish, Some(day)) => format!("actualizado {day} a las {time}"),
+        (Language::Spanish, None) => format!("actualizado {}", at_time(&time)),
+        (Language::Spanish, Some(day)) => format!("actualizado {day} {}", at_time(&time)),
         (Language::English, None) => format!("updated at {time}"),
         (Language::English, Some(day)) => format!("updated {day} at {time}"),
     }
@@ -229,20 +254,44 @@ pub(crate) fn weekday_name(weekday: Weekday, locale: Locale) -> &'static str {
     }
 }
 
-pub(crate) fn commits_this_month(month: u8, locale: Locale) -> String {
+pub(crate) fn commits_this_month(count: u32, month: u8, locale: Locale) -> String {
     format!(
-        "commits {} {}",
+        "{} {} {}",
+        commits(count),
         locale.pick("en", "in"),
         month_name(month, locale)
     )
 }
 
-pub(crate) fn commits_this_month_short(month: u8, locale: Locale) -> String {
+pub(crate) fn commits_this_month_short(count: u32, month: u8, locale: Locale) -> String {
     format!(
-        "commits {} {}",
+        "{} {} {}",
+        commits(count),
         locale.pick("en", "in"),
         month_short(month, locale)
     )
+}
+
+pub(crate) fn open_pull_requests(count: u32, locale: Locale) -> String {
+    if count == 1 {
+        locale.pick("PR tuya abierta", "open PR of yours")
+    } else {
+        locale.pick("PRs tuyas abiertas", "your open PRs")
+    }
+    .to_owned()
+}
+
+pub(crate) fn pending_reviews(count: u32, locale: Locale) -> String {
+    let spanish = if count == 1 {
+        "pendiente de tu revisión"
+    } else {
+        "pendientes de tu revisión"
+    };
+    locale.pick(spanish, "waiting for your review").to_owned()
+}
+
+const fn commits(count: u32) -> &'static str {
+    if count == 1 { "commit" } else { "commits" }
 }
 
 fn span(duration: Duration, locale: Locale) -> String {
@@ -677,10 +726,26 @@ mod tests {
 
     #[test]
     fn commits_this_month_in_long_and_short_form() {
-        assert_eq!(commits_this_month(12, SPANISH), "commits en diciembre");
-        assert_eq!(commits_this_month_short(12, SPANISH), "commits en dic.");
-        assert_eq!(commits_this_month(5, SPANISH), "commits en mayo");
-        assert_eq!(commits_this_month_short(5, SPANISH), "commits en may.");
+        assert_eq!(commits_this_month(0, 12, SPANISH), "commits en diciembre");
+        assert_eq!(commits_this_month_short(2, 12, SPANISH), "commits en dic.");
+        assert_eq!(commits_this_month(1, 5, SPANISH), "commit en mayo");
+        assert_eq!(commits_this_month_short(1, 5, SPANISH), "commit en may.");
+    }
+
+    #[test]
+    fn one_o_clock_is_singular_in_spanish() {
+        assert_eq!(at_time("01:20"), "a la 01:20");
+        assert_eq!(at_time("1:20 p. m."), "a la 1:20 p. m.");
+        assert_eq!(at_time("13:20"), "a las 13:20");
+        assert_eq!(the_time("10:01"), "las 10:01");
+    }
+
+    #[test]
+    fn the_space_bar_has_a_name_in_each_language() {
+        let space = Hotkey::parse("Ctrl+Alt+Space").expect("valid");
+        assert_eq!(hotkey(space, SPANISH), "Ctrl+Alt+Espacio");
+        assert_eq!(hotkey(space, ENGLISH), "Ctrl+Alt+Space");
+        assert_eq!(hotkey(Hotkey::DEFAULT, SPANISH), "Ctrl+Alt+B");
     }
 
     #[test]

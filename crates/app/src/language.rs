@@ -1,5 +1,6 @@
 use windows::Win32::Globalization::{GetLocaleInfoEx, GetUserDefaultUILanguage, LOCALE_SSHORTTIME};
-use windows::core::PCWSTR;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use windows::core::{PCWSTR, w};
 
 use crate::paths;
 use crate::settings::Settings;
@@ -111,6 +112,32 @@ const fn language_of(id: u16) -> Language {
 }
 
 fn hours_of_windows() -> Hours {
+    let format = chosen_time_format().unwrap_or_else(time_format_of_the_language);
+    hours_of(&format)
+}
+
+/// `GetLocaleInfoEx` keeps the format the program started with, so a change is only seen here.
+fn chosen_time_format() -> Option<String> {
+    let mut format = [0u16; LONGEST_TIME_FORMAT];
+    let mut size = u32::try_from(size_of_val(&format)).ok()?;
+    // SAFETY: the names are static and `format` is writable for `size` bytes.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Control Panel\International"),
+            w!("sShortTime"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(format.as_mut_ptr().cast()),
+            Some(&raw mut size),
+        )
+    };
+    read.ok().ok()?;
+    let end = format.iter().position(|&unit| unit == 0)?;
+    (end > 0).then(|| String::from_utf16_lossy(&format[..end]))
+}
+
+fn time_format_of_the_language() -> String {
     let mut format = [0; LONGEST_TIME_FORMAT];
     // SAFETY: a null name asks for the locale of the user, and `format` is writable for its
     // whole length.
@@ -119,7 +146,7 @@ fn hours_of_windows() -> Hours {
         .ok()
         .and_then(|length| format.get(..length))
         .unwrap_or_default();
-    hours_of(&String::from_utf16_lossy(written))
+    String::from_utf16_lossy(written)
 }
 
 fn hours_of(time_format: &str) -> Hours {
