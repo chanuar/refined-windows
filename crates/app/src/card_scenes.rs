@@ -1,11 +1,12 @@
 use refined_windows_core::alerts::Service;
 use refined_windows_core::scene::{Action, Area, HitArea, Scene, TextMetrics, Weight};
 
+use crate::account_view::percent_fraction;
 use crate::close_button;
 use crate::language::Locale;
 use crate::panel_scenes::Column;
 use crate::theme::{Palette, style};
-use crate::view::{LIMITS_PILL, percent_fraction};
+use crate::view::LIMITS_PILL;
 
 pub(crate) const CARD_WIDTH: f32 = 340.0;
 const PADDING_X: f32 = 16.0;
