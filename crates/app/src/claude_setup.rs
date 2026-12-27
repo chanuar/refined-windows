@@ -418,7 +418,8 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    durable_file::replace(path, bytes)
+    let linked = fs::canonicalize(path);
+    durable_file::replace(linked.as_deref().unwrap_or(path), bytes)
 }
 
 #[cfg(test)]
