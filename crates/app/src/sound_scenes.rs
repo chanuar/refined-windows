@@ -75,7 +75,9 @@ pub(crate) fn sound_panel(
     column.gap(6.0);
     draw_outputs(&mut column, &reading.outputs, outputs_open, locale);
     start_section(&mut column, locale.pick("Aplicaciones", "Apps"));
-    draw_apps(&mut column, &reading.apps, locale);
+    if reading.apps_known {
+        draw_apps(&mut column, &reading.apps, locale);
+    }
     column.gap(4.0);
     draw_link(
         &mut column,
@@ -222,6 +224,10 @@ fn shown_apps(apps: &[AppVolume]) -> Vec<&AppVolume> {
 
 fn draw_app(column: &mut Column<'_>, app: &AppVolume, locale: Locale) {
     let palette = column.palette;
+    let name = match &app.other_output {
+        Some(output) => format!("{}, {output}", app.name),
+        None => app.name.clone(),
+    };
     let top = column.y;
     if let Some(artwork) = &app.icon {
         column.shapes.push(Shape::Image {
@@ -242,7 +248,7 @@ fn draw_app(column: &mut Column<'_>, app: &AppVolume, locale: Locale) {
     column.y = top + 6.0;
     column.text_at(&percent, percent_style, column.right - percent_width, None);
     column.text_at(
-        &app.name,
+        &name,
         style(13.0, Weight::Regular, palette.label()),
         left,
         Some(column.right - left - PERCENT_WIDTH),
@@ -260,7 +266,7 @@ fn draw_app(column: &mut Column<'_>, app: &AppVolume, locale: Locale) {
         dimmed(palette.mint, app.volume.muted),
         slider,
         APP_KNOB_RADIUS,
-        format!("{} {}", locale.pick("Volumen de", "Volume of"), app.name),
+        format!("{} {}", locale.pick("Volumen de", "Volume of"), name),
     );
     column.y = top + APP_ROW_HEIGHT;
 }
@@ -301,6 +307,7 @@ mod tests {
             main: Some(HALF),
             outputs: vec![output("Speakers", true), output("Screen", false)],
             apps,
+            apps_known: true,
         }
     }
 
@@ -415,6 +422,24 @@ mod tests {
             chosen,
             [&Action::Sound(SoundCommand::UseOutput("screen".to_owned()))]
         );
+    }
+
+    #[test]
+    fn an_app_that_sounds_somewhere_else_says_where() {
+        let elsewhere = AppVolume {
+            other_output: Some("Screen".to_owned()),
+            ..app("Music", 40)
+        };
+        let scene = panel(&reading(vec![elsewhere]), HALF, SPANISH);
+        assert!(texts(&scene).contains(&"Music, Screen"));
+    }
+
+    #[test]
+    fn apps_that_were_not_read_yet_are_not_said_to_be_silent() {
+        let mut unread = reading(Vec::new());
+        unread.apps_known = false;
+        let scene = panel(&unread, HALF, ENGLISH);
+        assert!(!texts(&scene).contains(&"No app is using sound"));
     }
 
     #[test]
