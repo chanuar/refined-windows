@@ -222,8 +222,6 @@ pub struct HoverLayer {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub size: Size,
-    /// Drawn under `shapes`, and only while the pill floats apart from the bar.
-    pub island_shapes: Vec<Shape>,
     pub shapes: Vec<Shape>,
     pub hits: Vec<HitArea>,
     pub hover_layers: Vec<HoverLayer>,
@@ -235,7 +233,6 @@ impl Scene {
     pub const fn new(size: Size) -> Self {
         Self {
             size,
-            island_shapes: Vec::new(),
             shapes: Vec::new(),
             hits: Vec::new(),
             hover_layers: Vec::new(),

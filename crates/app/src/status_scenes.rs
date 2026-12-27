@@ -14,12 +14,9 @@ const PADDING_X: f32 = 14.0;
 const ICON_SIZE: f32 = 15.0;
 const ICON_GAP: f32 = 12.0;
 const GROUP_GAP: f32 = 16.0;
-const TIME_SIZE: f32 = 12.5;
+const TIME_SIZE: f32 = 13.0;
 const DATE_SIZE: f32 = 11.0;
 const LINE_GAP: f32 = 0.0;
-const CAPSULE_ALPHA: u8 = 22;
-const DIVIDER_ALPHA: u8 = 46;
-const DIVIDER_HEIGHT: f32 = 16.0;
 const BADGE_HEIGHT: f32 = 18.0;
 const BADGE_PADDING: f32 = 5.5;
 const BADGE_GAP: f32 = 9.0;
@@ -80,23 +77,6 @@ pub(crate) fn status_scene(
     let mut scene = Scene::new(Size {
         width,
         height: PILL_HEIGHT,
-    });
-    scene.island_shapes.push(Shape::Box {
-        area: Area::new(0.0, 0.0, width, PILL_HEIGHT),
-        radius: PILL_HEIGHT / 2.0,
-        fill: palette.ink(CAPSULE_ALPHA),
-    });
-    scene.island_shapes.push(Shape::Line {
-        from: Point {
-            x: quick_end,
-            y: (PILL_HEIGHT - DIVIDER_HEIGHT) / 2.0,
-        },
-        to: Point {
-            x: quick_end,
-            y: f32::midpoint(PILL_HEIGHT, DIVIDER_HEIGHT),
-        },
-        stroke: 1.0,
-        color: palette.ink(DIVIDER_ALPHA),
     });
     let mut left = PADDING_X;
     for (icon, size) in icons.into_iter().zip(&icon_sizes) {
@@ -288,16 +268,12 @@ mod tests {
     }
 
     #[test]
-    fn the_capsule_and_its_divider_are_only_for_islands() {
+    fn the_group_draws_no_glass_of_its_own() {
         let scene = status_scene(
             &reading(Network::Wired, None),
             &Palette::dark(),
             &FixedWidthText,
         );
-        assert!(matches!(
-            scene.island_shapes[..],
-            [Shape::Box { .. }, Shape::Line { .. }]
-        ));
         assert!(
             scene
                 .shapes
