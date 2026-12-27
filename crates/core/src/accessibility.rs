@@ -94,10 +94,15 @@ fn role_of(scene: &Scene, action: &Action, label: Option<&Label>) -> Role {
 }
 
 fn texts_of(scene: &Scene) -> Vec<(Area, &str)> {
-    let mut texts: Vec<(Area, &str)> = scene
-        .shapes
+    let mut texts = texts_among(&scene.shapes);
+    texts.sort_by(|(first, _), (second, _)| in_reading_order(*first, *second));
+    texts
+}
+
+fn texts_among(shapes: &[Shape]) -> Vec<(Area, &str)> {
+    shapes
         .iter()
-        .filter_map(|shape| match shape {
+        .flat_map(|shape| match shape {
             Shape::Text {
                 origin,
                 text,
@@ -112,13 +117,15 @@ fn texts_of(scene: &Scene) -> Vec<(Area, &str)> {
                     max_width.map_or(width, |most| width.min(most)),
                     style.size * LINE_HEIGHT,
                 );
-                Some((area, text.as_str()))
+                vec![(area, text.as_str())]
             }
-            _ => None,
+            Shape::Clipped { area, shapes } => texts_among(shapes)
+                .into_iter()
+                .filter(|(text, _)| is_inside(*text, *area))
+                .collect(),
+            _ => Vec::new(),
         })
-        .collect();
-    texts.sort_by(|(first, _), (second, _)| in_reading_order(*first, *second));
-    texts
+        .collect()
 }
 
 fn joined_texts_in(area: Area, texts: &[(Area, &str)]) -> String {
@@ -178,6 +185,22 @@ mod tests {
             area: Area::new(0.0, top, 200.0, 30.0),
             action,
         }
+    }
+
+    #[test]
+    fn text_scrolled_out_of_its_list_is_not_read() {
+        let list = Shape::Clipped {
+            area: Area::new(0.0, 50.0, 200.0, 40.0),
+            shapes: vec![
+                text("above", 0.0, 20.0, Font::Interface),
+                text("inside", 0.0, 60.0, Font::Interface),
+                text("below", 0.0, 120.0, Font::Interface),
+            ],
+        };
+        assert_eq!(
+            summary(&scene(vec![list], Vec::new())),
+            vec![("inside".to_owned(), Role::Text)]
+        );
     }
 
     fn summary(scene: &Scene) -> Vec<(String, Role)> {
