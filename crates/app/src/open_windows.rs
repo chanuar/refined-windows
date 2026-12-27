@@ -19,8 +19,9 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    PostMessageW, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WM_CLOSE,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    PostMessageW, SC_CLOSE, SC_MINIMIZE, SC_RESTORE, SHOW_WINDOW_CMD, SW_MINIMIZE, SW_RESTORE,
+    SetForegroundWindow, ShowWindowAsync, WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -122,26 +123,43 @@ pub(crate) fn title(id: WindowId) -> String {
 }
 
 pub(crate) fn close(id: WindowId) {
+    let window = window_of(id);
     // SAFETY: WM_CLOSE carries no pointers; a closed window makes the post fail.
-    let _posted = unsafe { PostMessageW(Some(window_of(id)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    let posted = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    if posted.is_err() {
+        ask_as_title_bar(window, SC_CLOSE);
+    }
 }
 
 pub(crate) fn activate(id: WindowId) {
     let window = window_of(id);
     // SAFETY: IsIconic only reads from the handle.
     if unsafe { IsIconic(window) }.as_bool() {
-        // SAFETY: ShowWindowAsync only acts on the handle; a closed window makes it fail, and a
-        // window that does not respond cannot block this thread.
-        let _restored = unsafe { ShowWindowAsync(window, SW_RESTORE) };
+        change_size(window, SW_RESTORE, SC_RESTORE);
     }
     // SAFETY: SetForegroundWindow only acts on the handle; a closed window makes it fail.
     let _activated = unsafe { SetForegroundWindow(window) };
 }
 
 pub(crate) fn minimize(id: WindowId) {
+    change_size(window_of(id), SW_MINIMIZE, SC_MINIMIZE);
+}
+
+fn change_size(window: HWND, command: SHOW_WINDOW_CMD, title_bar_command: u32) {
     // SAFETY: ShowWindowAsync only acts on the handle; a closed window makes it fail, and a
     // window that does not respond cannot block this thread.
-    let _minimized = unsafe { ShowWindowAsync(window_of(id), SW_MINIMIZE) };
+    if !unsafe { ShowWindowAsync(window, command) }.as_bool() {
+        ask_as_title_bar(window, title_bar_command);
+    }
+}
+
+/// Windows of elevated programs refuse other requests from a program that is not elevated.
+fn ask_as_title_bar(window: HWND, command: u32) {
+    let Ok(command) = usize::try_from(command) else {
+        return;
+    };
+    // SAFETY: the message carries a number by value; a closed window makes the post fail.
+    let _posted = unsafe { PostMessageW(Some(window), WM_SYSCOMMAND, WPARAM(command), LPARAM(0)) };
 }
 
 pub(crate) extern "system" fn collect(window: HWND, handles: LPARAM) -> BOOL {
