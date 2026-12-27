@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Graphics::SizeInt32;
@@ -28,11 +30,13 @@ use windows::Win32::System::WinRT::{
 use windows::core::{Error, Interface, Result};
 
 use refined_windows_core::dock_drag::Arrangement;
+use refined_windows_core::highlight;
 use refined_windows_core::layout::Dpi;
 use refined_windows_core::scene::{ColorMode, Point, Scene};
 
 use crate::appearance::{self, Look};
 use crate::chrome::Chrome;
+use crate::motion::Glide;
 use crate::paint::Painter;
 use crate::pointer_light::PointerLight;
 use crate::radial::RadialBrush;
@@ -127,8 +131,19 @@ pub(crate) enum PillShape {
 }
 
 const CARD_RADIUS_DIPS: f32 = 12.0;
+const HIGHLIGHT_APPEAR: Duration = Duration::from_millis(120);
+const HIGHLIGHT_FADE: Duration = Duration::from_millis(160);
 
 impl PillShape {
+    pub(crate) const fn glass(self) -> highlight::Glass {
+        match self {
+            Self::Round | Self::Flat => highlight::Glass::Capsule,
+            Self::Card => highlight::Glass::Card {
+                radius: CARD_RADIUS_DIPS,
+            },
+        }
+    }
+
     pub(crate) fn corner_dips(self, height_dips: f32) -> f32 {
         match self {
             Self::Round => height_dips / 2.0,
@@ -216,17 +231,24 @@ impl PillVisual {
         }
     }
 
-    pub(crate) fn highlight(&mut self, highlight: Option<Highlight>) {
+    pub(crate) fn highlight(&mut self, glass: &Glass, highlight: Option<Highlight>) {
         if highlight == self.highlighted {
             return;
         }
-        let _shown = self.show_highlight(highlight);
+        let _shown = self.show_highlight(glass, highlight);
         self.highlighted = highlight;
     }
 
-    fn show_highlight(&self, highlight: Option<Highlight>) -> Result<()> {
+    pub(crate) fn darken(&mut self) {
+        if self.highlighted.take().is_some() {
+            let _stopped = self.highlight.StopAnimation(&"Opacity".into());
+            let _dark = self.highlight.SetOpacity(0.0);
+        }
+    }
+
+    fn show_highlight(&self, glass: &Glass, highlight: Option<Highlight>) -> Result<()> {
         let Some(highlight) = highlight else {
-            return self.highlight.SetOpacity(0.0);
+            return self.fade_highlight(glass, HIGHLIGHT_FADE, 0.0);
         };
         let size = Vector2::new(highlight.width, highlight.height);
         self.highlight
@@ -235,7 +257,18 @@ impl PillVisual {
         self.highlight_clip.SetRight(size.x)?;
         self.highlight_clip.SetBottom(size.y)?;
         round_corners(&self.highlight_clip, highlight.radius)?;
-        self.highlight.SetOpacity(1.0)
+        if self.highlighted.is_some() {
+            return Ok(());
+        }
+        self.fade_highlight(glass, HIGHLIGHT_APPEAR, 1.0)
+    }
+
+    fn fade_highlight(&self, glass: &Glass, duration: Duration, opacity: f32) -> Result<()> {
+        Glide::over(&glass.compositor, duration)?.number(
+            &self.highlight.cast()?,
+            "Opacity",
+            opacity,
+        )
     }
 
     pub(crate) fn set_opacity(&self, opacity: f32) {
@@ -430,7 +463,7 @@ pub(crate) struct Highlight {
     pub(crate) radius: f32,
 }
 
-fn centered(scene: &Scene, width: f32, height: f32) -> Point {
+pub(crate) fn centered(scene: &Scene, width: f32, height: f32) -> Point {
     Point {
         x: ((width - scene.size.width) / 2.0).round(),
         y: ((height - scene.size.height) / 2.0).round(),

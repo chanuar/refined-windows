@@ -12,6 +12,7 @@ pub mod focus;
 pub mod freeze;
 pub mod freshness;
 pub mod fullscreen;
+pub mod highlight;
 pub mod hotkey;
 pub mod layout;
 pub mod media;

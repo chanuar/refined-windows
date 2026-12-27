@@ -16,8 +16,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 use refined_windows_core::dock_drag::Arrangement;
+use refined_windows_core::highlight::{self, RoundedArea};
 use refined_windows_core::layout::{Dpi, Rect};
-use refined_windows_core::scene::{Action, Area, Point};
+use refined_windows_core::scene::{Action, Area, Point, Size};
 use refined_windows_core::tile::Tile;
 
 use crate::accessibility::{self, Accessible, Kind, Press};
@@ -26,7 +27,7 @@ use crate::control::{
     self, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
     WM_PILL_PRESS,
 };
-use crate::glass::{Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, to_f32};
+use crate::glass::{Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, centered, to_f32};
 use crate::presenter::PillView;
 use crate::shell::whole_pixels;
 use crate::slide::Slide;
@@ -37,9 +38,6 @@ fn scale_of(dpi: Dpi) -> f32 {
 }
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Pill");
-const HIGHLIGHT_INSET_DIPS: f32 = 3.0;
-const HIGHLIGHT_RADIUS_DIPS: f32 = 6.0;
-const CAPSULE_MAX_HEIGHT_DIPS: f32 = 48.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Placement {
@@ -176,7 +174,7 @@ impl PillWindow {
             self.show_tile_hover(glass);
         } else {
             let highlight = self.pointer.and_then(|client| self.highlight_at(client));
-            self.visual.highlight(highlight);
+            self.visual.highlight(glass, highlight);
         }
         let layers = self
             .pointer
@@ -212,30 +210,15 @@ impl PillWindow {
     }
 
     fn highlight_at(&self, client: (i32, i32)) -> Option<Highlight> {
-        let placement = self.shown_at?;
-        let point = self.scene_point(client)?;
-        let scene = self.visual.scene()?;
-        let (area, radius) = if scene.hits.is_empty() {
-            let whole = Area::new(0.0, 0.0, scene.size.width, scene.size.height);
-            let inside = point.x >= 0.0
-                && point.y >= 0.0
-                && point.x < scene.size.width
-                && point.y < scene.size.height;
-            let corner = self.visual.shape().corner_dips(scene.size.height);
-            (inside.then_some(whole)?, corner.max(HIGHLIGHT_RADIUS_DIPS))
-        } else {
-            let area = scene.outermost_hit(point)?.area;
-            (area, highlight_radius(area))
-        };
-        let (origin_x, origin_y) = self.scene_origin()?;
-        let scale = scale_of(placement.dpi);
-        Some(Highlight {
-            left: (origin_x + (area.left + HIGHLIGHT_INSET_DIPS) * scale).round(),
-            top: (origin_y + (area.top + HIGHLIGHT_INSET_DIPS) * scale).round(),
-            width: ((area.width - HIGHLIGHT_INSET_DIPS * 2.0) * scale).round(),
-            height: ((area.height - HIGHLIGHT_INSET_DIPS * 2.0) * scale).round(),
-            radius: (radius - HIGHLIGHT_INSET_DIPS).max(0.0) * scale,
-        })
+        let ground = self.ground()?;
+        let lit = highlight::highlight_at(
+            self.visual.scene()?,
+            ground.origin,
+            ground.window,
+            self.visual.shape().glass(),
+            ground.to_dips(client),
+        )?;
+        Some(on_pixels(lit, ground.scale))
     }
 
     fn redraw_if_needed(&mut self, glass: &Glass, placement: Placement) {
@@ -308,28 +291,34 @@ impl PillWindow {
         self.visual.scene()?.tile_at(point).map(|tile| tile.area)
     }
 
-    pub(crate) fn scene_point(&self, (x, y): (i32, i32)) -> Option<Point> {
-        let placement = self.shown_at?;
-        let scene = self.visual.scene()?;
-        let scale = scale_of(placement.dpi);
-        let width = to_f32(placement.rect.width()) / scale;
-        let height = to_f32(placement.rect.height()) / scale;
-        Some(Point {
-            x: to_f32(x) / scale - ((width - scene.size.width) / 2.0).round(),
-            y: to_f32(y) / scale - ((height - scene.size.height) / 2.0).round(),
-        })
+    pub(crate) fn scene_point(&self, client: (i32, i32)) -> Option<Point> {
+        let ground = self.ground()?;
+        Some(highlight::point_in_scene(
+            self.visual.scene()?,
+            ground.origin,
+            ground.window,
+            ground.to_dips(client),
+        ))
     }
 
     pub(crate) fn scene_origin(&self) -> Option<(f32, f32)> {
+        let Ground { origin, scale, .. } = self.ground()?;
+        Some((origin.x * scale, origin.y * scale))
+    }
+
+    fn ground(&self) -> Option<Ground> {
         let placement = self.shown_at?;
         let scene = self.visual.scene()?;
         let scale = scale_of(placement.dpi);
-        let width = to_f32(placement.rect.width()) / scale;
-        let height = to_f32(placement.rect.height()) / scale;
-        Some((
-            ((width - scene.size.width) / 2.0).round() * scale,
-            ((height - scene.size.height) / 2.0).round() * scale,
-        ))
+        let window = Size {
+            width: to_f32(placement.rect.width()) / scale,
+            height: to_f32(placement.rect.height()) / scale,
+        };
+        Some(Ground {
+            origin: centered(scene, window.width, window.height),
+            window,
+            scale,
+        })
     }
 
     pub(crate) const fn hwnd(&self) -> HWND {
@@ -364,7 +353,7 @@ impl PillWindow {
         self.shown_at = None;
         self.visible = false;
         self.pointer = None;
-        self.visual.highlight(None);
+        self.visual.darken();
         self.visual.rest_tiles();
         if self.visual.set_hovered_layers(Vec::new()) {
             self.drawn_at = None;
@@ -450,11 +439,30 @@ fn left_button_down(keys: WPARAM) -> bool {
     u32::try_from(keys.0).is_ok_and(|keys| keys & MK_LBUTTON.0 != 0)
 }
 
-fn highlight_radius(area: Area) -> f32 {
-    if area.height <= CAPSULE_MAX_HEIGHT_DIPS {
-        area.height.min(area.width) / 2.0
-    } else {
-        HIGHLIGHT_RADIUS_DIPS
+struct Ground {
+    origin: Point,
+    window: Size,
+    scale: f32,
+}
+
+impl Ground {
+    fn to_dips(&self, (x, y): (i32, i32)) -> Point {
+        Point {
+            x: to_f32(x) / self.scale,
+            y: to_f32(y) / self.scale,
+        }
+    }
+}
+
+fn on_pixels(lit: RoundedArea, scale: f32) -> Highlight {
+    let edge = |dips: f32| (dips * scale).round();
+    let (left, top) = (edge(lit.area.left), edge(lit.area.top));
+    Highlight {
+        left,
+        top,
+        width: edge(lit.area.left + lit.area.width) - left,
+        height: edge(lit.area.top + lit.area.height) - top,
+        radius: lit.radius * scale,
     }
 }
 
@@ -463,14 +471,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bar_sized_areas_get_a_capsule() {
-        let icon = Area::new(0.0, 0.0, 44.0, 40.0);
-        assert!((highlight_radius(icon) - 20.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn larger_areas_keep_small_corners() {
-        let card = Area::new(0.0, 0.0, 208.0, 150.0);
-        assert!((highlight_radius(card) - HIGHLIGHT_RADIUS_DIPS).abs() < 0.01);
+    fn highlights_land_on_whole_pixels_and_reach_the_edge_of_the_window() {
+        let window = RoundedArea {
+            area: Area::new(0.0, 0.0, 170.0 / 1.25, 53.0 / 1.25),
+            radius: 53.0 / 2.5,
+        };
+        let lit = on_pixels(window, 1.25);
+        assert_eq!((lit.left, lit.top), (0.0, 0.0));
+        assert_eq!((lit.width, lit.height), (170.0, 53.0));
+        assert!((lit.radius - 26.5).abs() < 0.01);
     }
 }
