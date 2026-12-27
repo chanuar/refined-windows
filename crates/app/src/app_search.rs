@@ -42,9 +42,10 @@ pub(crate) fn starts_with(name: &str, text: &str) -> bool {
 
 pub(crate) fn has_word_with(name: &str, text: &str) -> bool {
     let name = plain(name);
-    plain(text)
-        .split_whitespace()
-        .all(|wanted| words(&name).any(|word| word.starts_with(wanted)))
+    let text = plain(text);
+    let mut wanted = words(&text).peekable();
+    wanted.peek().is_some()
+        && wanted.all(|wanted| words(&name).any(|word| word.starts_with(wanted)))
 }
 
 pub(crate) fn sort_by_name(apps: &mut [InstalledApp]) {
@@ -169,6 +170,9 @@ mod tests {
         assert_eq!(names(&apps, "code vis"), ["Visual Studio Code"]);
         assert!(has_word_with("Kitchen budget.ods", "bud"));
         assert!(!has_word_with("Kitchen budget.ods", "get"));
+        assert!(has_word_with("Kitchen budget.ods", "budget.ods"));
+        assert!(has_word_with("IMG_2024-05.png", "img_2024"));
+        assert!(!has_word_with("Kitchen budget.ods", "--"));
     }
 
     #[test]
