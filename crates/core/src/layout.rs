@@ -59,6 +59,12 @@ impl Dpi {
     }
 
     #[must_use]
+    pub fn enlarged(self, percent: u32) -> Self {
+        let scaled = u64::from(self.0) * u64::from(percent) / 100;
+        Self(u32::try_from(scaled).unwrap_or(self.0))
+    }
+
+    #[must_use]
     pub fn shrunk_to_fit(self, device_independent: u32, available: i32) -> Self {
         if self.to_pixels(device_independent) <= available {
             return self;

@@ -28,9 +28,10 @@ use windows::Win32::System::WinRT::{
 use windows::core::{Error, Interface, Result};
 
 use refined_windows_core::dock_drag::Arrangement;
+use refined_windows_core::layout::Dpi;
 use refined_windows_core::scene::{ColorMode, Point, Scene};
 
-use crate::appearance::Look;
+use crate::appearance::{self, Look};
 use crate::chrome::Chrome;
 use crate::paint::Painter;
 use crate::pointer_light::PointerLight;
@@ -55,6 +56,7 @@ pub(crate) struct Glass {
     pub(crate) glow: RadialBrush,
     pub(crate) rim: RadialBrush,
     chrome: Chrome,
+    text_percent: u32,
     text: Text,
     _queue: DispatcherQueueController,
 }
@@ -81,6 +83,7 @@ impl Glass {
             glow: RadialBrush::new(&compositor, chrome.glow)?,
             rim: RadialBrush::new(&compositor, chrome.rim)?,
             chrome,
+            text_percent: appearance::text_percent(),
             text: Text::new()?,
             graphics,
             compositor,
@@ -94,6 +97,14 @@ impl Glass {
 
     pub(crate) const fn chrome(&self) -> &Chrome {
         &self.chrome
+    }
+
+    pub(crate) fn enlarged_for_reading(&self, dpi: Dpi) -> Dpi {
+        dpi.enlarged(self.text_percent)
+    }
+
+    pub(crate) const fn set_text_percent(&mut self, percent: u32) {
+        self.text_percent = percent;
     }
 
     pub(crate) fn set_mode(&mut self, mode: ColorMode) -> Result<()> {

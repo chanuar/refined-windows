@@ -225,6 +225,7 @@ struct State {
 
 impl State {
     fn relayout(&mut self) {
+        self.glass.set_text_percent(appearance::text_percent());
         self.refresh_color_mode();
         self.lay_out_pills();
         self.keep_drag_in_step();

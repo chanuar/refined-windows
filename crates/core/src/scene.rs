@@ -95,6 +95,16 @@ pub enum ColorMode {
     #[default]
     Dark,
     Light,
+    Contrast(ContrastColors),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContrastColors {
+    pub background: Color,
+    pub text: Color,
+    pub accent: Color,
+    pub on_accent: Color,
+    pub link: Color,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

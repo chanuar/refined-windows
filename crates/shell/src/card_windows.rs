@@ -94,7 +94,11 @@ impl CardWindows {
 
     pub(crate) fn place(&mut self, glass: &Glass, band: Rect, dpi: Dpi) {
         let widest = self.cards.iter().map(|card| card.size.0).max();
-        let dpi = popup_dpi(band, dpi, widest.unwrap_or_default());
+        let dpi = popup_dpi(
+            band,
+            glass.enlarged_for_reading(dpi),
+            widest.unwrap_or_default(),
+        );
         let staying: Vec<&mut Card> = self
             .cards
             .iter_mut()

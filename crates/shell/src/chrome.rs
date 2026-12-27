@@ -1,7 +1,7 @@
 use windows::UI::Color;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
-use refined_windows_core::scene::ColorMode;
+use refined_windows_core::scene::{self, ColorMode, ContrastColors};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Chrome {
@@ -146,11 +146,48 @@ const LIGHT: Chrome = Chrome {
     shadow_opacity: 0.22,
 };
 
+const fn system(color: scene::Color, alpha: u8) -> Color {
+    Color {
+        A: alpha,
+        R: color.red,
+        G: color.green,
+        B: color.blue,
+    }
+}
+
+const fn painted(color: scene::Color, alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: color.red as f32 / 255.0,
+        g: color.green as f32 / 255.0,
+        b: color.blue as f32 / 255.0,
+        a: alpha,
+    }
+}
+
 impl Chrome {
     pub(crate) const fn for_mode(mode: ColorMode) -> Self {
         match mode {
             ColorMode::Dark => DARK,
             ColorMode::Light => LIGHT,
+            ColorMode::Contrast(colors) => Self::contrast(colors),
+        }
+    }
+
+    const fn contrast(colors: ContrastColors) -> Self {
+        let background = system(colors.background, u8::MAX);
+        let line = system(colors.text, u8::MAX);
+        Self {
+            tint: background,
+            solid_fill: background,
+            border: painted(colors.text, 1.0),
+            hover: painted(colors.accent, 0.35),
+            focus: painted(colors.accent, 1.0),
+            highlight: system(colors.accent, 90),
+            glow: system(colors.accent, 90),
+            rim: line,
+            edge: line,
+            divider: line,
+            shadow_opacity: 0.0,
         }
     }
 }
@@ -168,5 +205,20 @@ mod tests {
         assert!(light.border.r < 0.5 && dark.border.r > 0.5);
         assert_eq!((light.edge.R, light.glow.R, light.rim.R), (0, 0, 0));
         assert_eq!((dark.edge.R, dark.glow.R, dark.rim.R), (255, 255, 255));
+    }
+
+    #[test]
+    fn high_contrast_uses_only_the_colors_of_the_theme_and_solid_lines() {
+        let chrome = Chrome::for_mode(ColorMode::Contrast(ContrastColors {
+            background: scene::Color::rgb(1, 2, 3),
+            text: scene::Color::rgb(255, 254, 253),
+            accent: scene::Color::rgb(0, 255, 0),
+            on_accent: scene::Color::black(255),
+            link: scene::Color::rgb(0, 0, 255),
+        }));
+        assert_eq!(chrome.solid_fill, system(scene::Color::rgb(1, 2, 3), 255));
+        assert_eq!(chrome.edge, system(scene::Color::rgb(255, 254, 253), 255));
+        assert!((chrome.border.a - 1.0).abs() < f32::EPSILON);
+        assert!((chrome.focus.g - 1.0).abs() < f32::EPSILON);
     }
 }
