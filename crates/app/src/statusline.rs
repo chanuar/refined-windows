@@ -87,7 +87,7 @@ fn previous_command_process(command_line: &str) -> Command {
     }
 }
 
-fn git_bash() -> Option<PathBuf> {
+pub(crate) fn git_bash() -> Option<PathBuf> {
     let configured = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from);
     let search_path = std::env::var_os("PATH").unwrap_or_default();
     let beside_git = std::env::split_paths(&search_path)
