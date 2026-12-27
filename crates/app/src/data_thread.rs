@@ -147,6 +147,11 @@ impl Demand {
         self.store(&self.github_shown, github);
     }
 
+    /// The next readings were planned with the old time of the clock.
+    pub(crate) fn clock_changed(&self) {
+        let _signaled = kernel::signal(&self.changed);
+    }
+
     fn store(&self, flag: &AtomicBool, value: bool) {
         if flag.swap(value, Ordering::Relaxed) != value {
             let _signaled = kernel::signal(&self.changed);
@@ -634,7 +639,9 @@ impl Worker {
     }
 
     fn offer_claude_session(&mut self, reading: Reading<UsageLimits>) {
-        if is_newer(reading.read_at, self.claude_read_at, SystemClock.now())
+        let now = SystemClock.now();
+        if reading.read_at <= now
+            && is_newer(reading.read_at, self.claude_read_at, now)
             && let Some(reading) = newer_session_reading(self.cache.claude.as_ref(), reading)
         {
             self.offer_claude(reading);

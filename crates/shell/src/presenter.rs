@@ -61,6 +61,8 @@ pub trait Presenter {
     /// A pill without anything to show yet counts as in sight when its bar is.
     fn pills_in_sight(&mut self, _in_sight: &[bool]) {}
 
+    fn clock_changed(&mut self) {}
+
     fn act(&mut self, _action: &Action) {}
 
     fn take_cards(&mut self, _metrics: &dyn TextMetrics) -> Vec<PillView> {
