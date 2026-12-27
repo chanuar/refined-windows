@@ -159,7 +159,13 @@ fn message_xml(title: &str, body: &str) -> String {
 }
 
 fn file_uri(path: &Path) -> String {
-    format!("file:///{}", path.display().to_string().replace('\\', "/"))
+    let path = path
+        .display()
+        .to_string()
+        .replace('\\', "/")
+        .replace('%', "%25")
+        .replace('#', "%23");
+    format!("file:///{path}")
 }
 
 fn escape_xml(text: &str) -> String {
@@ -217,6 +223,14 @@ mod tests {
         assert_eq!(
             message_xml("No se pudo usar Ctrl+Alt+B", "Elige otro"),
             r#"<toast><visual><binding template="ToastGeneric"><text>No se pudo usar Ctrl+Alt+B</text><text>Elige otro</text></binding></visual></toast>"#
+        );
+    }
+
+    #[test]
+    fn a_folder_with_special_characters_still_gives_an_address() {
+        assert_eq!(
+            file_uri(Path::new(r"C:\100% #1\alert.png")),
+            "file:///C:/100%25 %231/alert.png"
         );
     }
 
