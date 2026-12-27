@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use refined_windows_core::dock::AppId;
@@ -38,14 +39,17 @@ impl PinnedApp {
     }
 }
 
-pub(crate) fn windows_pins() -> Vec<String> {
-    let Some(folder) =
-        std::env::var_os("APPDATA").map(|data| PathBuf::from(data).join(WINDOWS_PINS))
-    else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
+/// `None` when the pins exist but cannot be read now, so nobody takes it for an empty list.
+pub(crate) fn windows_pins() -> Option<Vec<String>> {
+    let data = std::env::var_os("APPDATA")?;
+    links_in(&PathBuf::from(data).join(WINDOWS_PINS))
+}
+
+fn links_in(folder: &Path) -> Option<Vec<String>> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
     };
     let mut links: Vec<String> = entries
         .filter_map(Result::ok)
@@ -57,7 +61,7 @@ pub(crate) fn windows_pins() -> Vec<String> {
         .filter_map(|path| path.to_str().map(str::to_owned))
         .collect();
     links.sort_by_key(|link| link.to_lowercase());
-    links
+    Some(links)
 }
 
 pub(crate) fn resolve_all(launches: &[String]) -> Vec<PinnedApp> {
@@ -195,6 +199,21 @@ mod tests {
             Some("Example.App_abc!Main")
         );
         assert_eq!(pinned.source.executable, None);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_an_empty_one() {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-pins-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        assert_eq!(links_in(&folder.join("missing")), Some(Vec::new()));
+        let shortcut = folder.join("Editor.LNK");
+        std::fs::write(&shortcut, "").expect("shortcut");
+        std::fs::write(folder.join("desktop.ini"), "").expect("other file");
+        let expected = shortcut.to_str().expect("plain path").to_owned();
+        assert_eq!(links_in(&folder), Some(vec![expected]));
+        assert_eq!(links_in(&shortcut), None);
+        std::fs::remove_dir_all(&folder).expect("cleanup");
     }
 
     fn link(name: &str, arguments: &str) -> PinnedApp {
