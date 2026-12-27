@@ -836,6 +836,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             connections: locale.pick("Conexiones", "Connections"),
             dock_menu: locale.pick("Opciones de la app", "App options"),
             band_menu: locale.pick("Opciones de la barra de tareas", "Taskbar options"),
+            preview: locale.pick("Vista previa", "Preview"),
             switch: locale.pick("interruptor", "switch"),
         }
     }

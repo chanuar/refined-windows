@@ -161,8 +161,8 @@ impl PanelVisual {
             prepare(context, origin, dpi);
             fill_rounded(
                 context,
-                scene.size.width,
-                scene.size.height,
+                size.x / scale,
+                size.y / scale,
                 self.corner_dips,
                 D2D1_COLOR_F {
                     r: 1.0,
@@ -190,7 +190,7 @@ impl PanelVisual {
             }
             outline(
                 context,
-                Area::new(0.0, 0.0, scene.size.width, scene.size.height),
+                Area::new(0.0, 0.0, size.x / scale, size.y / scale),
                 self.corner_dips,
                 scale.round().max(1.0) / scale,
                 glass.chrome().border,

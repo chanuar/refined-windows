@@ -72,10 +72,16 @@ fn serve(destination: HWND, incoming: &Receiver<Request>) {
         let latest = Latest::of(first, incoming.try_iter());
         opacity = latest.opacity.unwrap_or(opacity);
         if let Some(spots) = latest.spots {
+            if live.iter().map(|thumbnail| &thumbnail.spot).eq(&spots) {
+                for thumbnail in &live {
+                    thumbnail.place(opacity);
+                }
+                continue;
+            }
             live.clear();
             live.extend(
                 spots
-                    .iter()
+                    .into_iter()
                     .filter_map(|spot| LiveThumbnail::register(destination, spot, opacity)),
             );
         } else {
@@ -99,30 +105,39 @@ impl Latest {
     }
 }
 
-struct LiveThumbnail(isize);
+struct LiveThumbnail {
+    handle: isize,
+    spot: Spot,
+}
 
 impl LiveThumbnail {
-    fn register(destination: HWND, spot: &Spot, opacity: f32) -> Option<Self> {
+    fn register(destination: HWND, spot: Spot, opacity: f32) -> Option<Self> {
         let source = HWND(usize::try_from(spot.window.0).ok()? as *mut c_void);
         // SAFETY: both handles are top-level windows; a closed source window makes the call fail.
         let handle = unsafe { DwmRegisterThumbnail(destination, source) }.ok()?;
-        let live = Self(handle);
-        // SAFETY: `handle` was registered above and is unregistered when `live` drops.
-        let size = unsafe { DwmQueryThumbnailSourceSize(handle) }.ok()?;
+        let live = Self { handle, spot };
+        live.place(opacity).then_some(live)
+    }
+
+    /// Fits the picture again, since its window may have changed size.
+    fn place(&self, opacity: f32) -> bool {
+        // SAFETY: the handle is live until `self` drops.
+        let Ok(size) = (unsafe { DwmQueryThumbnailSourceSize(self.handle) }) else {
+            return false;
+        };
         let properties = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_RECTDESTINATION
                 | DWM_TNP_VISIBLE
                 | DWM_TNP_OPACITY
                 | DWM_TNP_SOURCECLIENTAREAONLY,
-            rcDestination: fitted(spot.area, size),
+            rcDestination: fitted(self.spot.area, size),
             opacity: opacity_byte(opacity),
             fVisible: BOOL::from(true),
             fSourceClientAreaOnly: BOOL::from(false),
             ..Default::default()
         };
-        // SAFETY: `handle` is live and `properties` outlives the call.
-        unsafe { DwmUpdateThumbnailProperties(handle, &raw const properties) }.ok()?;
-        Some(live)
+        // SAFETY: as above, and `properties` outlives the call.
+        unsafe { DwmUpdateThumbnailProperties(self.handle, &raw const properties) }.is_ok()
     }
 
     fn set_opacity(&self, opacity: f32) {
@@ -132,14 +147,14 @@ impl LiveThumbnail {
             ..Default::default()
         };
         // SAFETY: the handle is live until `self` drops and `properties` outlives the call.
-        let _updated = unsafe { DwmUpdateThumbnailProperties(self.0, &raw const properties) };
+        let _updated = unsafe { DwmUpdateThumbnailProperties(self.handle, &raw const properties) };
     }
 }
 
 impl Drop for LiveThumbnail {
     fn drop(&mut self) {
         // SAFETY: the handle came from DwmRegisterThumbnail and is unregistered only here.
-        let _unregistered = unsafe { DwmUnregisterThumbnail(self.0) };
+        let _unregistered = unsafe { DwmUnregisterThumbnail(self.handle) };
     }
 }
 

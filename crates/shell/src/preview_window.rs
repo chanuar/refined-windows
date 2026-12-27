@@ -13,8 +13,6 @@ use crate::pill_window::PillWindow;
 use crate::presenter::PillView;
 use crate::thumbnails::{Spot, Thumbnails};
 
-const PREVIEW_NAME: &str = "Vista previa";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Direction {
     In,
@@ -85,8 +83,8 @@ impl PreviewWindow {
         &mut self,
         glass: &Glass,
         preview: DockPreview,
-        rect: Rect,
-        dpi: Dpi,
+        name: &str,
+        (rect, dpi): (Rect, Dpi),
         animate: bool,
     ) {
         self.stop_leaving();
@@ -103,7 +101,7 @@ impl PreviewWindow {
         }
         self.window.set_view(Some(&PillView {
             scene: preview.scene.clone(),
-            name: PREVIEW_NAME.to_owned(),
+            name: name.to_owned(),
         }));
         self.window.show_at(glass, rect, dpi);
         let origin = self.window.scene_origin().unwrap_or_default();
