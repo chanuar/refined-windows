@@ -3,6 +3,7 @@ mod cards;
 mod dragging;
 mod keyboard;
 mod screen_reader;
+mod tray_menu;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -107,6 +108,7 @@ const PANEL_CLOSE_MS: u32 = 120;
 const CARD_TIMER: usize = 12;
 const BAND_FADE_TIMER: usize = 13;
 const BAND_FADE_FRAME_MS: u32 = 15;
+const TRAY_MENU_TIMER: usize = 14;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandMode {
@@ -217,6 +219,7 @@ struct State {
     panel: Option<PanelWindow>,
     closing_panel: Option<PanelWindow>,
     panel_closed: Option<(PanelContent, Instant)>,
+    tray_menu: Option<tray_menu::OpenMenu>,
     hotkey: Option<Hotkey>,
     recording_hotkey: bool,
     autohide: Option<autohiding::AutoHiding>,
@@ -968,6 +971,9 @@ impl State {
     }
 
     fn close_panel_left_behind(&mut self) {
+        if self.tray_menu.is_some() {
+            return;
+        }
         if self
             .panel
             .as_ref()
@@ -1184,10 +1190,7 @@ impl State {
             Action::DismissCard => {}
             Action::ShowNotifications => self.toggle(PanelContent::Notifications),
             Action::ShowTray => self.toggle(PanelContent::Tray),
-            Action::Tray(_) => {
-                self.close_panel();
-                self.presenter.act(action);
-            }
+            Action::Tray(_) => self.act_on_tray(action),
             Action::Notifications(command) => {
                 if matches!(command, NotificationCommand::OpenApp(_)) {
                     self.close_panel();
@@ -1402,6 +1405,7 @@ impl State {
             self.arm_hide_check();
             self.let_panel_fade(panel);
         }
+        self.stop_following_tray_menu();
     }
 
     fn let_panel_fade(&mut self, panel: PanelWindow) {
@@ -1412,7 +1416,7 @@ impl State {
     }
 
     fn close_panel_from(&mut self, sender: WPARAM) {
-        if self.panel.as_ref().is_some_and(|panel| panel.sent(sender)) {
+        if self.tray_menu.is_none() && self.panel.as_ref().is_some_and(|panel| panel.sent(sender)) {
             self.close_panel();
         }
     }
@@ -1697,6 +1701,7 @@ impl Shell {
             panel: None,
             closing_panel: None,
             panel_closed: None,
+            tray_menu: None,
             hotkey: None,
             recording_hotkey: false,
             autohide: None,
@@ -1919,6 +1924,7 @@ fn timer_fired(control: HWND, timer: usize) {
         PANEL_CLOSE_TIMER => with_state(|state| state.closing_panel = None),
         CARD_TIMER => with_state(State::step_cards),
         BAND_FADE_TIMER => with_state(State::step_band_fades),
+        TRAY_MENU_TIMER => with_state(State::follow_tray_menu),
         _ => {}
     }
 }

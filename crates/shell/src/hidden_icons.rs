@@ -1,6 +1,6 @@
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GWL_EXSTYLE, GetPropW, GetWindowLongPtrW, LWA_ALPHA, RemovePropW,
+    FindWindowW, GWL_EXSTYLE, GetPropW, GetWindowLongPtrW, IsWindowVisible, LWA_ALPHA, RemovePropW,
     SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 use windows::core::{PCWSTR, w};
@@ -23,6 +23,11 @@ pub fn veil_hidden_icons() {
     if let Some(window) = hidden_icons_window() {
         veil(window);
     }
+}
+
+pub(crate) fn hidden_icons_open() -> bool {
+    // SAFETY: IsWindowVisible only reads from the handle.
+    hidden_icons_window().is_some_and(|window| unsafe { IsWindowVisible(window) }.as_bool())
 }
 
 pub(crate) fn reveal_hidden_icons() {

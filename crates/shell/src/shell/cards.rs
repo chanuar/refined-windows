@@ -12,7 +12,7 @@ impl State {
         let (Some(taskbar), Some(band)) = (self.owner, self.band().map(Band::docked)) else {
             return;
         };
-        if self.fullscreen {
+        if self.fullscreen || self.tray_menu.is_some() {
             return;
         }
         let views = self.presenter.take_cards(self.glass.text());
