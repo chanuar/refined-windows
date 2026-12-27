@@ -73,3 +73,5 @@ The executable is `target/release/refined-windows.exe`. See [CONTRIBUTING.md](CO
 Copyright (C) 2026 chanuar
 
 [GPL-3.0-or-later](LICENSE). You can use, change and share this app freely. If you distribute a modified version, you must share its source code under the same license.
+
+The download includes the licenses of the libraries inside the app, in `THIRD-PARTY-NOTICES.txt` and `RUST-LIBRARY-NOTICES.html`.

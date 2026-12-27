@@ -42,6 +42,7 @@ jobs:
           $name = "refined-windows-$version-x64"
           New-Item -ItemType Directory $name | Out-Null
           Copy-Item target/release/refined-windows.exe, LICENSE, README.md $name
+          ./scripts/third-party-notices.ps1 -Folder $name
           Compress-Archive -Path "$name/*" -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
