@@ -10,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextW, IDC_ARROW,
-    LoadCursorW, MSG, RegisterClassW, WNDCLASSW, WNDPROC,
+    LoadCursorW, MSG, RegisterClassW, TranslateMessage, WNDCLASSW, WNDPROC,
 };
 use windows::core::{Error, PCWSTR, Result};
 
@@ -84,6 +84,9 @@ pub(crate) fn run_message_loop() -> Result<()> {
             -1 => return Err(Error::from_thread()),
             _ => {}
         }
+        // SAFETY: `message` was just filled in by GetMessageW. The result only tells whether a
+        // character message was posted.
+        let _is_a_character = unsafe { TranslateMessage(&raw const message) };
         // SAFETY: `message` was just filled in by GetMessageW.
         unsafe { DispatchMessageW(&raw const message) };
     }

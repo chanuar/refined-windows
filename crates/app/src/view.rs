@@ -15,6 +15,8 @@ use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::notifications::NotificationCommand;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{Action, Color, ColorMode, Point, Scene, TextMetrics};
+use refined_windows_core::start::{StartCommand, StartMenu};
+use refined_windows_core::text_field::TextEdit;
 use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{Percent, UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter, WindowNames};
@@ -44,11 +46,15 @@ use crate::network::Network;
 use crate::notifications::{self, NotificationWatcher};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
+use crate::power;
 use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
 use crate::settings_store::SaveReport;
 use crate::sound::SoundMixer;
 use crate::sound_scenes::sound_panel;
+use crate::start_loader::StartLoader;
+use crate::start_menu::StartMenuState;
+use crate::start_scenes::{StartPanel, start_panel};
 use crate::status_scenes::{StatusReading, status_scene};
 use crate::system_flyouts;
 use crate::system_monitor::SystemMonitor;
@@ -121,6 +127,7 @@ type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
 type StartTaskbarReader = Box<dyn Fn() -> Option<TaskbarReader>>;
 type StartConnections = Box<dyn Fn() -> Option<Connections>>;
 type StartSound = Box<dyn Fn() -> Option<SoundMixer>>;
+type StartStartLoader = Box<dyn Fn() -> Option<StartLoader>>;
 type StartNotifications = Box<dyn Fn() -> Option<NotificationWatcher>>;
 
 #[derive(Default)]
@@ -152,6 +159,8 @@ pub(crate) struct AppPresenter<C> {
     start_sound: Option<StartSound>,
     connections: Option<Connections>,
     start_connections: Option<StartConnections>,
+    start_menu: StartMenuState,
+    start_start_loader: Option<StartStartLoader>,
     own_taskbar: OwnTaskbar,
     flashing: Vec<u64>,
     alerts: AlertMemory,
@@ -200,6 +209,8 @@ impl<C: Clock> AppPresenter<C> {
             start_sound: None,
             connections: None,
             start_connections: None,
+            start_menu: StartMenuState::default(),
+            start_start_loader: None,
             own_taskbar: OwnTaskbar::default(),
             flashing: Vec::new(),
             alerts: AlertMemory::default(),
@@ -360,6 +371,90 @@ impl<C: Clock> AppPresenter<C> {
         } else if self.connections.is_none() {
             self.connections = self.start_connections.as_ref().and_then(|start| start());
         }
+    }
+
+    pub(crate) fn with_start_menu(
+        mut self,
+        start: impl Fn() -> Option<StartLoader> + 'static,
+    ) -> Self {
+        self.start_start_loader = Some(Box::new(start));
+        self.load_start_if_replaced();
+        self
+    }
+
+    fn load_start_if_replaced(&mut self) {
+        if !self.settings.own_taskbar {
+            self.start_menu = StartMenuState::default();
+        } else if !self.start_menu.can_load() {
+            let loader = self.start_start_loader.as_ref().and_then(|start| start());
+            self.start_menu = StartMenuState::with_loader(loader, self.settings.show_recent_files);
+            if self.settings.start_pins.is_none() {
+                self.start_menu.import_pins();
+            }
+        }
+    }
+
+    fn take_start_loaded(&mut self) {
+        self.start_menu
+            .take_loaded(self.settings.start_pins.as_deref().unwrap_or_default());
+        let Some(mut pins) = self.start_menu.take_imported_pins() else {
+            return;
+        };
+        let pinned_meanwhile = self.settings.start_pins.take().unwrap_or_default();
+        for pin in pinned_meanwhile {
+            if !pins.contains(&pin) {
+                pins.push(pin);
+            }
+        }
+        self.settings.start_pins = Some(pins);
+        if !self.settings_file_broken {
+            self.save_settings();
+        }
+    }
+
+    fn act_on_start(&mut self, command: &StartCommand) {
+        match command {
+            StartCommand::OpenApp(id) => {
+                if let Some(app) = self.start_menu.app(id) {
+                    launch(app.launch());
+                }
+            }
+            StartCommand::OpenFile(path) => launch(path.clone()),
+            StartCommand::ShowInFolder(id) => {
+                let folder = self
+                    .start_menu
+                    .app(id)
+                    .and_then(|app| app.executable.as_deref()?.parent()?.to_str());
+                if let Some(folder) = folder {
+                    launch(folder.to_owned());
+                }
+            }
+            StartCommand::Pin(id) => {
+                let pins = self.settings.start_pins.get_or_insert_with(Vec::new);
+                if !pins.contains(id) {
+                    pins.push(id.clone());
+                    self.save_settings();
+                }
+            }
+            StartCommand::Unpin(id) => {
+                if let Some(pins) = self.settings.start_pins.as_mut() {
+                    pins.retain(|pin| pin != id);
+                    self.save_settings();
+                }
+            }
+            StartCommand::PinToTaskbar(id) => {
+                if let Some(app) = self.start_menu.app(id) {
+                    self.dock.pin_installed(&app.window_source());
+                    self.take_new_pins();
+                }
+            }
+            StartCommand::OpenInstalledApps => launch("ms-settings:appsfeatures".to_owned()),
+            StartCommand::OpenWindowsSettings => launch("ms-settings:".to_owned()),
+            StartCommand::OpenWindowsSearch => system_flyouts::open_search(),
+            StartCommand::Power(command) => power::run(*command),
+            _ => {}
+        }
+        self.start_menu.run(command);
     }
 
     fn set_level(&mut self, level: &Level, percent: u8) {
@@ -688,6 +783,7 @@ impl<C: Clock> AppPresenter<C> {
             own_taskbar: self.settings.own_taskbar,
             taskbar_islands: self.settings.taskbar_islands,
             count_notifications: self.settings.count_notifications,
+            show_recent_files: self.settings.show_recent_files,
             notifications_denied: self
                 .notifications
                 .as_ref()
@@ -723,6 +819,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             self.view.apply(update);
         }
         self.take_save_reports();
+        self.take_start_loaded();
         let now = self.clock.now();
         let limits = self
             .view
@@ -885,6 +982,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             tray: locale.pick("Iconos de la bandeja", "Tray icons"),
             sound: locale.pick("Sonido", "Sound"),
             connections: locale.pick("Conexiones", "Connections"),
+            start: locale.pick("Menú de inicio", "Start menu"),
             dock_menu: locale.pick("Opciones de la app", "App options"),
             band_menu: locale.pick("Opciones de la barra de tareas", "Taskbar options"),
             preview: locale.pick("Vista previa", "Preview"),
@@ -1007,7 +1105,58 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         Some(scene)
     }
 
+    fn has_start_menu(&self) -> bool {
+        self.settings.own_taskbar && self.start_menu.can_load()
+    }
+
+    fn start_menu(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<Scene> {
+        self.take_start_loaded();
+        let state = &self.start_menu;
+        let is_in_taskbar = match &state.menu {
+            Some(StartMenu::App(id)) => state
+                .app(id)
+                .is_some_and(|app| self.dock.has_pinned(&app.window_source())),
+            _ => false,
+        };
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        let drawn = start_panel(
+            &StartPanel {
+                state,
+                pins: self.settings.start_pins.as_deref().unwrap_or_default(),
+                show_recent: self.settings.show_recent_files,
+                is_in_taskbar,
+                user: &user,
+                today: to_local(self.clock.now())?,
+                room,
+                locale: self.locale(),
+            },
+            &self.palette,
+            metrics,
+        );
+        self.start_menu.list = drawn.list;
+        self.start_menu.load_icons(drawn.missing_icons);
+        Some(drawn.scene)
+    }
+
+    fn start_menu_shown(&mut self, shown: bool) {
+        if shown {
+            self.start_menu.ask_again(self.settings.show_recent_files);
+        } else {
+            let pins = self.settings.start_pins.as_deref().unwrap_or_default();
+            self.start_menu.closed(pins);
+        }
+    }
+
+    fn typed(&mut self, edit: &TextEdit) {
+        self.start_menu.typed(edit);
+    }
+
+    fn step_back_in_start(&mut self) -> bool {
+        self.start_menu.step_back()
+    }
+
     fn focused(&mut self, action: &Action) {
+        self.start_menu.reveal(action);
         self.clock_panel.reveal(action);
     }
 
@@ -1047,6 +1196,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
         if let Action::Notifications(command) = action {
             self.act_on_notifications(command);
+            return;
+        }
+        if let Action::Start(command) = action {
+            self.act_on_start(command);
             return;
         }
         if let Action::ClockPanel(command) = action {
@@ -1092,6 +1245,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.read_taskbar_if_replaced();
                 self.follow_sound_if_replaced();
                 self.follow_connections_if_replaced();
+                self.load_start_if_replaced();
             }
             Preference::TaskbarIslands => {
                 self.settings.taskbar_islands = !self.settings.taskbar_islands;
@@ -1099,6 +1253,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             Preference::CountNotifications => {
                 self.settings.count_notifications = !self.settings.count_notifications;
                 self.watch_notifications_if_counted();
+            }
+            Preference::ShowRecentFiles => {
+                self.settings.show_recent_files = !self.settings.show_recent_files;
+                self.start_menu
+                    .recent_wanted(self.settings.show_recent_files && self.settings.own_taskbar);
             }
             Preference::Language => self.settings.language = self.settings.language.next(),
             Preference::ShowPill(pill) => {
@@ -1205,6 +1364,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             _ => None,
         }
     }
+}
+
+fn launch(target: String) {
+    refined_windows_shell::launch(move || Some(target));
 }
 
 fn advice_for(unanswered: &Unanswered, locale: Locale) -> String {

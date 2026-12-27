@@ -9,9 +9,9 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, StructureChangeType_ChildrenInvalidated,
     UIA_AutomationFocusChangedEventId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_RangeValueValuePropertyId, UIA_ToggleToggleStatePropertyId, UiaClientsAreListening,
-    UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent, UiaRaiseStructureChangedEvent,
-    UiaReturnRawElementProvider, UiaRootObjectId,
+    UIA_RangeValueValuePropertyId, UIA_ToggleToggleStatePropertyId, UIA_ValueValuePropertyId,
+    UiaClientsAreListening, UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent,
+    UiaRaiseStructureChangedEvent, UiaReturnRawElementProvider, UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_GETOBJECT};
 use windows::core::BSTR;
@@ -191,7 +191,11 @@ impl Accessible {
         for (index, (before, after)) in before.iter().zip(after).enumerate() {
             let changes = changed_value(before.role, after.role)
                 .into_iter()
-                .chain(changed_name(&before.name, &after.name));
+                .chain(changed_name(&before.name, &after.name))
+                .chain(changed_text(
+                    before.value.as_deref(),
+                    after.value.as_deref(),
+                ));
             for (property, old, new) in changes {
                 let Some(element) = ElementProvider::at(&self.0, index) else {
                     continue;
@@ -209,6 +213,20 @@ fn changed_name(before: &str, after: &str) -> Option<(UIA_PROPERTY_ID, VARIANT, 
     (before != after).then(|| {
         (
             UIA_NamePropertyId,
+            BSTR::from(before).into(),
+            BSTR::from(after).into(),
+        )
+    })
+}
+
+fn changed_text(
+    before: Option<&str>,
+    after: Option<&str>,
+) -> Option<(UIA_PROPERTY_ID, VARIANT, VARIANT)> {
+    let (before, after) = before.zip(after)?;
+    (before != after).then(|| {
+        (
+            UIA_ValueValuePropertyId,
             BSTR::from(before).into(),
             BSTR::from(after).into(),
         )

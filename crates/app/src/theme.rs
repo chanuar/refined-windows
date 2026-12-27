@@ -34,6 +34,8 @@ pub(crate) struct Palette {
     pub(crate) amber_text: Color,
     pub(crate) link: Color,
     pub(crate) on_accent: Color,
+    /// Behind a menu that opens over other content.
+    pub(crate) menu: Color,
 }
 
 impl Default for Palette {
@@ -54,6 +56,7 @@ impl Palette {
             amber_text: AMBER_TEXT,
             link: LINK,
             on_accent: Color::black(255),
+            menu: Color::rgb(0x24, 0x22, 0x2A),
         }
     }
 
@@ -68,6 +71,7 @@ impl Palette {
             amber_text: AMBER_TEXT_ON_LIGHT,
             link: LINK_ON_LIGHT,
             on_accent: Color::white(255),
+            menu: Color::rgb(0xFF, 0xFF, 0xFF),
         }
     }
 
@@ -90,6 +94,7 @@ impl Palette {
             amber_text: colors.text,
             link: colors.link,
             on_accent: colors.on_accent,
+            menu: colors.background,
         }
     }
 

@@ -14,12 +14,12 @@ use refined_windows_core::scene::{
 
 use crate::calendar::{Day, Month};
 use crate::card_scenes::wrapped;
-use crate::clock_panel::{ListLayout, Place};
 use crate::format;
 use crate::language::{Language, Locale};
 use crate::local_time::{LocalDateTime, Weekday};
 use crate::panel_rows::{ROW_HEIGHT, ROW_INSET, draw_link};
 use crate::panel_scenes::Column;
+use crate::scrolled_list::{ListLayout, ListView, Rows, SCROLL_STEP, Spot, draw_list};
 use crate::settings_panel::NOTIFICATIONS_DENIED_NOTE;
 use crate::theme::{Palette, icon_style, style};
 
@@ -43,11 +43,6 @@ const MORE_HEIGHT: f32 = 26.0;
 const CLOSE_AREA: f32 = 24.0;
 const CLOSE_ARM: f32 = 3.5;
 const CLOSE_STROKE: f32 = 1.5;
-const SCROLL_STEP: i32 = 56;
-const SCROLL_BAR_WIDTH: f32 = 3.0;
-const SCROLL_BAR_ALPHA: u8 = 70;
-/// Hidden parts of the list keep their order for the keyboard with almost no distance.
-const FOLDED: f32 = 0.000_1;
 
 const CALENDAR_GAP: f32 = 8.0;
 const MONTH_HEIGHT: f32 = 36.0;
@@ -124,14 +119,17 @@ pub(crate) fn clock_panel(
                 icons,
                 open_apps: panel.open_apps,
                 when: &when,
+                locale,
+            };
+            let view = ListView {
                 top: column.y,
                 tallest: (panel.room - column.y - height_below(panel.show_calendar))
                     .clamp(SHORTEST_LIST, TALLEST_LIST),
-                locale,
+                scrolled: panel.scrolled,
             };
-            layout = list.draw(&mut column, panel.scrolled);
+            layout = list.draw(&mut column, view);
             wheels.push(WheelArea {
-                area: Area::new(0.0, list.top, PANEL_WIDTH, layout.in_view),
+                area: Area::new(0.0, view.top, PANEL_WIDTH, layout.in_view),
                 up: Action::ClockPanel(ClockPanelCommand::Scroll(-SCROLL_STEP)),
                 down: Action::ClockPanel(ClockPanelCommand::Scroll(SCROLL_STEP)),
             });
@@ -233,89 +231,25 @@ fn draw_off(column: &mut Column<'_>, locale: Locale) {
     column.gap(LINE_GAP);
 }
 
-struct Spot {
-    area: Area,
-    name: String,
-    action: Action,
-}
-
 struct NoticeList<'a> {
     groups: Vec<AppNotifications<'a>>,
     icons: &'a HashMap<String, Option<Artwork>>,
     open_apps: &'a HashSet<String>,
     when: &'a dyn Fn(&Notification) -> String,
-    top: f32,
-    tallest: f32,
     locale: Locale,
 }
 
-struct Rows<'a> {
-    column: Column<'a>,
-    spots: Vec<Spot>,
-    height: f32,
-}
-
 impl NoticeList<'_> {
-    fn draw(&self, column: &mut Column<'_>, wanted: f32) -> ListLayout {
-        let mut rows = self.rows(column, wanted);
-        let in_view = rows.height.min(self.tallest);
-        let scrolled = wanted.clamp(0.0, rows.height - in_view);
-        if scrolled < wanted {
-            rows = self.rows(column, scrolled);
-        }
-        let view = Area::new(0.0, self.top, PANEL_WIDTH, in_view);
-        column.shapes.push(Shape::Clipped {
-            area: view,
-            shapes: rows.column.shapes,
-        });
-        let places = rows
-            .spots
-            .iter()
-            .map(|spot| Place {
-                action: spot.action.clone(),
-                top: spot.area.top - self.top + scrolled,
-                height: spot.area.height,
-            })
-            .collect();
-        for spot in rows.spots {
-            let area = seen_through(view, spot.area);
-            column.labels.push(Label {
-                area,
-                text: spot.name,
-                checked: None,
-            });
-            column.hits.push(HitArea {
-                area,
-                action: spot.action,
-            });
-        }
-        if in_view < rows.height {
-            draw_scroll_bar(column, view, scrolled, rows.height);
-        }
-        column.y = self.top + in_view;
-        ListLayout {
-            places,
-            scrolled,
-            in_view,
-        }
-    }
-
-    fn rows<'b>(&self, column: &Column<'b>, scrolled: f32) -> Rows<'b> {
-        let top = self.top - scrolled;
-        let mut rows = Rows {
-            column: Column::new(column.metrics, &column.palette, PANEL_WIDTH, PADDING_X, top),
-            spots: Vec::new(),
-            height: 0.0,
-        };
-        for group in &self.groups {
-            self.draw_group(&mut rows, group);
-        }
-        rows.height = rows.column.y - top;
-        rows
+    fn draw(&self, column: &mut Column<'_>, view: ListView) -> ListLayout {
+        draw_list(column, view, |rows| {
+            for group in &self.groups {
+                self.draw_group(rows, group);
+            }
+        })
     }
 
     fn draw_group(&self, rows: &mut Rows<'_>, group: &AppNotifications<'_>) {
-        self.unless_hidden(rows, |rows| {
+        rows.unless_hidden(|rows| {
             rows.column.divider();
             rows.column.gap(GROUP_GAP);
             self.draw_app(rows, group);
@@ -327,21 +261,12 @@ impl NoticeList<'_> {
             SHOWN_PER_APP
         };
         for notification in group.notifications.iter().take(shown) {
-            self.unless_hidden(rows, |rows| self.draw_notification(rows, notification));
+            rows.unless_hidden(|rows| self.draw_notification(rows, notification));
         }
         if group.notifications.len() > SHOWN_PER_APP {
-            self.unless_hidden(rows, |rows| self.draw_more(rows, group, is_open));
+            rows.unless_hidden(|rows| self.draw_more(rows, group, is_open));
         }
         rows.column.gap(GROUP_GAP);
-    }
-
-    fn unless_hidden(&self, rows: &mut Rows<'_>, draw: impl FnOnce(&mut Rows<'_>)) {
-        let shapes = rows.column.shapes.len();
-        let top = rows.column.y;
-        draw(rows);
-        if rows.column.y < self.top || top > self.top + self.tallest {
-            rows.column.shapes.truncate(shapes);
-        }
     }
 
     fn draw_app(&self, rows: &mut Rows<'_>, group: &AppNotifications<'_>) {
@@ -473,41 +398,6 @@ impl NoticeList<'_> {
             )),
         });
     }
-}
-
-fn seen_through(view: Area, area: Area) -> Area {
-    let edge = |y: f32| {
-        let bottom = view.top + view.height;
-        if y < view.top {
-            view.top - (view.top - y) * FOLDED
-        } else if y > bottom {
-            bottom + (y - bottom) * FOLDED
-        } else {
-            y
-        }
-    };
-    let bottom = area.top + area.height;
-    if bottom <= view.top || area.top >= view.top + view.height {
-        return Area::new(area.left, edge(area.top), area.width, 0.0);
-    }
-    let top = area.top.max(view.top);
-    let bottom = bottom.min(view.top + view.height);
-    Area::new(area.left, top, area.width, bottom - top)
-}
-
-fn draw_scroll_bar(column: &mut Column<'_>, view: Area, scrolled: f32, height: f32) {
-    let length = view.height * view.height / height;
-    let fill = column.palette.ink(SCROLL_BAR_ALPHA);
-    column.fill(
-        Area::new(
-            PANEL_WIDTH - SCROLL_BAR_WIDTH * 2.0,
-            view.top + scrolled * view.height / height,
-            SCROLL_BAR_WIDTH,
-            length,
-        ),
-        SCROLL_BAR_WIDTH / 2.0,
-        fill,
-    );
 }
 
 fn or_unknown<'a>(text: &'a str, unknown: &'a str) -> &'a str {

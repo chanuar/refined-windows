@@ -17,24 +17,26 @@ use windows::Win32::UI::Accessibility::{
     IInvokeProvider, IInvokeProvider_Impl, IRangeValueProvider, IRangeValueProvider_Impl,
     IRawElementProviderFragment, IRawElementProviderFragment_Impl, IRawElementProviderFragmentRoot,
     IRawElementProviderFragmentRoot_Impl, IRawElementProviderSimple,
-    IRawElementProviderSimple_Impl, IToggleProvider, IToggleProvider_Impl, NavigateDirection,
-    NavigateDirection_FirstChild, NavigateDirection_LastChild, NavigateDirection_NextSibling,
-    NavigateDirection_Parent, NavigateDirection_PreviousSibling, ProviderOptions,
-    ProviderOptions_ServerSideProvider, ToggleState, ToggleState_Off, ToggleState_On,
-    UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId,
-    UIA_E_ELEMENTNOTAVAILABLE, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
-    UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
-    UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
-    UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
-    UIA_PaneControlTypeId, UIA_RangeValuePatternId, UIA_SliderControlTypeId, UIA_TextControlTypeId,
-    UIA_TogglePatternId, UiaAppendRuntimeId, UiaHostProviderFromHwnd, UiaRect,
+    IRawElementProviderSimple_Impl, IToggleProvider, IToggleProvider_Impl, IValueProvider,
+    IValueProvider_Impl, NavigateDirection, NavigateDirection_FirstChild,
+    NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
+    NavigateDirection_PreviousSibling, ProviderOptions, ProviderOptions_ServerSideProvider,
+    ToggleState, ToggleState_Off, ToggleState_On, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
+    UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE, UIA_EditControlTypeId,
+    UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HyperlinkControlTypeId,
+    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
+    UIA_IsOffscreenPropertyId, UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId,
+    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId, UIA_RangeValuePatternId,
+    UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_ValueValuePropertyId, UiaAppendRuntimeId, UiaHostProviderFromHwnd, UiaRect,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
-use windows::core::{BOOL, Error, HRESULT, IUnknown, Interface, Result, implement};
+use windows::core::{BOOL, BSTR, Error, HRESULT, IUnknown, Interface, PCWSTR, Result, implement};
 
 use refined_windows_core::accessibility::{Element, Role};
 use refined_windows_core::scene::{Action, Area, Point};
 use refined_windows_core::slider::{LARGE_STEP, SMALL_STEP};
+use refined_windows_core::start::StartCommand;
 
 use super::{Described, Focus, Kind, Press};
 
@@ -55,7 +57,8 @@ pub(super) struct WindowProvider {
     IRawElementProviderFragment,
     IInvokeProvider,
     IToggleProvider,
-    IRangeValueProvider
+    IRangeValueProvider,
+    IValueProvider
 )]
 pub(super) struct ElementProvider {
     window: Arc<Described>,
@@ -240,6 +243,10 @@ impl IRawElementProviderSimple_Impl for ElementProvider_Impl {
                 let range: IRangeValueProvider = provider.into();
                 range.cast()
             }
+            (UIA_ValuePatternId, Role::Field) => {
+                let value: IValueProvider = provider.into();
+                value.cast()
+            }
             (UIA_InvokePatternId, Role::Button | Role::Link) => {
                 let invoke: IInvokeProvider = provider.into();
                 invoke.cast()
@@ -253,6 +260,9 @@ impl IRawElementProviderSimple_Impl for ElementProvider_Impl {
         Ok(match property {
             UIA_NamePropertyId => element.name.as_str().into(),
             UIA_ControlTypePropertyId => control_type(element.role).0.into(),
+            UIA_ValueValuePropertyId if element.role == Role::Field => {
+                element.value.unwrap_or_default().as_str().into()
+            }
             UIA_LocalizedControlTypePropertyId if matches!(element.role, Role::Switch { .. }) => {
                 self.window.snapshot().switch_name.into()
             }
@@ -329,7 +339,9 @@ impl IToggleProvider_Impl for ElementProvider_Impl {
     fn ToggleState(&self) -> Result<ToggleState> {
         match self.current()?.role {
             Role::Switch { on } => Ok(toggle_state(on)),
-            Role::Slider { .. } | Role::Button | Role::Link | Role::Text => Err(gone()),
+            Role::Slider { .. } | Role::Button | Role::Link | Role::Text | Role::Field => {
+                Err(gone())
+            }
         }
     }
 }
@@ -378,6 +390,28 @@ impl IRangeValueProvider_Impl for ElementProvider_Impl {
     }
 }
 
+impl IValueProvider_Impl for ElementProvider_Impl {
+    fn SetValue(&self, value: &PCWSTR) -> Result<()> {
+        if self.current()?.role != Role::Field || value.is_null() {
+            return Err(gone());
+        }
+        // SAFETY: the caller passes a text that ends in a nul and outlives the call.
+        let text = unsafe { value.to_string() }?;
+        self.window
+            .press(Press::Action(Action::Start(StartCommand::SetSearch(text))));
+        Ok(())
+    }
+
+    fn Value(&self) -> Result<BSTR> {
+        let value = self.current()?.value.ok_or_else(gone)?;
+        Ok(BSTR::from(value))
+    }
+
+    fn IsReadOnly(&self) -> Result<BOOL> {
+        Ok(false.into())
+    }
+}
+
 pub(super) const fn toggle_state(on: bool) -> ToggleState {
     if on { ToggleState_On } else { ToggleState_Off }
 }
@@ -388,6 +422,7 @@ const fn control_type(role: Role) -> UIA_CONTROLTYPE_ID {
         Role::Slider { .. } => UIA_SliderControlTypeId,
         Role::Link => UIA_HyperlinkControlTypeId,
         Role::Text => UIA_TextControlTypeId,
+        Role::Field => UIA_EditControlTypeId,
     }
 }
 

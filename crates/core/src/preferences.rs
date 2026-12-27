@@ -5,6 +5,7 @@ pub enum Preference {
     OwnTaskbar,
     TaskbarIslands,
     CountNotifications,
+    ShowRecentFiles,
     Language,
     ShowPill(usize),
 }

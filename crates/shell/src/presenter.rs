@@ -3,6 +3,7 @@ use std::time::Duration;
 use refined_windows_core::dock::{DockMenu, DockPreview, DockSpace};
 use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::scene::{Action, ColorMode, Point, Scene, TextMetrics};
+use refined_windows_core::text_field::TextEdit;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PillView {
@@ -17,6 +18,7 @@ pub struct WindowNames {
     pub tray: &'static str,
     pub sound: &'static str,
     pub connections: &'static str,
+    pub start: &'static str,
     pub dock_menu: &'static str,
     pub band_menu: &'static str,
     pub preview: &'static str,
@@ -59,6 +61,24 @@ pub trait Presenter {
     }
 
     fn connections_panel_shown(&mut self, _shown: bool) {}
+
+    fn has_start_menu(&self) -> bool {
+        false
+    }
+
+    /// `room` is the height there is above the bar.
+    fn start_menu(&mut self, _metrics: &dyn TextMetrics, _room: f32) -> Option<Scene> {
+        None
+    }
+
+    fn start_menu_shown(&mut self, _shown: bool) {}
+
+    fn typed(&mut self, _edit: &TextEdit) {}
+
+    /// Whether there was a step to undo before leaving the Start menu.
+    fn step_back_in_start(&mut self) -> bool {
+        false
+    }
 
     fn shown_changed(&mut self, _shown: bool) {}
 

@@ -52,6 +52,7 @@ pub(crate) struct SettingsPanel {
     pub(crate) taskbar_islands: bool,
     pub(crate) count_notifications: bool,
     pub(crate) notifications_denied: bool,
+    pub(crate) show_recent_files: bool,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
@@ -140,6 +141,15 @@ pub(crate) fn settings_panel(
             let [spanish, english] = NOTIFICATIONS_DENIED_NOTE;
             warn(&mut column, &locale.pick(spanish, english), palette);
         }
+        switch_row(
+            &mut column,
+            locale.pick(
+                "Archivos recientes en el menú de inicio",
+                "Recent files in the Start menu",
+            ),
+            panel.show_recent_files,
+            Preference::ShowRecentFiles,
+        );
     }
     language_row(&mut column, panel.language, locale);
     hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state, locale);
@@ -326,6 +336,7 @@ mod tests {
             taskbar_islands: false,
             count_notifications: false,
             notifications_denied: false,
+            show_recent_files: true,
             pills: vec![
                 PillSwitch {
                     pill: 0,

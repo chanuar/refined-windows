@@ -31,6 +31,10 @@ impl State {
             self.record_key(modifiers, key);
             return;
         }
+        if self.panel_shows(PanelContent::Start) {
+            self.start_key(VIRTUAL_KEY(key), modifiers);
+            return;
+        }
         let shift = modifiers.contains(Modifiers::SHIFT);
         match VIRTUAL_KEY(key) {
             VK_ESCAPE => self.close_panel(),
@@ -68,7 +72,7 @@ impl State {
         self.refresh_panel();
     }
 
-    fn move_focus(&mut self, step: FocusStep) {
+    pub(super) fn move_focus(&mut self, step: FocusStep) {
         if let Some(panel) = self.panel.as_mut() {
             panel.move_focus(&self.glass, step);
         }
@@ -78,7 +82,7 @@ impl State {
     pub(super) fn reveal_focused(&mut self) {
         let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
         if let Some(action) = focused.cloned()
-            && self.panel_shows(PanelContent::Clock)
+            && (self.panel_shows(PanelContent::Clock) || self.panel_shows(PanelContent::Start))
         {
             self.presenter.focused(&action);
             self.refresh_panel();
@@ -107,14 +111,14 @@ impl State {
             .is_some_and(|panel| panel.focused_action().is_some())
     }
 
-    fn press_focused(&mut self) {
+    pub(super) fn press_focused(&mut self) {
         let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
         if let Some(action) = focused.cloned() {
             self.perform(&action);
         }
     }
 
-    fn open_focused_menu(&mut self) {
+    pub(super) fn open_focused_menu(&mut self) {
         let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
         if let Some(action) = focused.and_then(Action::on_right_click) {
             self.perform(&action);
