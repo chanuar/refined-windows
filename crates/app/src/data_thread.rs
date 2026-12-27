@@ -184,7 +184,12 @@ impl DataThread {
             .name("data".to_owned())
             .spawn(move || {
                 let _running: Sender<()> = running;
-                let outbox = Outbox { updates, notifier };
+                let outbox = Outbox {
+                    updates,
+                    wake: Box::new(move || {
+                        let _woken = notifier.notify();
+                    }),
+                };
                 Worker::new(folder, outbox, demand, queries).run(&thread_stop, &timer);
             })?;
         Ok(Self { stop, finished })
@@ -199,13 +204,13 @@ impl DataThread {
 
 struct Outbox {
     updates: Sender<Update>,
-    notifier: Notifier,
+    wake: Box<dyn Fn() + Send>,
 }
 
 impl Outbox {
     fn send(&self, update: Update) {
         if self.updates.send(update).is_ok() {
-            self.notifier.notify();
+            (self.wake)();
         }
     }
 }
@@ -561,6 +566,9 @@ impl Worker {
                 };
                 self.scheduler
                     .reschedule(Job::GitHub, every, SystemClock.now());
+                if cause == Cause::NotSignedIn && self.cache.github.take().is_some() {
+                    self.save_cache();
+                }
                 self.fail(Source::GitHub, cause);
             }
         }
@@ -740,6 +748,71 @@ mod tests {
             first_run(Some(&reading), Source::Codex, CODEX_EVERY, at(NOW)),
             at(NOW + 300)
         );
+    }
+
+    fn worker(folder: &str, cache: &Cache) -> (Worker, Receiver<Update>) {
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-{folder}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        cache.save(&folder.join(cache::FILE_NAME)).expect("seeded");
+        let (updates, inbox) = mpsc::channel();
+        let outbox = Outbox {
+            updates,
+            wake: Box::new(|| {}),
+        };
+        let demand = Arc::new(Demand::new().expect("demand"));
+        let queries = Queries::new().expect("queries");
+        (Worker::new(folder, outbox, demand, queries), inbox)
+    }
+
+    fn stored(worker: &Worker) -> Cache {
+        Cache::load(&worker.cache_path())
+    }
+
+    fn github_failed(cause: Cause) -> GitHubAnswer {
+        GitHubAnswer {
+            client: None,
+            asked_at: at(NOW),
+            outcome: Err(cause),
+        }
+    }
+
+    fn with_github() -> Cache {
+        Cache {
+            github: Some(Reading::new(crate::view::tests::snapshot(&[]), at(NOW))),
+            ..Cache::default()
+        }
+    }
+
+    #[test]
+    fn signing_out_of_github_forgets_its_data_on_disk_too() {
+        let (mut worker, inbox) = worker("signed-out", &with_github());
+        worker.github_answered(github_failed(Cause::NotSignedIn));
+        assert_eq!(worker.cache.github, None);
+        assert_eq!(stored(&worker).github, None);
+        assert_eq!(
+            inbox.try_iter().collect::<Vec<_>>(),
+            [Update::Failed(Source::GitHub, Cause::NotSignedIn)]
+        );
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_failure_that_may_pass_keeps_the_github_data() {
+        let (mut worker, _inbox) = worker("still-signed-in", &with_github());
+        for cause in [
+            Cause::Offline,
+            Cause::NoAnswer,
+            Cause::DidNotStart,
+            Cause::NotInstalled,
+            Cause::RateLimited,
+            Cause::Refused,
+        ] {
+            worker.github_answered(github_failed(cause));
+            assert!(worker.cache.github.is_some(), "{cause:?}");
+        }
+        assert!(stored(&worker).github.is_some());
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
     }
 
     #[test]
