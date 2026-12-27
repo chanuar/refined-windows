@@ -98,6 +98,10 @@ impl State {
         let Some(current) = self.panel.as_ref().map(|panel| panel.content) else {
             return;
         };
+        if matches!(current, PanelContent::Pill(_)) {
+            self.clicked_status = None;
+            self.band_click = None;
+        }
         let stops = self.panel_stops();
         let Some(position) = stops.iter().position(|stop| is_same_panel(*stop, current)) else {
             return;
