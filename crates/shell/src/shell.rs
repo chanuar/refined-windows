@@ -1474,6 +1474,7 @@ impl State {
         {
             self.close_panel();
         }
+        self.name_panel();
     }
 
     fn close_panel(&mut self) {

@@ -5,7 +5,6 @@ use windows::Win32::Graphics::Dwm::{
     DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::HBRUSH;
-use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, MA_NOACTIVATE, SWP_HIDEWINDOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, SetWindowTextW, WM_CAPTURECHANGED,
@@ -32,7 +31,9 @@ use crate::presenter::PillView;
 use crate::shell::whole_pixels;
 use crate::slide::Slide;
 use crate::stacking;
-use crate::win32::{WM_MOUSELEAVE, packed_wheel, register_class, release_capture, track_leave};
+use crate::win32::{
+    WM_MOUSELEAVE, left_button_down, packed_wheel, register_class, release_capture, track_leave,
+};
 
 fn scale_of(dpi: Dpi) -> f32 {
     f32::from(u16::try_from(dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI
@@ -440,10 +441,6 @@ extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     }
     // SAFETY: the arguments are passed through unchanged from the system.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-}
-
-fn left_button_down(keys: WPARAM) -> bool {
-    u32::try_from(keys.0).is_ok_and(|keys| keys & MK_LBUTTON.0 != 0)
 }
 
 struct Ground {
