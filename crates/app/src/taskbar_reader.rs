@@ -22,6 +22,36 @@ pub(crate) struct TaskbarReading {
     pub(crate) badges: Badges,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unanswered {
+    Icon(String),
+    Button(SystemButton),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    Icon(TrayKey),
+    Button(SystemButton),
+}
+
+/// One failure may be an icon that has just gone or moved; the second in a row is a problem.
+#[derive(Debug, Default)]
+struct FailedTwice {
+    last: Option<Target>,
+}
+
+impl FailedTwice {
+    fn after(&mut self, target: Target, outcome: ActionOutcome) -> bool {
+        if outcome == ActionOutcome::Done {
+            self.last = None;
+            return false;
+        }
+        let again = self.last.as_ref() == Some(&target);
+        self.last = (!again).then_some(target);
+        again
+    }
+}
+
 enum Request {
     SetVisible(bool),
     ReadSoon,
@@ -32,6 +62,7 @@ enum Request {
 pub(crate) struct TaskbarReader {
     requests: Sender<Request>,
     latest: Arc<Mutex<Arc<TaskbarReading>>>,
+    unanswered: Receiver<Unanswered>,
 }
 
 impl TaskbarReader {
@@ -39,6 +70,7 @@ impl TaskbarReader {
         let (requests, inbox) = mpsc::channel();
         let latest = Arc::new(Mutex::new(Arc::default()));
         let published = Arc::clone(&latest);
+        let (complaints, unanswered) = mpsc::channel();
         thread::Builder::new()
             .name("taskbar-reader".to_owned())
             .spawn(move || {
@@ -46,7 +78,7 @@ impl TaskbarReader {
                 // every COM object used here has been dropped.
                 let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
                 if let Ok(automation) = TaskbarAutomation::new() {
-                    Worker::new(automation, published, on_change).run(&inbox);
+                    Worker::new(automation, published, complaints, on_change).run(&inbox);
                 }
                 if initialized {
                     // SAFETY: pairs with the successful CoInitializeEx above on this thread.
@@ -54,7 +86,11 @@ impl TaskbarReader {
                 }
             })
             .ok()?;
-        Some(Self { requests, latest })
+        Some(Self {
+            requests,
+            latest,
+            unanswered,
+        })
     }
 
     pub(crate) fn set_visible(&self, visible: bool) {
@@ -73,6 +109,10 @@ impl TaskbarReader {
         self.send(Request::Press(button));
     }
 
+    pub(crate) fn take_unanswered(&self) -> Vec<Unanswered> {
+        self.unanswered.try_iter().collect()
+    }
+
     pub(crate) fn latest(&self) -> Arc<TaskbarReading> {
         Arc::clone(&self.latest.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -88,6 +128,8 @@ struct Worker<F> {
     tray: TrayScanner,
     schedule: Schedule,
     published: Arc<Mutex<Arc<TaskbarReading>>>,
+    failed: FailedTwice,
+    complaints: Sender<Unanswered>,
     on_change: F,
 }
 
@@ -95,6 +137,7 @@ impl<F: Fn()> Worker<F> {
     fn new(
         automation: TaskbarAutomation,
         published: Arc<Mutex<Arc<TaskbarReading>>>,
+        complaints: Sender<Unanswered>,
         on_change: F,
     ) -> Self {
         Self {
@@ -103,6 +146,8 @@ impl<F: Fn()> Worker<F> {
             tray: TrayScanner::default(),
             schedule: Schedule::default(),
             published,
+            failed: FailedTwice::default(),
+            complaints,
             on_change,
         }
     }
@@ -115,14 +160,42 @@ impl<F: Fn()> Worker<F> {
                 }
                 Some(Request::ReadSoon) => self.schedule.read_soon(Instant::now()),
                 Some(Request::Act(action, icon)) => {
-                    let _outcome = self.act(action, &icon);
+                    let outcome = self.act(action, &icon);
+                    self.acted(Target::Icon(icon), outcome);
                 }
                 Some(Request::Press(button)) => {
-                    let _outcome = self.automation.press(button);
+                    let outcome = self.automation.press(button);
+                    self.acted(Target::Button(button), outcome);
                 }
                 None => self.read(),
             }
         }
+    }
+
+    fn acted(&mut self, target: Target, outcome: ActionOutcome) {
+        if outcome != ActionOutcome::Done {
+            self.schedule.read_soon(Instant::now());
+        }
+        let unanswered = match &target {
+            Target::Icon(icon) => self.name_of(icon).map(Unanswered::Icon),
+            Target::Button(button) => Some(Unanswered::Button(*button)),
+        };
+        if self.failed.after(target, outcome)
+            && let Some(unanswered) = unanswered
+            && self.complaints.send(unanswered).is_ok()
+        {
+            (self.on_change)();
+        }
+    }
+
+    fn name_of(&self, icon: &TrayKey) -> Option<String> {
+        self.published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tray
+            .iter()
+            .find(|item| item.key == *icon)
+            .map(|item| item.name.clone())
     }
 
     fn act(&self, action: TrayGesture, icon: &TrayKey) -> ActionOutcome {
@@ -442,10 +515,26 @@ mod tests {
         };
         // SAFETY: this thread enters the multithreaded apartment once and ends with the test.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
-        let mut worker = Worker::new(TaskbarAutomation::new().unwrap(), Arc::default(), || {});
+        let (complaints, _unanswered) = mpsc::channel();
+        let automation = TaskbarAutomation::new().unwrap();
+        let mut worker = Worker::new(automation, Arc::default(), complaints, || {});
         worker.schedule.set_visible(true, Instant::now());
         worker.read();
         assert_eq!(worker.act(action, &icon), ActionOutcome::Done);
+    }
+
+    #[test]
+    fn only_the_second_failure_in_a_row_is_reported() {
+        let icon = || Target::Icon(TrayKey("7".to_owned()));
+        let clock = || Target::Button(SystemButton::Clock);
+        let mut failed = FailedTwice::default();
+        assert!(!failed.after(icon(), ActionOutcome::Refused));
+        assert!(failed.after(icon(), ActionOutcome::IconNotFound));
+        assert!(!failed.after(icon(), ActionOutcome::Refused));
+        assert!(!failed.after(clock(), ActionOutcome::IconNotFound));
+        assert!(!failed.after(clock(), ActionOutcome::Done));
+        assert!(!failed.after(clock(), ActionOutcome::IconNotFound));
+        assert!(failed.after(clock(), ActionOutcome::IconNotFound));
     }
 
     #[test]
