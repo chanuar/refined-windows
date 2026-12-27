@@ -26,8 +26,6 @@ use crate::tray_registry::known_folder;
 const CHECK_EVERY: Duration = Duration::from_secs(4);
 const READ_ANYWAY_AFTER: Duration = Duration::from_mins(1);
 const WINDOWS_LOG: &str = r"Microsoft\Windows\Notifications\wpndatabase.db-wal";
-const UNNAMED_APP: &str = "Aplicación";
-const WITHOUT_TEXT: &str = "Notificación sin texto";
 const TICKS_PER_SECOND: i64 = 10_000_000;
 const SECONDS_FROM_1601_TO_1970: i64 = 11_644_473_600;
 
@@ -278,11 +276,9 @@ fn describe(one: &UserNotification, id: NotificationId, at: Timestamp) -> Notifi
         .unwrap_or_default();
     let name = app
         .and_then(|app| app.DisplayInfo().ok()?.DisplayName().ok())
-        .filter(|name| !name.is_empty())
-        .map_or_else(|| UNNAMED_APP.to_owned(), |name| name.to_string_lossy());
+        .map_or_default(|name| name.to_string_lossy());
     let texts = texts_of(one).unwrap_or_default();
-    let (title, body) =
-        title_and_body(&texts).unwrap_or_else(|| (WITHOUT_TEXT.to_owned(), String::new()));
+    let (title, body) = title_and_body(&texts).unwrap_or_default();
     Notification {
         id,
         app: NotifyingApp {

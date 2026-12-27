@@ -8,6 +8,7 @@ use refined_windows_core::scene::{
 use refined_windows_core::tile::{Lane, Mark, Tile};
 
 use crate::close_button;
+use crate::language::Locale;
 use crate::pill_scenes::PILL_HEIGHT;
 use crate::theme::{Palette, style};
 
@@ -119,6 +120,7 @@ pub(crate) fn dock_scene(
     foreground: Option<WindowId>,
     palette: &Palette,
     metrics: &dyn TextMetrics,
+    locale: Locale,
 ) -> Scene {
     let mut scene = Scene::new(Size {
         width: row.total_width(),
@@ -126,7 +128,7 @@ pub(crate) fn dock_scene(
     });
     let start = row.area(0);
     scene.tiles.push(start_tile(start, palette));
-    scene.label(start, "Inicio");
+    scene.label(start, locale.pick("Inicio", "Start"));
     scene.hits.push(HitArea {
         area: start,
         action: Action::Dock(DockCommand::OpenStart),
@@ -134,7 +136,7 @@ pub(crate) fn dock_scene(
     for (index, slot) in slots.iter().enumerate() {
         let area = row.area(index + START_SLOTS);
         scene.tiles.push(app_tile(slot, area, palette, metrics));
-        scene.label(area, spoken_name(slot));
+        scene.label(area, spoken_name(slot, locale));
         scene.hits.push(HitArea {
             area,
             action: Action::Dock(on_click(slot.item, foreground)),
@@ -143,18 +145,25 @@ pub(crate) fn dock_scene(
     scene
 }
 
-fn spoken_name(slot: &DockSlot<'_>) -> String {
+fn spoken_name(slot: &DockSlot<'_>, locale: Locale) -> String {
     let mut parts = vec![slot.name.clone()];
     match slot.item.windows.len() {
         0 => {}
-        1 => parts.push("1 ventana abierta".to_owned()),
-        count => parts.push(format!("{count} ventanas abiertas")),
+        1 => parts.push(locale.pick("1 ventana abierta", "1 open window").to_owned()),
+        count => parts.push(format!(
+            "{count} {}",
+            locale.pick("ventanas abiertas", "open windows")
+        )),
     }
     if slot.unread > 0 {
-        parts.push(format!("{} sin leer", slot.unread));
+        parts.push(format!(
+            "{} {}",
+            slot.unread,
+            locale.pick("sin leer", "unread")
+        ));
     }
     if slot.item.flashing {
-        parts.push("pide atención".to_owned());
+        parts.push(locale.pick("pide atención", "needs attention").to_owned());
     }
     parts.join(", ")
 }
@@ -199,54 +208,61 @@ const MENU_ROW_INSET: f32 = 6.0;
 const MENU_PADDING_X: f32 = MENU_ROW_INSET + 12.0;
 const MENU_ROW_HEIGHT: f32 = 32.0;
 
-pub(crate) fn menu_scene(item: &DockItem, palette: &Palette) -> Scene {
+pub(crate) fn menu_scene(item: &DockItem, palette: &Palette, locale: Locale) -> Scene {
     let open = if item.running() {
-        "Abrir otra ventana"
+        locale.pick("Abrir otra ventana", "Open a new window")
     } else {
-        "Abrir"
+        locale.pick("Abrir", "Open")
     };
     let mut rows = vec![(open, Action::Dock(DockCommand::Launch(item.app.clone())))];
     rows.push(if item.pinned {
         (
-            "Desanclar de la barra",
+            locale.pick("Desanclar de la barra", "Unpin from the taskbar"),
             Action::Dock(DockCommand::Unpin(item.app.clone())),
         )
     } else {
         (
-            "Anclar a la barra",
+            locale.pick("Anclar a la barra", "Pin to the taskbar"),
             Action::Dock(DockCommand::Pin(item.app.clone())),
         )
     });
     match item.windows.len() {
         0 => {}
         1 => rows.push((
-            "Cerrar ventana",
+            locale.pick("Cerrar ventana", "Close window"),
             Action::Dock(DockCommand::CloseWindows(item.app.clone())),
         )),
         _ => rows.push((
-            "Cerrar todas las ventanas",
+            locale.pick("Cerrar todas las ventanas", "Close all windows"),
             Action::Dock(DockCommand::CloseWindows(item.app.clone())),
         )),
     }
     rows_scene(rows, MENU_WIDTH, palette)
 }
 
-pub(crate) fn band_menu_rows() -> Vec<(&'static str, Action)> {
+pub(crate) fn band_menu_rows(locale: Locale) -> Vec<(&'static str, Action)> {
     vec![
         (
-            "Administrador de tareas",
+            locale.pick("Administrador de tareas", "Task Manager"),
             Action::Dock(DockCommand::OpenTaskManager),
         ),
         (
-            "Configuración de la barra de tareas",
+            locale.pick("Configuración de la barra de tareas", "Taskbar settings"),
             Action::Dock(DockCommand::OpenTaskbarSettings),
         ),
-        ("Ajustes de Refined Windows", Action::OpenSettings),
+        (
+            locale.pick("Ajustes de Refined Windows", "Refined Windows settings"),
+            Action::OpenSettings,
+        ),
     ]
 }
 
-pub(crate) fn band_menu_scene(palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
-    let rows = band_menu_rows();
+pub(crate) fn band_menu_scene(
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+    locale: Locale,
+) -> Scene {
+    let rows = band_menu_rows(locale);
     let label = menu_label(palette);
     let widest = rows
         .iter()
@@ -299,6 +315,7 @@ pub(crate) fn preview_scene(
     windows: &[PreviewWindow],
     left_out: usize,
     palette: &Palette,
+    locale: Locale,
 ) -> Option<(Scene, Vec<Thumbnail>)> {
     if windows.is_empty() {
         return None;
@@ -308,7 +325,7 @@ pub(crate) fn preview_scene(
         width: PREVIEW_PADDING * 2.0 + CARD_WIDTH * count + CARD_GAP * (count - 1.0),
         height: PREVIEW_PADDING * 2.0 + TITLE_HEIGHT + THUMBNAIL_HEIGHT,
     });
-    add_left_out(&mut scene, left_out, palette);
+    add_left_out(&mut scene, left_out, palette, locale);
     let mut thumbnails = Vec::with_capacity(windows.len());
     let mut left = PREVIEW_PADDING;
     for window in windows {
@@ -333,6 +350,7 @@ pub(crate) fn preview_scene(
             close_button_area(left),
             window.id,
             palette,
+            locale,
         );
         let area = Area::new(
             left,
@@ -353,11 +371,11 @@ pub(crate) fn preview_scene(
     Some((scene, thumbnails))
 }
 
-fn add_left_out(scene: &mut Scene, count: usize, palette: &Palette) {
+fn add_left_out(scene: &mut Scene, count: usize, palette: &Palette, locale: Locale) {
     let text = match count {
         0 => return,
-        1 => "1 ventana más".to_owned(),
-        count => format!("{count} ventanas más"),
+        1 => locale.pick("1 ventana más", "1 more window").to_owned(),
+        count => format!("{count} {}", locale.pick("ventanas más", "more windows")),
     };
     scene.shapes.push(Shape::Text {
         origin: Point {
@@ -386,6 +404,7 @@ fn add_close_button(
     button: Area,
     window: WindowId,
     palette: &Palette,
+    locale: Locale,
 ) {
     close_button::add(
         scene,
@@ -393,6 +412,7 @@ fn add_close_button(
         button,
         Action::Dock(DockCommand::CloseWindow(window)),
         palette,
+        locale,
     );
 }
 
@@ -519,6 +539,7 @@ mod tests {
 
     use super::*;
     use crate::close_button::{CLOSE_FILL_ALPHA, CLOSE_HOVER_FILL};
+    use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
     use crate::theme::{AMBER, MINT};
 
@@ -545,7 +566,7 @@ mod tests {
     #[test]
     fn the_menu_offers_what_fits_the_app() {
         let actions = |item: &DockItem| -> Vec<Action> {
-            menu_scene(item, &Palette::dark())
+            menu_scene(item, &Palette::dark(), SPANISH)
                 .hits
                 .iter()
                 .map(|hit| hit.action.clone())
@@ -639,7 +660,7 @@ mod tests {
             },
         ];
         let (scene, thumbnails) =
-            preview_scene(&windows, 0, &Palette::dark()).expect("two windows");
+            preview_scene(&windows, 0, &Palette::dark(), SPANISH).expect("two windows");
         assert_eq!(
             scene.size.width,
             PREVIEW_PADDING * 2.0 + CARD_WIDTH * 2.0 + CARD_GAP
@@ -656,7 +677,7 @@ mod tests {
             })
             .expect("a card");
         assert_eq!(hit.action, Action::Dock(DockCommand::Activate(WindowId(9))));
-        assert!(preview_scene(&[], 0, &Palette::dark()).is_none());
+        assert!(preview_scene(&[], 0, &Palette::dark(), SPANISH).is_none());
     }
 
     fn two_window_preview() -> (Scene, Vec<Thumbnail>) {
@@ -670,7 +691,7 @@ mod tests {
                 title: "Otro".to_owned(),
             },
         ];
-        preview_scene(&windows, 0, &Palette::dark()).expect("two windows")
+        preview_scene(&windows, 0, &Palette::dark(), SPANISH).expect("two windows")
     }
 
     #[test]
@@ -680,7 +701,7 @@ mod tests {
             title: "Documento".to_owned(),
         }];
         let scene = |left_out| {
-            preview_scene(&window, left_out, &Palette::dark())
+            preview_scene(&window, left_out, &Palette::dark(), SPANISH)
                 .expect("a window")
                 .0
         };
@@ -800,6 +821,7 @@ mod tests {
             None,
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert!((scene.size.width - (PADDING_X * 2.0 + SLOT_WIDTH)).abs() < 0.01);
         assert_eq!(scene.hits.len(), 1);
@@ -832,6 +854,7 @@ mod tests {
             None,
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert!((scene.size.width - (PADDING_X * 2.0 + SLOT_WIDTH * 3.0)).abs() < 0.01);
         let actions: Vec<&Action> = scene.hits.iter().map(|hit| &hit.action).collect();
@@ -862,6 +885,7 @@ mod tests {
             None,
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         let lanes: Vec<Lane> = scene.tiles.iter().map(|tile| tile.lane).collect();
         assert_eq!(lanes, [Lane::Fixed, Lane::Pinned, Lane::Open]);
@@ -889,6 +913,7 @@ mod tests {
             Some(WindowId(2)),
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert_eq!(
             marks(&scene),
@@ -922,7 +947,7 @@ mod tests {
 
     #[test]
     fn the_band_menu_offers_task_manager_taskbar_settings_and_own_settings() {
-        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText);
+        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText, SPANISH);
         assert_eq!(
             texts(&scene),
             vec![
@@ -944,7 +969,7 @@ mod tests {
 
     #[test]
     fn the_band_menu_grows_to_fit_its_longest_label() {
-        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText);
+        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText, SPANISH);
         let longest = FixedWidthText
             .measure(
                 "Configuración de la barra de tareas",
@@ -957,7 +982,7 @@ mod tests {
 
     #[test]
     fn band_menu_rows_keep_the_same_margin_on_every_side() {
-        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText);
+        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText, SPANISH);
         let first = scene.hits.first().expect("rows").area;
         let last = scene.hits.last().expect("rows").area;
         let margins = [
@@ -975,7 +1000,7 @@ mod tests {
 
     #[test]
     fn band_menu_rows_stack_without_overlapping() {
-        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText);
+        let scene = band_menu_scene(&Palette::dark(), &FixedWidthText, SPANISH);
         for pair in scene.hits.windows(2) {
             assert!(pair[0].area.top + pair[0].area.height <= pair[1].area.top + f32::EPSILON);
         }

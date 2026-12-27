@@ -3,6 +3,7 @@ use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
 
+use crate::language::Locale;
 use crate::theme::{Palette, style};
 
 pub(crate) const BAR_HEIGHT_DIPS: f32 = BAR_HEIGHT;
@@ -177,10 +178,11 @@ pub(crate) fn limits_panel(
     sections: &[ServiceSection],
     palette: &Palette,
     metrics: &dyn TextMetrics,
+    locale: Locale,
 ) -> Scene {
     let mut column = Column::new(metrics, palette, LIMITS_PANEL_WIDTH, PADDING_X, PADDING_TOP);
     column.line(
-        "Límites de uso",
+        locale.pick("Límites de uso", "Usage limits"),
         style(16.0, Weight::Semibold, palette.text()),
     );
     for section in sections {
@@ -288,6 +290,7 @@ pub(crate) fn clock_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::SPANISH;
     use crate::theme::MINT;
 
     struct FixedWidthText;
@@ -354,11 +357,13 @@ mod tests {
             &[section(vec![row(0.4)], None)],
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         let two = limits_panel(
             &[section(vec![row(0.4), row(0.7)], None)],
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert_eq!(one.size.width, LIMITS_PANEL_WIDTH);
         assert!(two.size.height > one.size.height);
@@ -375,6 +380,7 @@ mod tests {
             &[section(vec![row(0.4)], Some(note))],
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert_eq!(
             texts(&scene),
@@ -397,6 +403,7 @@ mod tests {
             &[section(vec![row(0.5)], None)],
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         let width = LIMITS_PANEL_WIDTH - 2.0 * PADDING_X;
         assert_eq!(bars(&scene), vec![width / 2.0]);
@@ -408,6 +415,7 @@ mod tests {
             &[section(vec![row(0.0)], None)],
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert_eq!(bars(&scene), Vec::<f32>::new());
     }

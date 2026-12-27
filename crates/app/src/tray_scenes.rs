@@ -1,6 +1,7 @@
 use refined_windows_core::scene::{Action, Area, HitArea, Scene, Shape, TextMetrics, Weight};
 use refined_windows_core::tray::{TrayCommand, TrayGesture};
 
+use crate::language::Locale;
 use crate::panel_scenes::Column;
 use crate::theme::{Palette, style};
 use crate::tray_items::TrayItem;
@@ -18,10 +19,11 @@ pub(crate) fn tray_panel(
     items: &[TrayItem],
     palette: &Palette,
     metrics: &dyn TextMetrics,
+    locale: Locale,
 ) -> Scene {
     let mut column = Column::new(metrics, palette, PANEL_WIDTH, PADDING_X, PADDING_TOP);
     column.line(
-        "Iconos de la bandeja",
+        locale.pick("Iconos de la bandeja", "Tray icons"),
         style(15.0, Weight::Semibold, palette.text()),
     );
     column.gap(8.0);
@@ -32,7 +34,10 @@ pub(crate) fn tray_panel(
     }
     column.gap(6.0);
     column.line(
-        "Clic derecho para abrir su menú",
+        locale.pick(
+            "Clic derecho para abrir su menú",
+            "Right click to open its menu",
+        ),
         style(11.0, Weight::Regular, palette.secondary()),
     );
     column.into_scene(PANEL_WIDTH, PADDING_BOTTOM)
@@ -76,6 +81,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
     use crate::tray_registry::TrayKey;
 
@@ -95,6 +101,7 @@ mod tests {
             &[item("Chat", false), item("Copias", true)],
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         let icons: Vec<&str> = scene
             .hits
@@ -109,7 +116,12 @@ mod tests {
 
     #[test]
     fn a_right_click_on_a_row_opens_the_menu_of_the_icon() {
-        let scene = tray_panel(&[item("Chat", false)], &Palette::dark(), &FixedWidthText);
+        let scene = tray_panel(
+            &[item("Chat", false)],
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
         assert_eq!(
             scene.hits[0].action.on_right_click(),
             Some(Action::Tray(TrayCommand {

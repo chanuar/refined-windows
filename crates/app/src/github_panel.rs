@@ -1,6 +1,8 @@
 use refined_windows_core::scene::{Area, Color, Point, Scene, Shape, Weight};
 
-use crate::format::commits_this_month;
+use crate::format::{commits_this_month, weekday_short_name};
+use crate::language::Locale;
+use crate::local_time::Weekday;
 use crate::panel_scenes::{BAR_HEIGHT_DIPS, Column};
 use crate::theme::{Palette, style};
 
@@ -81,13 +83,14 @@ pub(crate) fn github_panel(
     panel: &GitHubPanel,
     palette: &Palette,
     metrics: &dyn refined_windows_core::scene::TextMetrics,
+    locale: Locale,
 ) -> Scene {
     let mut column = Column::new(metrics, palette, GITHUB_PANEL_WIDTH, PADDING_X, PADDING_Y);
-    header(&mut column, panel);
+    header(&mut column, panel, locale);
     column.gap(BLOCK_GAP);
     tiles(&mut column, &panel.tiles);
     column.gap(BLOCK_GAP);
-    calendar(&mut column, &panel.weeks, &panel.months);
+    calendar(&mut column, &panel.weeks, &panel.months, locale);
     column.gap(BLOCK_GAP);
     column.divider();
     column.gap(DIVIDER_GAP);
@@ -95,11 +98,11 @@ pub(crate) fn github_panel(
     column.gap(BLOCK_GAP);
     column.divider();
     column.gap(DIVIDER_GAP);
-    repositories(&mut column, panel.month, &panel.repositories);
+    repositories(&mut column, panel.month, &panel.repositories, locale);
     column.into_scene(GITHUB_PANEL_WIDTH, PADDING_Y)
 }
 
-fn header(column: &mut Column<'_>, panel: &GitHubPanel) {
+fn header(column: &mut Column<'_>, panel: &GitHubPanel, locale: Locale) {
     let palette = column.palette;
     let title_style = style(16.0, Weight::Semibold, palette.text());
     let status_color = if panel.status_warning {
@@ -108,12 +111,13 @@ fn header(column: &mut Column<'_>, panel: &GitHubPanel) {
         palette.secondary()
     };
     let status_style = style(12.0, Weight::Regular, status_color);
-    let title = column.measure("Actividad en GitHub", title_style);
+    let title_text = locale.pick("Actividad en GitHub", "GitHub activity");
+    let title = column.measure(title_text, title_style);
     let status = column.measure(&panel.status, status_style);
     let left = column.left;
     let right = column.right;
     let top = column.y;
-    column.text_at("Actividad en GitHub", title_style, left, None);
+    column.text_at(title_text, title_style, left, None);
     column.y = top + (title.height - status.height).max(0.0);
     let room = right - left - title.width - 16.0;
     let x = right - status.width.min(room);
@@ -152,7 +156,12 @@ fn tiles(column: &mut Column<'_>, tiles: &[Tile]) {
     column.y = top + height;
 }
 
-fn calendar(column: &mut Column<'_>, weeks: &[[Option<u32>; 7]], months: &[MonthStart]) {
+fn calendar(
+    column: &mut Column<'_>,
+    weeks: &[[Option<u32>; 7]],
+    months: &[MonthStart],
+    locale: Locale,
+) {
     let palette = column.palette;
     let grid_left = column.left + DAY_LABELS_WIDTH;
     let month_style = style(11.0, Weight::Regular, palette.ink(FAINT_ALPHA));
@@ -173,7 +182,12 @@ fn calendar(column: &mut Column<'_>, weeks: &[[Option<u32>; 7]], months: &[Month
     let top = column.y;
     let day_style = style(10.0, Weight::Regular, palette.ink(FAINT_ALPHA));
     let day_height = column.measure("lun", day_style).height;
-    for (row, label) in [(1.0, "lun"), (3.0, "mié"), (5.0, "vie")] {
+    for (row, weekday) in [
+        (1.0, Weekday::Monday),
+        (3.0, Weekday::Wednesday),
+        (5.0, Weekday::Friday),
+    ] {
+        let label = weekday_short_name(weekday, locale);
         column.y = top + row * CELL_STEP + (CELL - day_height) / 2.0;
         column.text_at(label, day_style, column.left, None);
     }
@@ -288,17 +302,25 @@ fn draw_row(column: &mut Column<'_>, row: &Row) {
     column.y = top + height;
 }
 
-fn repositories(column: &mut Column<'_>, month: u8, repositories: &[RepositoryBar]) {
+fn repositories(
+    column: &mut Column<'_>,
+    month: u8,
+    repositories: &[RepositoryBar],
+    locale: Locale,
+) {
     let palette = column.palette;
-    let commits = commits_this_month(month);
+    let commits = commits_this_month(month, locale);
     column.line(
-        &format!("Repos con más {commits}"),
+        &format!(
+            "{} {commits}",
+            locale.pick("Repos con más", "Repositories with the most")
+        ),
         style(13.0, Weight::Semibold, palette.text()),
     );
     if repositories.is_empty() {
         column.gap(8.0);
         column.line(
-            &format!("Sin {commits}"),
+            &format!("{} {commits}", locale.pick("Sin", "No")),
             style(13.0, Weight::Regular, palette.ink(FAINT_ALPHA)),
         );
         return;
@@ -359,6 +381,7 @@ mod tests {
     use refined_windows_core::scene::{Action, Point};
 
     use super::*;
+    use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
     use crate::theme::AMBER;
 
@@ -430,6 +453,7 @@ mod tests {
             &panel(vec![row("Fix", "https://github.com/a/b/pull/7")]),
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         let urls: Vec<&str> = scene
             .hits
@@ -454,13 +478,23 @@ mod tests {
 
     #[test]
     fn an_empty_list_says_so() {
-        let scene = github_panel(&panel(Vec::new()), &Palette::dark(), &FixedWidthText);
+        let scene = github_panel(
+            &panel(Vec::new()),
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
         assert!(texts(&scene).contains(&"Ninguna"));
     }
 
     #[test]
     fn only_known_days_get_a_cell() {
-        let scene = github_panel(&panel(Vec::new()), &Palette::dark(), &FixedWidthText);
+        let scene = github_panel(
+            &panel(Vec::new()),
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
         let cells = scene
             .shapes
             .iter()
@@ -475,6 +509,7 @@ mod tests {
             &panel(vec![row("Fix", "https://github.com/a/b/pull/7")]),
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert_eq!(scene.size.width, GITHUB_PANEL_WIDTH);
         let lowest = scene

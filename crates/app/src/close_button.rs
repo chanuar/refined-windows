@@ -1,8 +1,8 @@
 use refined_windows_core::scene::{Action, Area, Color, HitArea, HoverLayer, Point, Scene, Shape};
 
+use crate::language::Locale;
 use crate::theme::Palette;
 
-const CLOSE_NAME: &str = "Cerrar";
 const CLOSE_ARM: f32 = 3.5;
 const CLOSE_STROKE: f32 = 1.5;
 pub(crate) const CLOSE_FILL_ALPHA: u8 = 56;
@@ -14,8 +14,9 @@ pub(crate) fn add(
     button: Area,
     action: Action,
     palette: &Palette,
+    locale: Locale,
 ) {
-    scene.label(button, CLOSE_NAME);
+    scene.label(button, locale.pick("Cerrar", "Close"));
     scene.hits.push(HitArea {
         area: button,
         action,

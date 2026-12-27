@@ -3,6 +3,8 @@ use refined_windows_sources::claude::ClaudeError;
 use refined_windows_sources::codex::CodexError;
 use refined_windows_sources::github::{FetchError, ParseError, TokenError};
 
+use crate::language::Locale;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cause {
     NotInstalled,
@@ -18,51 +20,103 @@ pub(crate) enum Cause {
 }
 
 impl Cause {
-    pub(crate) fn text(self, source: Source) -> &'static str {
+    pub(crate) fn text(self, source: Source, locale: Locale) -> &'static str {
         match source {
-            Source::Codex => self.codex_text(),
-            Source::Claude => self.claude_text(),
-            Source::GitHub => self.github_text(),
+            Source::Codex => self.codex_text(locale),
+            Source::Claude => self.claude_text(locale),
+            Source::GitHub => self.github_text(locale),
         }
     }
 
-    const fn codex_text(self) -> &'static str {
+    const fn codex_text(self, locale: Locale) -> &'static str {
         match self {
-            Self::NotInstalled => "No se ha encontrado Codex",
-            Self::NotSignedIn => "Inicia sesión en Codex con codex login",
-            Self::DidNotStart => "No se ha podido abrir Codex",
-            Self::NoAnswer | Self::Offline => "Codex no ha respondido",
-            Self::RateLimited | Self::Refused => "Codex ha rechazado la consulta",
-            Self::Unreadable => "No se ha entendido la respuesta de Codex",
-            Self::NoLimits | Self::StoppedAsking => "Codex no ha dado ningún límite",
-        }
-    }
-
-    const fn claude_text(self) -> &'static str {
-        match self {
-            Self::NotInstalled => "No se ha encontrado Claude Code",
-            Self::NotSignedIn => "Inicia sesión en Claude Code",
-            Self::DidNotStart => "No se ha podido abrir Claude Code",
-            Self::NoAnswer | Self::Offline => "Claude Code no ha respondido",
-            Self::RateLimited | Self::Refused => "Claude Code ha rechazado la consulta",
-            Self::Unreadable => "No se ha entendido la respuesta de Claude Code",
-            Self::NoLimits => "Claude Code no ha dado ningún límite",
-            Self::StoppedAsking => "Consulta detenida para no gastar tu uso de Claude",
-        }
-    }
-
-    const fn github_text(self) -> &'static str {
-        match self {
-            Self::NotInstalled => "falta GitHub CLI (gh)",
-            Self::NotSignedIn => "inicia sesión con gh auth login",
-            Self::DidNotStart => "no se ha podido abrir GitHub CLI (gh)",
-            Self::NoAnswer => "GitHub CLI (gh) no ha respondido",
-            Self::Offline => "sin conexión",
-            Self::RateLimited => "límite de consultas a GitHub alcanzado",
-            Self::Refused => "GitHub ha devuelto un error",
-            Self::Unreadable | Self::NoLimits | Self::StoppedAsking => {
-                "respuesta de GitHub no válida"
+            Self::NotInstalled => locale.pick("No se ha encontrado Codex", "Codex was not found"),
+            Self::NotSignedIn => locale.pick(
+                "Inicia sesión en Codex con codex login",
+                "Sign in to Codex with codex login",
+            ),
+            Self::DidNotStart => {
+                locale.pick("No se ha podido abrir Codex", "Codex could not be opened")
             }
+            Self::NoAnswer | Self::Offline => {
+                locale.pick("Codex no ha respondido", "Codex did not answer")
+            }
+            Self::RateLimited | Self::Refused => locale.pick(
+                "Codex ha rechazado la consulta",
+                "Codex refused the request",
+            ),
+            Self::Unreadable => locale.pick(
+                "No se ha entendido la respuesta de Codex",
+                "The answer from Codex could not be read",
+            ),
+            Self::NoLimits | Self::StoppedAsking => {
+                locale.pick("Codex no ha dado ningún límite", "Codex gave no limits")
+            }
+        }
+    }
+
+    const fn claude_text(self, locale: Locale) -> &'static str {
+        match self {
+            Self::NotInstalled => locale.pick(
+                "No se ha encontrado Claude Code",
+                "Claude Code was not found",
+            ),
+            Self::NotSignedIn => {
+                locale.pick("Inicia sesión en Claude Code", "Sign in to Claude Code")
+            }
+            Self::DidNotStart => locale.pick(
+                "No se ha podido abrir Claude Code",
+                "Claude Code could not be opened",
+            ),
+            Self::NoAnswer | Self::Offline => {
+                locale.pick("Claude Code no ha respondido", "Claude Code did not answer")
+            }
+            Self::RateLimited | Self::Refused => locale.pick(
+                "Claude Code ha rechazado la consulta",
+                "Claude Code refused the request",
+            ),
+            Self::Unreadable => locale.pick(
+                "No se ha entendido la respuesta de Claude Code",
+                "The answer from Claude Code could not be read",
+            ),
+            Self::NoLimits => locale.pick(
+                "Claude Code no ha dado ningún límite",
+                "Claude Code gave no limits",
+            ),
+            Self::StoppedAsking => locale.pick(
+                "Consulta detenida para no gastar tu uso de Claude",
+                "Stopped asking to avoid spending your Claude usage",
+            ),
+        }
+    }
+
+    const fn github_text(self, locale: Locale) -> &'static str {
+        match self {
+            Self::NotInstalled => {
+                locale.pick("falta GitHub CLI (gh)", "GitHub CLI (gh) is missing")
+            }
+            Self::NotSignedIn => locale.pick(
+                "inicia sesión con gh auth login",
+                "sign in with gh auth login",
+            ),
+            Self::DidNotStart => locale.pick(
+                "no se ha podido abrir GitHub CLI (gh)",
+                "GitHub CLI (gh) could not be opened",
+            ),
+            Self::NoAnswer => locale.pick(
+                "GitHub CLI (gh) no ha respondido",
+                "GitHub CLI (gh) did not answer",
+            ),
+            Self::Offline => locale.pick("sin conexión", "offline"),
+            Self::RateLimited => locale.pick(
+                "límite de consultas a GitHub alcanzado",
+                "GitHub request limit reached",
+            ),
+            Self::Refused => locale.pick("GitHub ha devuelto un error", "GitHub returned an error"),
+            Self::Unreadable | Self::NoLimits | Self::StoppedAsking => locale.pick(
+                "respuesta de GitHub no válida",
+                "invalid answer from GitHub",
+            ),
         }
     }
 }
@@ -125,16 +179,17 @@ mod tests {
     use refined_windows_sources::github::TransportError;
 
     use super::*;
+    use crate::language::tests::SPANISH;
 
     #[test]
     fn a_signed_out_gh_is_not_a_lost_connection() {
         let signed_out = Cause::from(&FetchError::Token(TokenError::NotLoggedIn));
         let offline = Cause::from(&FetchError::Transport(TransportError::new("no route")));
         assert_eq!(
-            signed_out.text(Source::GitHub),
+            signed_out.text(Source::GitHub, SPANISH),
             "inicia sesión con gh auth login"
         );
-        assert_eq!(offline.text(Source::GitHub), "sin conexión");
+        assert_eq!(offline.text(Source::GitHub, SPANISH), "sin conexión");
     }
 
     #[test]
@@ -145,11 +200,11 @@ mod tests {
     #[test]
     fn each_service_names_itself() {
         assert_eq!(
-            Cause::NotInstalled.text(Source::Codex),
+            Cause::NotInstalled.text(Source::Codex, SPANISH),
             "No se ha encontrado Codex"
         );
         assert_eq!(
-            Cause::NotInstalled.text(Source::Claude),
+            Cause::NotInstalled.text(Source::Claude, SPANISH),
             "No se ha encontrado Claude Code"
         );
     }

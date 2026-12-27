@@ -1,5 +1,4 @@
 use std::ffi::OsString;
-use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStringExt;
@@ -11,6 +10,7 @@ use serde_json::{Map, Value};
 use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows::core::HSTRING;
 
+use crate::language::Locale;
 use crate::toast::{self, Popup};
 use crate::{durable_file, paths, statusline, terminal};
 
@@ -25,17 +25,20 @@ const MAX_PATH_CHARACTERS: usize = 1024;
 const UTF8_BOM: &str = "\u{feff}";
 
 pub(crate) fn install_command() -> ExitCode {
+    let locale = Locale::of_settings_file();
     let outcome = locations()
         .and_then(|locations| Ok((locations, our_command()?)))
         .and_then(|(locations, command)| install(&locations, &command));
-    report(outcome.map(InstallOutcome::message))
+    report(outcome.map(|outcome| outcome.message(locale)), locale)
 }
 
 pub(crate) fn uninstall_command() -> ExitCode {
+    let locale = Locale::of_settings_file();
     report(
         locations()
             .and_then(|locations| uninstall(&locations))
-            .map(UninstallOutcome::message),
+            .map(|outcome| outcome.message(locale)),
+        locale,
     )
 }
 
@@ -58,18 +61,27 @@ enum InstallOutcome {
 }
 
 impl InstallOutcome {
-    fn message(self) -> &'static str {
+    const fn message(self, locale: Locale) -> &'static str {
         match self {
             Self::Installed {
                 kept_previous: false,
-            } => "Listo: Claude Code enviará sus límites a Refined Windows.",
+            } => locale.pick(
+                "Listo: Claude Code enviará sus límites a Refined Windows.",
+                "Done: Claude Code will send its limits to Refined Windows.",
+            ),
             Self::Installed {
                 kept_previous: true,
             } => {
-                "Listo: Claude Code enviará sus límites a Refined Windows y seguirá mostrando tu línea de estado anterior."
+                locale.pick(
+                "Listo: Claude Code enviará sus límites a Refined Windows y seguirá mostrando tu línea de estado anterior.",
+                "Done: Claude Code will send its limits to Refined Windows and keep showing your previous status line.",
+            )
             }
             Self::AlreadyInstalled => {
-                "Ya estaba instalado: Claude Code envía sus límites a Refined Windows."
+                locale.pick(
+                "Ya estaba instalado: Claude Code envía sus límites a Refined Windows.",
+                "It was already installed: Claude Code sends its limits to Refined Windows.",
+            )
             }
         }
     }
@@ -83,12 +95,21 @@ enum UninstallOutcome {
 }
 
 impl UninstallOutcome {
-    fn message(self) -> &'static str {
+    const fn message(self, locale: Locale) -> &'static str {
         match self {
-            Self::Restored => "Listo: se ha restaurado tu línea de estado anterior.",
-            Self::Removed => "Listo: Claude Code ya no envía sus límites a Refined Windows.",
+            Self::Restored => locale.pick(
+                "Listo: se ha restaurado tu línea de estado anterior.",
+                "Done: your previous status line is back.",
+            ),
+            Self::Removed => locale.pick(
+                "Listo: Claude Code ya no envía sus límites a Refined Windows.",
+                "Done: Claude Code no longer sends its limits to Refined Windows.",
+            ),
             Self::NotInstalled => {
-                "No había nada que quitar: la línea de estado de Claude Code no es la de Refined Windows."
+                locale.pick(
+                "No había nada que quitar: la línea de estado de Claude Code no es la de Refined Windows.",
+                "There was nothing to remove: the status line of Claude Code is not the one from Refined Windows.",
+            )
             }
         }
     }
@@ -106,44 +127,69 @@ enum SetupError {
     Previous(io::Error),
 }
 
-impl fmt::Display for SetupError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoConfigFolder => write!(
-                formatter,
-                "no se encontró la carpeta de Claude Code porque USERPROFILE no está definido"
+impl SetupError {
+    fn text(&self, locale: Locale) -> String {
+        let (what, cause) = match self {
+            Self::NoConfigFolder => (
+                locale.pick(
+                    "no se encontró la carpeta de Claude Code porque USERPROFILE no está definido",
+                    "the folder of Claude Code was not found because USERPROFILE is not set",
+                ),
+                None,
             ),
-            Self::NoDataFolder(error) => write!(
-                formatter,
-                "no se pudo abrir la carpeta de datos de Refined Windows ({error})"
+            Self::InvalidSettings => (
+                locale.pick(
+                    "settings.json no es un objeto JSON válido; corrígelo y vuelve a intentarlo",
+                    "settings.json is not a valid JSON object; fix it and try again",
+                ),
+                None,
             ),
-            Self::NoExecutablePath(error) => write!(
-                formatter,
-                "no se pudo saber dónde está refined-windows.exe ({error})"
+            Self::NoDataFolder(error) => (
+                locale.pick(
+                    "no se pudo abrir la carpeta de datos de Refined Windows",
+                    "the data folder of Refined Windows could not be opened",
+                ),
+                Some(error),
             ),
-            Self::ReadSettings(error) => {
-                write!(formatter, "no se pudo leer settings.json ({error})")
-            }
-            Self::InvalidSettings => write!(
-                formatter,
-                "settings.json no es un objeto JSON válido; corrígelo y vuelve a intentarlo"
+            Self::NoExecutablePath(error) => (
+                locale.pick(
+                    "no se pudo saber dónde está refined-windows.exe",
+                    "the location of refined-windows.exe could not be found",
+                ),
+                Some(error),
             ),
-            Self::WriteSettings(error) => {
-                write!(formatter, "no se pudo guardar settings.json ({error})")
-            }
-            Self::Backup(error) => write!(
-                formatter,
-                "no se pudo crear la copia de seguridad de settings.json ({error})"
+            Self::ReadSettings(error) => (
+                locale.pick(
+                    "no se pudo leer settings.json",
+                    "settings.json could not be read",
+                ),
+                Some(error),
             ),
-            Self::Previous(error) => write!(
-                formatter,
-                "no se pudo guardar o leer la línea de estado anterior ({error})"
+            Self::WriteSettings(error) => (
+                locale.pick(
+                    "no se pudo guardar settings.json",
+                    "settings.json could not be saved",
+                ),
+                Some(error),
             ),
-        }
+            Self::Backup(error) => (
+                locale.pick(
+                    "no se pudo crear la copia de seguridad de settings.json",
+                    "the backup of settings.json could not be created",
+                ),
+                Some(error),
+            ),
+            Self::Previous(error) => (
+                locale.pick(
+                    "no se pudo guardar o leer la línea de estado anterior",
+                    "the previous status line could not be saved or read",
+                ),
+                Some(error),
+            ),
+        };
+        cause.map_or_else(|| what.to_owned(), |error| format!("{what} ({error})"))
     }
 }
-
-impl std::error::Error for SetupError {}
 
 #[derive(Serialize, Deserialize)]
 struct PreviousRecord {
@@ -151,27 +197,38 @@ struct PreviousRecord {
     status_line: Option<Value>,
 }
 
-fn report(outcome: Result<&str, SetupError>) -> ExitCode {
+fn report(outcome: Result<&str, SetupError>, locale: Locale) -> ExitCode {
     match outcome {
         Ok(message) => {
             if terminal::print(message).is_err() {
-                show_as_toast(message.to_owned());
+                show_as_toast(message.to_owned(), locale);
             }
             ExitCode::SUCCESS
         }
         Err(error) => {
-            let message = format!("No se pudo cambiar la configuración de Claude Code: {error}.");
+            let message = format!(
+                "{}: {}.",
+                locale.pick(
+                    "No se pudo cambiar la configuración de Claude Code",
+                    "The settings of Claude Code could not be changed"
+                ),
+                error.text(locale)
+            );
             if terminal::print_error(&message).is_err() {
-                show_as_toast(message);
+                show_as_toast(message, locale);
             }
             ExitCode::FAILURE
         }
     }
 }
 
-fn show_as_toast(message: String) {
+fn show_as_toast(message: String, locale: Locale) {
     let _shown = std::thread::spawn(move || {
-        toast::show_message("Línea de estado de Claude Code", &message, Popup::Shown)
+        toast::show_message(
+            locale.pick("Línea de estado de Claude Code", "Claude Code status line"),
+            &message,
+            Popup::Shown,
+        )
     })
     .join();
 }

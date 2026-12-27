@@ -168,11 +168,6 @@ const MIN_TICK_MS: u32 = 250;
 const TICKS_PER_DOCK_CHECK: u32 = 5;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
-const SETTINGS_NAME: &str = "Ajustes de Refined Windows";
-const NOTIFICATIONS_NAME: &str = "Notificaciones";
-const TRAY_NAME: &str = "Iconos de la bandeja";
-const DOCK_MENU_NAME: &str = "Opciones de la app";
-const BAND_MENU_NAME: &str = "Opciones de la barra de tareas";
 const HOTKEY_ID: usize = 1;
 
 thread_local! {
@@ -1185,7 +1180,9 @@ impl State {
                 self.presenter.act(action);
                 self.refresh_views();
                 self.relayout();
+                self.refresh_dock();
                 self.refresh_panel();
+                self.name_panel();
             }
             Action::RecordHotkey => self.start_recording(),
             Action::OpenSettings => self.open_settings_at_band_click(),
@@ -1353,18 +1350,6 @@ impl State {
             scene,
             &anchor,
         ) {
-            match content {
-                PanelContent::Pill(pill) => {
-                    if let Some(Some(view)) = self.views.get(pill) {
-                        panel.set_accessible_name(&view.name);
-                    }
-                }
-                PanelContent::Settings { .. } => panel.set_accessible_name(SETTINGS_NAME),
-                PanelContent::DockMenu => panel.set_accessible_name(DOCK_MENU_NAME),
-                PanelContent::BandMenu => panel.set_accessible_name(BAND_MENU_NAME),
-                PanelContent::Notifications => panel.set_accessible_name(NOTIFICATIONS_NAME),
-                PanelContent::Tray => panel.set_accessible_name(TRAY_NAME),
-            }
             let opened = match content {
                 PanelContent::Pill(pill) => Some(pill),
                 PanelContent::Settings { .. }
@@ -1375,8 +1360,28 @@ impl State {
             };
             self.presenter.panel_opened(opened, started.elapsed());
             self.panel = Some(panel);
+            self.name_panel();
             self.focus_panel_over_flyout();
         }
+    }
+
+    fn name_panel(&self) {
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let names = self.presenter.window_names();
+        let name = match panel.content {
+            PanelContent::Pill(pill) => match self.views.get(pill) {
+                Some(Some(view)) => &view.name,
+                _ => return,
+            },
+            PanelContent::Settings { .. } => names.settings,
+            PanelContent::DockMenu => names.dock_menu,
+            PanelContent::BandMenu => names.band_menu,
+            PanelContent::Notifications => names.notifications,
+            PanelContent::Tray => names.tray,
+        };
+        panel.set_accessible_name(name);
     }
 
     fn refresh_panel(&mut self) {

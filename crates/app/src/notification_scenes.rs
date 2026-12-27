@@ -9,6 +9,7 @@ use refined_windows_core::scene::{
 };
 
 use crate::card_scenes::wrapped;
+use crate::language::{Language, Locale};
 use crate::panel_scenes::Column;
 use crate::theme::{Palette, style};
 
@@ -40,6 +41,7 @@ pub(crate) fn notifications_panel(
     when: impl Fn(&Notification) -> String,
     palette: &Palette,
     metrics: &dyn TextMetrics,
+    locale: Locale,
 ) -> Scene {
     let mut column = Column::new(
         metrics,
@@ -48,12 +50,12 @@ pub(crate) fn notifications_panel(
         PADDING_X,
         PADDING_TOP,
     );
-    draw_header(&mut column, !panel.notifications.is_empty());
+    draw_header(&mut column, !panel.notifications.is_empty(), locale);
     let groups = newest_by_app(panel.notifications, MOST_PER_APP, MOST);
     if groups.is_empty() {
         column.gap(GROUP_GAP);
         column.line(
-            "No tienes notificaciones",
+            locale.pick("No tienes notificaciones", "No notifications"),
             style(13.0, Weight::Regular, palette.secondary()),
         );
     }
@@ -66,30 +68,36 @@ pub(crate) fn notifications_panel(
             .icons
             .get(&group.app.user_model_id)
             .and_then(Option::as_ref);
-        draw_app(&mut column, &group.app.name, icon);
+        draw_app(
+            &mut column,
+            or_unknown(&group.app.name, locale.pick("Aplicación", "App")),
+            icon,
+        );
         shown += group.notifications.len();
         for notification in group.notifications {
-            draw_row(&mut column, notification, &when(notification));
+            draw_row(&mut column, notification, &when(notification), locale);
         }
     }
     column.gap(GROUP_GAP);
     column.divider();
     column.gap(4.0);
-    draw_windows_link(&mut column, panel.notifications.len() - shown);
+    draw_windows_link(&mut column, panel.notifications.len() - shown, locale);
     column.into_scene(NOTIFICATIONS_WIDTH, PADDING_BOTTOM)
 }
 
-fn draw_header(column: &mut Column<'_>, can_dismiss: bool) {
+fn draw_header(column: &mut Column<'_>, can_dismiss: bool, locale: Locale) {
     let palette = column.palette;
     let title = style(16.0, Weight::Semibold, palette.text());
+    let heading = locale.pick("Notificaciones", "Notifications");
+    let dismiss_all = locale.pick("Borrar todas", "Clear all");
     if !can_dismiss {
-        column.line("Notificaciones", title);
+        column.line(heading, title);
         return;
     }
     let link = style(12.0, Weight::Regular, palette.link);
     let top = column.y;
-    let width = column.measure("Borrar todas", link).width;
-    column.spread("Notificaciones", title, "Borrar todas", link);
+    let width = column.measure(dismiss_all, link).width;
+    column.spread(heading, title, dismiss_all, link);
     column.hits.push(HitArea {
         area: Area::new(
             column.right - width - LINK_INSET,
@@ -99,6 +107,10 @@ fn draw_header(column: &mut Column<'_>, can_dismiss: bool) {
         ),
         action: Action::Notifications(NotificationCommand::DismissAll),
     });
+}
+
+fn or_unknown<'a>(text: &'a str, unknown: &'a str) -> &'a str {
+    if text.is_empty() { unknown } else { text }
 }
 
 fn draw_app(column: &mut Column<'_>, name: &str, icon: Option<&Artwork>) {
@@ -119,17 +131,21 @@ fn draw_app(column: &mut Column<'_>, name: &str, icon: Option<&Artwork>) {
     column.y = top + ICON_SIZE + 2.0;
 }
 
-fn draw_row(column: &mut Column<'_>, notification: &Notification, when: &str) {
+fn draw_row(column: &mut Column<'_>, notification: &Notification, when: &str, locale: Locale) {
     let palette = column.palette;
     let top = column.y;
     column.gap(ROW_PADDING);
+    let shown_title = or_unknown(
+        &notification.title,
+        locale.pick("Notificación sin texto", "Notification without text"),
+    );
     let title = style(13.0, Weight::Regular, palette.text());
     let quiet = style(12.0, Weight::Regular, palette.secondary());
     let text_right = column.right - CLOSE_AREA;
     let when_width = column.measure(when, quiet).width;
     let title_room = (text_right - when_width - ICON_GAP - column.left).max(0.0);
     column.text_at(when, quiet, text_right - when_width, None);
-    let size = column.text_at(&notification.title, title, column.left, Some(title_room));
+    let size = column.text_at(shown_title, title, column.left, Some(title_room));
     column.gap(size.height);
     for line in body_lines(column, &notification.body, quiet, text_right - column.left) {
         let size = column.text_at(&line, quiet, column.left, Some(text_right - column.left));
@@ -145,7 +161,7 @@ fn draw_row(column: &mut Column<'_>, notification: &Notification, when: &str) {
     draw_cross(column, close);
     column.labels.push(Label {
         area: close,
-        text: format!("Borrar: {}", notification.title),
+        text: format!("{}: {shown_title}", locale.pick("Borrar", "Clear")),
         checked: None,
     });
     column.hits.push(HitArea {
@@ -192,11 +208,18 @@ fn draw_cross(column: &mut Column<'_>, area: Area) {
     }
 }
 
-fn draw_windows_link(column: &mut Column<'_>, left_out: usize) {
+fn draw_windows_link(column: &mut Column<'_>, left_out: usize, locale: Locale) {
     let label = match left_out {
-        0 => "Abrir el centro de Windows".to_owned(),
-        1 => "Ver 1 más en el centro de Windows".to_owned(),
-        more => format!("Ver {more} más en el centro de Windows"),
+        0 => locale
+            .pick(
+                "Abrir el centro de Windows",
+                "Open the Windows notification center",
+            )
+            .to_owned(),
+        more => match locale.language {
+            Language::Spanish => format!("Ver {more} más en el centro de Windows"),
+            Language::English => format!("See {more} more in the notification center"),
+        },
     };
     let label_style = style(13.0, Weight::Regular, column.palette.label());
     let height = column.measure(&label, label_style).height;
@@ -218,6 +241,7 @@ fn draw_windows_link(column: &mut Column<'_>, left_out: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
     use refined_windows_core::notifications::{NotificationId, NotifyingApp};
     use refined_windows_core::time::Timestamp;
@@ -244,6 +268,7 @@ mod tests {
             |_| "9:05".to_owned(),
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         )
     }
 

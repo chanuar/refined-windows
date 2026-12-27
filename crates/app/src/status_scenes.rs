@@ -5,6 +5,7 @@ use refined_windows_core::scene::{
 };
 
 use crate::format;
+use crate::language::Locale;
 use crate::local_time::LocalDateTime;
 use crate::pill_scenes::PILL_HEIGHT;
 use crate::status_area::{Network, Volume};
@@ -39,6 +40,7 @@ pub(crate) fn status_scene(
     reading: &StatusReading,
     palette: &Palette,
     metrics: &dyn TextMetrics,
+    locale: Locale,
 ) -> Scene {
     let icons: Vec<String> = [
         reading.has_tray.then_some(SHOW_TRAY),
@@ -58,7 +60,10 @@ pub(crate) fn status_scene(
         style(TIME_SIZE, Weight::Semibold, palette.text()),
         style(DATE_SIZE, Weight::Regular, palette.secondary()),
     ];
-    let lines = [format::clock(reading.now), format::short_date(reading.now)];
+    let lines = [
+        format::clock(reading.now, locale),
+        format::short_date(reading.now, locale),
+    ];
     let line_sizes = [
         metrics.measure(&lines[0], line_styles[0]),
         metrics.measure(&lines[1], line_styles[1]),
@@ -114,10 +119,17 @@ pub(crate) fn status_scene(
         });
         top += size.height + LINE_GAP;
     }
-    push_icon_hits(&mut scene, tray_end, quick_end);
+    push_icon_hits(&mut scene, tray_end, quick_end, locale);
     if let Some(badge) = badge {
         let area = Area::new(quick_end, 0.0, clock_start - quick_end, PILL_HEIGHT);
-        scene.label(area, format!("Notificaciones: {}", badge.label));
+        scene.label(
+            area,
+            format!(
+                "{}: {}",
+                locale.pick("Notificaciones", "Notifications"),
+                badge.label
+            ),
+        );
         scene.hits.push(HitArea {
             area,
             action: Action::ShowNotifications,
@@ -137,10 +149,10 @@ fn push_clock_hit(scene: &mut Scene, left: f32, right: f32, spoken_time: String)
     });
 }
 
-fn push_icon_hits(scene: &mut Scene, tray_end: Option<f32>, end: f32) {
+fn push_icon_hits(scene: &mut Scene, tray_end: Option<f32>, end: f32, locale: Locale) {
     if let Some(tray_end) = tray_end {
         let tray = Area::new(0.0, 0.0, tray_end, PILL_HEIGHT);
-        scene.label(tray, "Iconos de la bandeja");
+        scene.label(tray, locale.pick("Iconos de la bandeja", "Tray icons"));
         scene.hits.push(HitArea {
             area: tray,
             action: Action::ShowTray,
@@ -148,7 +160,10 @@ fn push_icon_hits(scene: &mut Scene, tray_end: Option<f32>, end: f32) {
     }
     let start = tray_end.unwrap_or(0.0);
     let quick_settings = Area::new(start, 0.0, end - start, PILL_HEIGHT);
-    scene.label(quick_settings, "Red y volumen");
+    scene.label(
+        quick_settings,
+        locale.pick("Red y volumen", "Network and volume"),
+    );
     scene.hits.push(HitArea {
         area: quick_settings,
         action: Action::Dock(DockCommand::OpenQuickSettings),
@@ -225,6 +240,7 @@ const fn volume_glyph(volume: Volume) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
     use refined_windows_core::highlight::{Glass, highlight_at};
 
@@ -259,6 +275,7 @@ mod tests {
             &reading(Network::Wireless, Some(volume)),
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert_eq!(
             texts(&scene),
@@ -277,6 +294,7 @@ mod tests {
             &reading(Network::Wired, None),
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert!(
             scene
@@ -292,6 +310,7 @@ mod tests {
             &reading(Network::Wired, None),
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         let at = |x: f32| {
             scene
@@ -318,6 +337,7 @@ mod tests {
                 },
                 &Palette::dark(),
                 &FixedWidthText,
+                SPANISH,
             )
         };
         let without = scene_with(0);
@@ -361,6 +381,7 @@ mod tests {
             },
             &Palette::dark(),
             &FixedWidthText,
+            SPANISH,
         );
         assert_eq!(texts(&scene)[0], SHOW_TRAY.to_string());
         let at = |x: f32| {
@@ -414,7 +435,7 @@ mod tests {
     #[test]
     fn every_hover_wraps_its_content_with_the_same_margin_on_both_sides() {
         for state in every_state() {
-            let scene = status_scene(&state, &Palette::dark(), &FixedWidthText);
+            let scene = status_scene(&state, &Palette::dark(), &FixedWidthText, SPANISH);
             let window = Size {
                 width: scene.size.width,
                 height: 42.0,
@@ -467,7 +488,7 @@ mod tests {
     #[test]
     fn the_parts_of_the_group_leave_no_gap_between_them() {
         for state in every_state() {
-            let scene = status_scene(&state, &Palette::dark(), &FixedWidthText);
+            let scene = status_scene(&state, &Palette::dark(), &FixedWidthText, SPANISH);
             let mut areas: Vec<Area> = scene.hits.iter().map(|hit| hit.area).collect();
             areas.sort_by(|first, second| first.left.total_cmp(&second.left));
             let mut reached = 0.0;

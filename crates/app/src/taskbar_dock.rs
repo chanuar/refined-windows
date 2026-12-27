@@ -16,6 +16,7 @@ use crate::dock_scenes::{
     DockSlot, MAX_PREVIEWS, PreviewWindow, START_SLOTS, SlotRow, dock_scene, menu_scene,
     preview_scene,
 };
+use crate::language::Locale;
 use crate::open_windows::{self, AppSource, OpenWindow, WindowState};
 use crate::pinned_apps::{self, PinnedApp};
 use crate::system_flyouts;
@@ -163,6 +164,7 @@ impl TaskbarDock {
         metrics: &dyn TextMetrics,
         flashing: &[u64],
         spaces: &[DockSpace],
+        locale: Locale,
     ) -> Vec<Scene> {
         self.take_loaded();
         let foreground = open_windows::foreground();
@@ -205,7 +207,7 @@ impl TaskbarDock {
             .collect();
         let scenes = shown
             .iter()
-            .map(|dock| self.scene_of(dock, foreground, palette, metrics))
+            .map(|dock| self.scene_of(dock, foreground, palette, metrics, locale))
             .collect();
         let apps: HashSet<&AppId> = shown
             .iter()
@@ -226,6 +228,7 @@ impl TaskbarDock {
         foreground: Option<WindowId>,
         palette: &Palette,
         metrics: &dyn TextMetrics,
+        locale: Locale,
     ) -> Scene {
         let slots: Vec<DockSlot<'_>> = dock
             .items
@@ -245,12 +248,12 @@ impl TaskbarDock {
                     initial: source.as_ref().map_or('?', initial_of),
                     name: self
                         .names
-                        .name(&item.app, source.as_ref(), self.loader.as_ref()),
+                        .name(&item.app, source.as_ref(), self.loader.as_ref(), locale),
                     unread: self.unread_in(&item.app, source.as_ref()),
                 }
             })
             .collect();
-        dock_scene(dock.row, &slots, foreground, palette, metrics)
+        dock_scene(dock.row, &slots, foreground, palette, metrics, locale)
     }
 
     pub(crate) fn preview(
@@ -258,6 +261,7 @@ impl TaskbarDock {
         dock: usize,
         point: Point,
         palette: &Palette,
+        locale: Locale,
     ) -> Option<DockPreview> {
         let (anchor, item) = self.item_at(dock, point)?;
         let windows: Vec<PreviewWindow> = item
@@ -270,7 +274,7 @@ impl TaskbarDock {
             })
             .collect();
         let left_out = item.windows.len() - windows.len();
-        let (scene, thumbnails) = preview_scene(&windows, left_out, palette)?;
+        let (scene, thumbnails) = preview_scene(&windows, left_out, palette, locale)?;
         Some(DockPreview {
             anchor,
             scene,
@@ -339,11 +343,12 @@ impl TaskbarDock {
         dock: usize,
         point: Point,
         palette: &Palette,
+        locale: Locale,
     ) -> Option<DockMenu> {
         let (anchor, item) = self.item_at(dock, point)?;
         let menu = DockMenu {
             anchor,
-            scene: menu_scene(item, palette),
+            scene: menu_scene(item, palette, locale),
         };
         self.menu_dock = dock;
         Some(menu)
