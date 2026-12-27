@@ -3,10 +3,11 @@ use std::{ffi::c_void, ptr, time::Duration};
 use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_HEADER_NOT_FOUND, INTERNET_DEFAULT_HTTPS_PORT,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CUSTOM,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen,
-    WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CUSTOM, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::core::{PCWSTR, w};
 
@@ -52,6 +53,7 @@ impl WinHttpSession {
             )
         }
         .map_err(|error| NetError::win32(Step::SetTimeouts, &error))?;
+        refuse_redirects(&handle)?;
         Ok(Self {
             handle,
             response_limit: DEFAULT_RESPONSE_LIMIT,
@@ -100,6 +102,19 @@ impl WinHttpSession {
         };
         InternetHandle::from_raw(raw, Step::Connect)
     }
+}
+
+fn refuse_redirects(session: &InternetHandle) -> Result<(), NetError> {
+    let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+    // SAFETY: `session` is an open session handle and `policy` holds the u32 the option takes.
+    unsafe {
+        WinHttpSetOption(
+            Some(session.as_raw().cast_const()),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&policy),
+        )
+    }
+    .map_err(|error| NetError::win32(Step::RefuseRedirects, &error))
 }
 
 fn open_post(connection: &InternetHandle, path: &str) -> Result<InternetHandle, NetError> {
@@ -239,7 +254,27 @@ fn read_body(handle: &InternetHandle, limit: usize) -> Result<Vec<u8>, NetError>
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Networking::WinHttp::WinHttpQueryOption;
+
     use super::*;
+
+    #[test]
+    fn the_token_never_follows_a_redirect_to_another_server() {
+        let session = WinHttpSession::open("test", Duration::from_secs(1)).unwrap();
+        let mut policy = u32::MAX;
+        let mut length = U32_BYTES;
+        // SAFETY: the session is open and the option writes one u32, whose size is in `length`.
+        unsafe {
+            WinHttpQueryOption(
+                session.handle.as_raw(),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some((&raw mut policy).cast()),
+                &raw mut length,
+            )
+        }
+        .unwrap();
+        assert_eq!(policy, WINHTTP_OPTION_REDIRECT_POLICY_NEVER);
+    }
 
     #[test]
     fn header_values_stop_at_the_reported_length() {
