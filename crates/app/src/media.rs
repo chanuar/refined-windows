@@ -106,6 +106,15 @@ struct Snapshot {
     taken_at: Instant,
 }
 
+/// Players report where they are every few seconds, and only an open panel shows it.
+fn only_moved(before: &NowPlaying, after: &NowPlaying) -> bool {
+    let there = NowPlaying {
+        position: after.position,
+        ..before.clone()
+    };
+    there == *after
+}
+
 impl Shared {
     fn new(on_change: Box<dyn Fn() + Send + Sync>) -> Self {
         Self {
@@ -190,11 +199,22 @@ impl Shared {
             }
             read_now_playing(&session, &mut caches)
         });
-        self.state().snapshot = now_playing.map(|now_playing| Snapshot {
+        let snapshot = now_playing.map(|now_playing| Snapshot {
             now_playing,
             taken_at: Instant::now(),
         });
-        (self.on_change)();
+        let only_moved = {
+            let mut state = self.state();
+            let only_moved = match (&state.snapshot, &snapshot) {
+                (Some(before), Some(after)) => only_moved(&before.now_playing, &after.now_playing),
+                (before, after) => before.is_none() && after.is_none(),
+            };
+            state.snapshot = snapshot;
+            only_moved
+        };
+        if !only_moved {
+            (self.on_change)();
+        }
     }
 
     fn subscribe_to_current_session(self: &Arc<Self>) {

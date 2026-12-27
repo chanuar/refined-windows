@@ -114,6 +114,7 @@ pub(crate) struct SoundMixer {
     asked: Asked,
     sent: u64,
     outputs_open: bool,
+    watching_apps: bool,
 }
 
 impl SoundMixer {
@@ -147,6 +148,7 @@ impl SoundMixer {
             asked: Asked::default(),
             sent: 0,
             outputs_open: false,
+            watching_apps: false,
         })
     }
 
@@ -211,7 +213,9 @@ impl SoundMixer {
 
     pub(crate) fn panel_shown(&mut self, watch: bool) {
         self.outputs_open = false;
-        self.send(Request::WatchApps(watch));
+        if std::mem::replace(&mut self.watching_apps, watch) != watch {
+            self.send(Request::WatchApps(watch));
+        }
     }
 
     fn send(&mut self, request: Request) -> u64 {
@@ -601,6 +605,7 @@ pub(crate) mod tests {
             asked: Asked::default(),
             sent: 0,
             outputs_open: false,
+            watching_apps: false,
         };
         (mixer, inbox)
     }
