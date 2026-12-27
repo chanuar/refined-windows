@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::thread;
 
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
@@ -39,11 +40,15 @@ fn open(target: &str) {
         return;
     };
     let file = HSTRING::from(target);
+    let folder = home_folder(target).map(HSTRING::from);
     let mut request = SHELLEXECUTEINFOW {
         cbSize: size,
         fMask: SEE_MASK_NOASYNC,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
+        lpDirectory: folder
+            .as_ref()
+            .map_or(PCWSTR::null(), |folder| PCWSTR(folder.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
         ..SHELLEXECUTEINFOW::default()
     };
@@ -52,12 +57,36 @@ fn open(target: &str) {
     let _launched = unsafe { ShellExecuteExW(&raw mut request) };
 }
 
+/// Programs may look for their files in the folder they start in. A shortcut names its own.
+fn home_folder(target: &str) -> Option<&Path> {
+    let path = Path::new(target);
+    let is_program = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    path.parent().filter(|_| is_program && path.is_absolute())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn only_a_program_starts_in_its_own_folder() {
+        let folder = Path::new(r"C:\Apps\Editor");
+        assert_eq!(home_folder(r"C:\Apps\Editor\editor.EXE"), Some(folder));
+        for target in [
+            r"C:\Pins\Editor.lnk",
+            r"shell:AppsFolder\Example.App!Main",
+            "ms-settings:sound",
+            "editor.exe",
+            "https://example.com/tool.exe",
+        ] {
+            assert_eq!(home_folder(target), None, "{target}");
+        }
+    }
 
     #[test]
     fn a_slow_target_never_holds_the_caller_nor_the_next_launch() {
