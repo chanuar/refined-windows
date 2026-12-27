@@ -765,6 +765,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             tray: locale.pick("Iconos de la bandeja", "Tray icons"),
             dock_menu: locale.pick("Opciones de la app", "App options"),
             band_menu: locale.pick("Opciones de la barra de tareas", "Taskbar options"),
+            switch: locale.pick("interruptor", "switch"),
         }
     }
 

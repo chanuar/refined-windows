@@ -45,6 +45,7 @@ pub(crate) struct Focus {
 #[derive(Default)]
 struct Snapshot {
     name: String,
+    switch_name: &'static str,
     elements: Vec<Element>,
     origin: (f32, f32),
     scale: f32,
@@ -109,6 +110,10 @@ impl Accessible {
 
     pub(crate) fn set_name(&self, name: &str) {
         name.clone_into(&mut self.0.snapshot().name);
+    }
+
+    pub(crate) fn set_switch_name(&self, name: &'static str) {
+        self.0.snapshot().switch_name = name;
     }
 
     pub(crate) fn place(&self, origin: (f32, f32), scale: f32) {
