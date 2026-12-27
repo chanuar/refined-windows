@@ -1,3 +1,4 @@
+use std::fs::DirEntry;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -51,8 +52,9 @@ fn links_in(folder: &Path) -> Option<Vec<String>> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Some(Vec::new()),
         Err(_) => return None,
     };
+    let entries: Vec<DirEntry> = entries.collect::<Result<_, _>>().ok()?;
     let mut links: Vec<String> = entries
-        .filter_map(Result::ok)
+        .into_iter()
         .map(|entry| entry.path())
         .filter(|path| {
             path.extension()

@@ -62,6 +62,7 @@ pub(crate) const PILL_PRIORITIES: [u8; 4] = [3, 4, 2, 1];
 const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
 const PLAYBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+const IMPORT_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 const DOCK_NAME: &str = "Barra de tareas";
 const STATUS_NAME: &str = "Reloj y estado";
 const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -121,6 +122,7 @@ pub(crate) struct AppPresenter<C> {
     dock: TaskbarDock,
     status_area: StatusArea,
     pins_loaded: bool,
+    import_pins_at: Option<Instant>,
     settings_file_broken: bool,
     save_report: SaveReport,
     save_reports: Option<Receiver<SaveReport>>,
@@ -161,6 +163,7 @@ impl<C: Clock> AppPresenter<C> {
             dock: TaskbarDock::default(),
             status_area: StatusArea::default(),
             pins_loaded: false,
+            import_pins_at: None,
             settings_file_broken: false,
             save_report: SaveReport {
                 saved: true,
@@ -458,17 +461,24 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn load_pins(&mut self) {
-        if self.pins_loaded {
-            return;
+        let now = Instant::now();
+        if !self.pins_loaded {
+            self.pins_loaded = true;
+            if let Some(pins) = self.settings.pinned_apps.as_deref() {
+                self.dock.set_pins(pins);
+            }
+            self.import_pins_at = self.settings.windows_pins_pending.then_some(now);
         }
-        self.pins_loaded = true;
-        match self.settings.pinned_apps.as_deref() {
-            Some(pins) => self.dock.set_pins(pins),
-            None => self.dock.import_windows_pins(),
+        if self.import_pins_at.is_some_and(|at| at <= now) {
+            self.import_pins_at = None;
+            self.dock.import_windows_pins();
         }
     }
 
     fn take_imported_pins(&mut self) {
+        if self.dock.take_import_failure() {
+            self.import_pins_at = Some(Instant::now() + IMPORT_AGAIN_AFTER);
+        }
         let Some(mut pins) = self.dock.take_imported_pins() else {
             return;
         };
@@ -481,6 +491,7 @@ impl<C: Clock> AppPresenter<C> {
             self.dock.set_pins(&pins);
         }
         self.settings.pinned_apps = Some(pins);
+        self.settings.windows_pins_pending = false;
         if !self.settings_file_broken {
             self.save_settings();
         }
@@ -1481,6 +1492,7 @@ pub(crate) mod tests {
     };
 
     use super::*;
+    use crate::dock_loader::Loaded;
     use crate::pill_scenes::tests::FixedWidthText;
 
     const NOW: i64 = 1_900_000_000;
@@ -1834,6 +1846,28 @@ pub(crate) mod tests {
         assert!(presenter.settings_panel().start_with_windows);
         presenter.act(&Action::Toggle(Preference::StartWithWindows));
         assert!(!saved.try_iter().last().expect("saved").start_with_windows);
+    }
+
+    #[test]
+    fn a_failed_import_stays_pending_until_it_works() {
+        let (mut presenter, saved) = presenter();
+        presenter.settings.pinned_apps = Some(vec!["new.exe".to_owned()]);
+        presenter.dock.accept(Loaded::ImportFailed);
+        presenter.take_imported_pins();
+        assert!(presenter.settings.windows_pins_pending);
+        assert!(presenter.import_pins_at.is_some());
+
+        let from_windows = vec!["old.lnk".to_owned()];
+        presenter
+            .dock
+            .accept(Loaded::ImportedPins(from_windows, Vec::new()));
+        presenter.take_imported_pins();
+        let saved = saved.try_iter().last().expect("saved");
+        assert!(!saved.windows_pins_pending);
+        assert_eq!(
+            saved.pinned_apps,
+            Some(vec!["old.lnk".to_owned(), "new.exe".to_owned()])
+        );
     }
 
     #[test]

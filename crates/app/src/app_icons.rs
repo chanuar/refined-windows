@@ -101,7 +101,10 @@ impl AppIcons {
                 self.pending_windows.remove(&window);
                 self.window_cache.insert(window, icon);
             }
-            Loaded::AppName(..) | Loaded::Pins(_) | Loaded::ImportedPins(..) => {}
+            Loaded::AppName(..)
+            | Loaded::Pins(_)
+            | Loaded::ImportFailed
+            | Loaded::ImportedPins(..) => {}
         }
     }
 }
