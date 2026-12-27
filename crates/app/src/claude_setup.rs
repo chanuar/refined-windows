@@ -209,8 +209,11 @@ fn shell_word(path: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn our_status_line(command: &str) -> Value {
-    let mut status_line = Map::new();
+fn our_status_line(command: &str, current: Option<&Value>) -> Value {
+    let mut status_line = current
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
     status_line.insert("type".to_owned(), Value::from("command"));
     status_line.insert("command".to_owned(), Value::from(command));
     Value::Object(status_line)
@@ -239,8 +242,8 @@ fn is_our_command(command: &str) -> bool {
 fn install(locations: &Locations, command: &str) -> Result<InstallOutcome, SetupError> {
     let existing = read_settings(&locations.settings)?;
     let mut settings = existing.clone().unwrap_or_default();
-    let wanted = our_status_line(command);
     let current = settings.get(STATUS_LINE_KEY).cloned();
+    let wanted = our_status_line(command, current.as_ref());
     if current.as_ref() == Some(&wanted) {
         return Ok(InstallOutcome::AlreadyInstalled);
     }
@@ -469,7 +472,7 @@ mod tests {
         );
         assert_eq!(
             sandbox.settings()["statusLine"],
-            json!({"type": "command", "command": COMMAND})
+            json!({"type": "command", "command": COMMAND, "padding": 1})
         );
         assert_eq!(sandbox.remembered(), Some(previous_line()));
         assert_eq!(
