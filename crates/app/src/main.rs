@@ -27,6 +27,7 @@ mod notification_scenes;
 mod notifications;
 mod open_windows;
 mod package_logo;
+mod panel_rows;
 mod panel_scenes;
 mod paths;
 mod pill_scenes;

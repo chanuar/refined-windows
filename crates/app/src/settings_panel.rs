@@ -5,6 +5,7 @@ use refined_windows_core::scene::{
 };
 
 use crate::language::{Language, LanguageChoice, Locale};
+use crate::panel_rows::{ROW_HEIGHT, SECTION_GAP, SWITCH_WIDTH, draw_switch, row_area};
 use crate::panel_scenes::Column;
 use crate::theme::{Palette, style};
 
@@ -12,12 +13,6 @@ pub(crate) const SETTINGS_PANEL_WIDTH: f32 = 340.0;
 const PADDING_X: f32 = 22.0;
 const PADDING_TOP: f32 = 20.0;
 const PADDING_BOTTOM: f32 = 14.0;
-const ROW_HEIGHT: f32 = 34.0;
-const ROW_INSET: f32 = 8.0;
-const SECTION_GAP: f32 = 12.0;
-const SWITCH_WIDTH: f32 = 36.0;
-const SWITCH_HEIGHT: f32 = 20.0;
-const KNOB_INSET: f32 = 2.0;
 const CHIP_PADDING_X: f32 = 8.0;
 const CHIP_HEIGHT: f32 = 22.0;
 const CHIP_FILL_ALPHA: u8 = 26;
@@ -184,40 +179,11 @@ fn warn(column: &mut Column<'_>, lines: &[&str], palette: &Palette) {
 }
 
 fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Preference) {
-    let palette = column.palette;
     let top = column.y;
     row_label(column, label, top);
-    let track = Area::new(
-        column.right - SWITCH_WIDTH,
-        top + (ROW_HEIGHT - SWITCH_HEIGHT) / 2.0,
-        SWITCH_WIDTH,
-        SWITCH_HEIGHT,
-    );
-    column.fill(
-        track,
-        SWITCH_HEIGHT / 2.0,
-        if on { palette.mint } else { palette.track() },
-    );
-    let knob_radius = SWITCH_HEIGHT / 2.0 - KNOB_INSET;
-    let knob_x = if on {
-        track.left + track.width - KNOB_INSET - knob_radius
-    } else {
-        track.left + KNOB_INSET + knob_radius
-    };
-    column.shapes.push(Shape::Circle {
-        center: Point {
-            x: knob_x,
-            y: track.top + SWITCH_HEIGHT / 2.0,
-        },
-        radius: knob_radius,
-        fill: if on {
-            palette.switch_knob()
-        } else {
-            palette.text()
-        },
-    });
+    draw_switch(column, on, top, ROW_HEIGHT);
     column.labels.push(Label {
-        area: row_area(column, top),
+        area: row_area(column, top, ROW_HEIGHT),
         text: label.to_owned(),
         checked: Some(on),
     });
@@ -279,7 +245,7 @@ fn language_row(column: &mut Column<'_>, choice: LanguageChoice, locale: Locale)
     row_label(column, label, top);
     chip(column, name, column.palette.text(), top);
     column.labels.push(Label {
-        area: row_area(column, top),
+        area: row_area(column, top, ROW_HEIGHT),
         text: format!("{label}: {name}"),
         checked: None,
     });
@@ -330,18 +296,9 @@ fn row_label(column: &mut Column<'_>, label: &str, top: f32) {
     });
 }
 
-fn row_area(column: &Column<'_>, top: f32) -> Area {
-    Area::new(
-        column.left - ROW_INSET,
-        top,
-        column.width() + 2.0 * ROW_INSET,
-        ROW_HEIGHT,
-    )
-}
-
 fn finish_row(column: &mut Column<'_>, top: f32, action: Action) {
     column.hits.push(HitArea {
-        area: row_area(column, top),
+        area: row_area(column, top, ROW_HEIGHT),
         action,
     });
     column.y = top + ROW_HEIGHT;
