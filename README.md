@@ -2,11 +2,11 @@
 
 A glass taskbar for Windows 11, with its own Start menu and the numbers you check all day: GitHub activity, Codex and Claude usage limits, system usage and what is playing.
 
-**[Download for Windows 11](https://github.com/chanuar/refined-windows/releases/latest)** · [Install](#install) · [What it does](#what-it-does) · [Keyboard](#keyboard) · [Privacy](#where-the-numbers-come-from)
+**[Download for Windows 11](https://github.com/chanuar/refined-windows/releases/latest)** · [Install](#install) · [What it does](#what-it-does) · [Keyboard](#keyboard) · [Privacy](#privacy)
 
 <img src="assets/start.webp" width="100%" alt="The Start menu opens from the taskbar, shows the pinned apps and the recent files, lists all apps, and finds two files while the word trip is typed">
 
-Native Rust, no WebView, no administrator rights. Idle, it uses about 30 MB of memory and around 0.2 % of one processor core, and it gets out of the way while a fullscreen game runs.
+Native Rust, no WebView, no administrator rights. Idle, it uses about 30 MB of memory and around 0.2% of one processor core, and it gets out of the way while a fullscreen game runs.
 
 Status: early development. Expect rough edges. The images show the real app with sample data.
 
@@ -32,16 +32,16 @@ Click a pill to open its panel.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/system-dark.webp"><img src="assets/system-light.webp" width="32%" alt="System panel with processor, memory, graphics card temperature and video memory"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/media-dark.webp"><img src="assets/media-light.webp" width="32%" alt="Media panel with the cover, the song, its progress and the playback buttons"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tray-dark.webp"><img src="assets/tray-light.webp" width="32%" alt="List of the tray icons of the open apps"></picture>
 
-- Usage alerts appear at 80 % as a glass card above the clock. A copy stays in the Windows notification center.
+- Usage alerts appear at 80%, and again at 92%, as a glass card above the clock. A copy stays in the Windows notification center.
 - Right click a pill for the settings: start with Windows, usage alerts, the own taskbar, the language, which pills to show, the keyboard shortcut and **Quit Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
 
 ### A taskbar of its own
 
 <img src="assets/window-preview.webp" width="64%" alt="Hovering the calculator in the dock shows a live preview of its window"> <img src="assets/panels.webp" width="32%" alt="The sound panel unfolds the list of outputs and changes to the headphones, then the connections panel opens the list of Wi-Fi networks">
 
-It replaces the Windows taskbar with a centered dock of pinned apps and open windows, on every monitor. It follows light and dark mode and auto-hide.
+It replaces the Windows taskbar with a centered dock of pinned apps and open windows, on every monitor. It follows light and dark mode and auto-hide. With **Islands when no window touches the bar**, in the settings, the bar splits into separate pills over a free desktop.
 
-- **Dock**: unread counts, and live previews on hover. Right click an app to open, pin, unpin or close it, and drag it to reorder: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu.
+- **Dock**: unread counts, and live previews on hover. Right click an app to open, pin, unpin or close it, and drag it to reorder: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu, and an empty part of the bar for the Task Manager and the settings.
 - **Tray icons**: the arrow next to the clock lists them. Click one to open it, right click for its menu.
 - **Sound**: the general volume, the output in use (click it to choose another) and the volume of each app that has sound open. The wheel over the icon changes the volume and a middle click mutes it. Windows has no documented way for an app to change the output, so that part uses an internal one; if a Windows update breaks it, the sound settings of Windows open instead.
 - **Connections**: Wi-Fi and Bluetooth on and off, the networks nearby, the paired devices and the brightness of the monitors that let programs change it. Paired headphones and speakers connect from the list; joining a network, pairing and the other Bluetooth devices open in Windows.
@@ -63,7 +63,7 @@ When Windows has an update waiting, the power menu does not offer to update and 
 | `Left` `Right` | Move between panels: the pills, the tray icons, the connections, the sound, the notifications with the calendar and the settings. On a slider, change its value. |
 | `Tab` `Up` `Down` | Move inside a panel |
 | `Enter` `Space` | Press |
-| `Shift+F10` | Opens the menu of a tray icon |
+| `Shift+F10` | Opens the menu of a tray icon or of an app in the Start menu |
 | `Esc` | Closes the panel |
 
 The taskbar and its panels can be read with Narrator and other screen readers. They follow the contrast themes of Windows, and the panels and alerts grow with its text size. The bar itself keeps its height.
@@ -79,6 +79,8 @@ The app is in English and Spanish. It follows the language of Windows, and **Lan
 
 Refined Windows itself only talks to the GitHub API; the Codex and Claude tools use their own connections. Settings and a cache of the last readings are kept in `%LOCALAPPDATA%\Refined Windows`.
 
+## Privacy
+
 What the panels show stays on your PC:
 
 - **Notifications** are read from Windows, kept in memory only and never saved.
@@ -89,19 +91,19 @@ What the panels show stays on your PC:
 
 The Claude pill shows the newest of two readings:
 
-- Every 5 minutes, and every minute while the limits panel is open, Refined Windows runs Claude Code's own `/usage` command in the background. Claude Code answers it locally with its own sign-in; Refined Windows never reads your credentials. This works with the Claude Code CLI or with the Claude desktop app, which bundles Claude Code. It needs a Claude subscription: with an API key, `/usage` shows no limits.
-- Run `refined-windows statusline install` once and the pill also updates each time Claude Code redraws its status line in a terminal. Any status line you already had keeps working: its output is shown as before. If you move the app folder, run the command again.
+- Every 5 minutes, and every minute while the limits panel is open, Refined Windows runs Claude Code's own `/usage` command in the background. Claude Code answers it locally with its own sign-in; Refined Windows never reads your credentials. While the status line below keeps the numbers fresh, it asks every 15 minutes instead. This works with the Claude Code CLI or with the Claude desktop app, which bundles Claude Code. It needs a Claude subscription: with an API key, `/usage` shows no limits.
+- Open a terminal in the app folder and run `.\refined-windows.exe statusline install` once, and the pill also updates each time Claude Code redraws its status line in a terminal. Any status line you already had keeps working: its output is shown as before. If you move the app folder, run the command again.
 
 If a Claude Code version ever sends `/usage` to a model instead of answering it locally, Refined Windows notices it in the answer and stops asking until it restarts. That first question may count toward your usage.
 
 ## Uninstall
 
-1. If you ran `refined-windows statusline install`, run `refined-windows statusline uninstall`.
+1. If you installed the status line, open a terminal in the app folder and run `.\refined-windows.exe statusline uninstall`.
 2. Right click a pill, turn off **Start with Windows** and choose **Quit Refined Windows**.
 3. Delete the app folder and `%LOCALAPPDATA%\Refined Windows`.
 4. Optional: delete the copy of your old Claude Code settings, `%USERPROFILE%\.claude\settings.json.refined-windows-backup`, and the registry key that names the app in notifications, `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\chanuar.RefinedWindows`.
 
-If the Windows taskbar ever stays hidden after the app closes, run `refined-windows restore-taskbar`.
+If the Windows taskbar ever stays hidden after the app closes, open a terminal in the app folder and run `.\refined-windows.exe restore-taskbar`.
 
 ## Build from source
 
