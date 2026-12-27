@@ -39,6 +39,10 @@ jobs:
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
             throw "Tag $env:GITHUB_REF_NAME does not match the crate version $version"
           }
+          $built = (Get-Item target/release/refined-windows.exe).VersionInfo.ProductVersion
+          if ($built -ne $version) {
+            throw "The executable says version '$built' instead of $version"
+          }
           $name = "refined-windows-$version-x64"
           New-Item -ItemType Directory $name | Out-Null
           Copy-Item target/release/refined-windows.exe, LICENSE, README.md $name

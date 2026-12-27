@@ -26,6 +26,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
+      - name: Check that every linked crate has a license text
+        run: |
+          New-Item -ItemType Directory notices | Out-Null
+          ./scripts/third-party-notices.ps1 -Folder notices
 
   dependencies:
     runs-on: ubuntu-latest
