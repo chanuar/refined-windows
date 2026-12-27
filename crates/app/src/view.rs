@@ -87,6 +87,12 @@ type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
 type StartTaskbarReader = Box<dyn Fn() -> Option<TaskbarReader>>;
 type StartNotifications = Box<dyn Fn() -> Option<NotificationWatcher>>;
 
+#[derive(Default)]
+struct OwnTaskbar {
+    shown: bool,
+    in_place: bool,
+}
+
 pub(crate) struct AppPresenter<C> {
     inbox: Receiver<Update>,
     view: View,
@@ -103,7 +109,7 @@ pub(crate) struct AppPresenter<C> {
     start_notifications: Option<StartNotifications>,
     taskbar_reader: Option<TaskbarReader>,
     start_taskbar_reader: Option<StartTaskbarReader>,
-    shown: bool,
+    own_taskbar: OwnTaskbar,
     flashing: Vec<u64>,
     alerts: AlertMemory,
     alert_sender: Option<AlertSender>,
@@ -143,7 +149,7 @@ impl<C: Clock> AppPresenter<C> {
             start_notifications: None,
             taskbar_reader: None,
             start_taskbar_reader: None,
-            shown: false,
+            own_taskbar: OwnTaskbar::default(),
             flashing: Vec::new(),
             alerts: AlertMemory::default(),
             alert_sender: None,
@@ -265,9 +271,13 @@ impl<C: Clock> AppPresenter<C> {
             self.taskbar_reader = None;
         } else if self.taskbar_reader.is_none() {
             self.taskbar_reader = self.start_taskbar_reader.as_ref().and_then(|start| start());
-            if let Some(reader) = &self.taskbar_reader {
-                reader.set_visible(self.shown);
-            }
+            self.tell_taskbar_reader();
+        }
+    }
+
+    fn tell_taskbar_reader(&self) {
+        if let Some(reader) = &self.taskbar_reader {
+            reader.set_visible(self.own_taskbar.shown && self.own_taskbar.in_place);
         }
     }
 
@@ -540,7 +550,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             return false;
         }
         self.guard.keep_alive();
-        self.guard.is_watching()
+        let in_place = self.guard.is_watching();
+        if self.own_taskbar.in_place != in_place {
+            self.own_taskbar.in_place = in_place;
+            self.tell_taskbar_reader();
+        }
+        in_place
     }
 
     fn taskbar_islands(&self) -> bool {
@@ -635,13 +650,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn shown_changed(&mut self, shown: bool) {
-        if self.shown == shown {
+        if self.own_taskbar.shown == shown {
             return;
         }
-        self.shown = shown;
-        if let Some(reader) = &self.taskbar_reader {
-            reader.set_visible(shown);
-        }
+        self.own_taskbar.shown = shown;
+        self.tell_taskbar_reader();
     }
 
     fn tray(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
