@@ -998,8 +998,8 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.tell_taskbar_reader();
     }
 
-    fn pills_in_sight(&mut self, in_sight: &[bool]) {
-        let main_bar_unseen = !in_sight.contains(&true);
+    fn pills_in_sight(&mut self, bar_in_sight: bool, in_sight: &[bool]) {
+        let main_bar_unseen = !bar_in_sight;
         if self.own_taskbar.main_bar_unseen != main_bar_unseen {
             self.own_taskbar.main_bar_unseen = main_bar_unseen;
             self.tell_taskbar_reader();

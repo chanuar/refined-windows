@@ -13,24 +13,21 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
-use windows::Win32::System::Power::RegisterPowerSettingNotification;
-use windows::Win32::System::SystemServices::GUID_POWER_SAVING_STATUS;
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_STATECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW,
-    DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, FindWindowW, GetWindowThreadProcessId,
-    KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterShellHookWindow,
-    RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, FindWindowW, GetWindowThreadProcessId, KillTimer, OBJID_WINDOW,
+    PostMessageW, PostQuitMessage, RegisterShellHookWindow, RegisterWindowMessageW, SetTimer,
+    WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -70,6 +67,7 @@ use crate::notifier::{Notifier, WM_WAKE};
 use crate::panel_visual::animations_enabled;
 use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow, room_for_panels};
 use crate::pill_window::PillWindow;
+use crate::power_events;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::{FadeStep, PreviewWindow};
 use crate::secondary_band::{self, BandStyle, DockSpot, SecondaryBand};
@@ -251,12 +249,13 @@ impl State {
     }
 
     fn schedule_tick(&mut self) {
-        let visible = self
+        let any_bar_shown = self
             .pills
             .iter()
             .chain(&self.status)
             .any(|pill| pill.shown_rect().is_some())
             || self.secondaries.iter().any(SecondaryBand::shows_status);
+        let visible = any_bar_shown && power_events::display_is_on();
         self.presenter.shown_changed(visible);
         match self.presenter.tick().filter(|_| visible) {
             Some(every) => {
@@ -305,7 +304,9 @@ impl State {
     }
 
     fn lay_out_pills(&mut self) {
-        let placed = self.place_everything();
+        let placed = self
+            .place_everything()
+            .filter(|_| power_events::display_is_on());
         let in_sight: Vec<bool> = self
             .views
             .iter()
@@ -316,7 +317,7 @@ impl State {
                 })
             })
             .collect();
-        self.presenter.pills_in_sight(&in_sight);
+        self.presenter.pills_in_sight(placed.is_some(), &in_sight);
     }
 
     fn place_everything(&mut self) -> Option<Vec<Option<Rect>>> {
@@ -1794,7 +1795,7 @@ impl Shell {
         BandWindow::register(instance)?;
         register_edge_trigger(instance)?;
         let control = create_control_window(instance)?;
-        listen_for_energy_saver(control);
+        power_events::listen(control);
         control::remember(control);
         // SAFETY: the message name is a static string.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
@@ -1973,19 +1974,6 @@ fn create_control_window(instance: HINSTANCE) -> Result<HWND> {
             None,
         )
     }
-}
-
-fn listen_for_energy_saver(control: HWND) {
-    let setting = GUID_POWER_SAVING_STATUS;
-    // SAFETY: `control` is this thread's window and lives until the process exits, so the
-    // registration never outlives its recipient.
-    let _registration = unsafe {
-        RegisterPowerSettingNotification(
-            HANDLE(control.0),
-            &raw const setting,
-            DEVICE_NOTIFY_WINDOW_HANDLE,
-        )
-    };
 }
 
 extern "system" fn on_foreground_changed(
@@ -2280,6 +2268,7 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_POWERBROADCAST => {
+            power_events::received(wparam, lparam);
             schedule_relayout(hwnd);
             LRESULT(1)
         }
