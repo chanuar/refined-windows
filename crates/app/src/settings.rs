@@ -21,11 +21,14 @@ pub(crate) struct Settings {
     pub(crate) taskbar_islands: bool,
     pub(crate) count_notifications: bool,
     pub(crate) show_calendar: bool,
+    pub(crate) show_recent_files: bool,
     pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
     pub(crate) pinned_apps: Option<Vec<String>>,
     pub(crate) windows_pins_pending: bool,
+    /// The apps of the Start menu. `None` until those of Windows have been read.
+    pub(crate) start_pins: Option<Vec<String>>,
 }
 
 impl Default for Settings {
@@ -37,11 +40,13 @@ impl Default for Settings {
             taskbar_islands: false,
             count_notifications: false,
             show_calendar: true,
+            show_recent_files: true,
             language: LanguageChoice::default(),
             hotkey: Hotkey::DEFAULT.to_string(),
             hidden_pills: Vec::new(),
             pinned_apps: None,
             windows_pins_pending: true,
+            start_pins: None,
         }
     }
 }
@@ -107,14 +112,19 @@ impl Settings {
                 };
                 format!("pinned_apps = [{}]\n{pending}", pinned.join(", "))
             });
+        let start_pins = self.start_pins.as_ref().map_or_else(String::new, |pins| {
+            let pins: Vec<String> = pins.iter().map(|id| quoted(id)).collect();
+            format!("start_pins = [{}]\n", pins.join(", "))
+        });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nshow_recent_files = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
             self.taskbar_islands,
             self.count_notifications,
             self.show_calendar,
+            self.show_recent_files,
             quoted(self.language.id()),
             quoted(&self.hotkey),
             hidden.join(", ")
@@ -160,6 +170,8 @@ impl Settings {
             &mut settings.count_notifications,
         );
         read_flag(table, "show_calendar", &mut settings.show_calendar);
+        read_flag(table, "show_recent_files", &mut settings.show_recent_files);
+        settings.start_pins = text_list(table, "start_pins");
         if let Some(language) = table.get("language").and_then(language_choice) {
             settings.language = language;
         }
@@ -228,9 +240,10 @@ fn has_unusable_values(table: &Table) -> bool {
         "taskbar_islands",
         "count_notifications",
         "show_calendar",
+        "show_recent_files",
         "windows_pins_pending",
     ];
-    let lists = ["hidden_pills", "pinned_apps"];
+    let lists = ["hidden_pills", "pinned_apps", "start_pins"];
     let unusable =
         |key: &str, usable: fn(&Value) -> bool| table.get(key).is_some_and(|value| !usable(value));
     flags.iter().any(|key| unusable(key, Value::is_bool))
@@ -332,6 +345,7 @@ mod tests {
             taskbar_islands: true,
             count_notifications: true,
             show_calendar: false,
+            show_recent_files: false,
             language: LanguageChoice::English,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
             hidden_pills: Vec::new(),
@@ -340,6 +354,7 @@ mod tests {
                 "shell:AppsFolder\\Example!App".to_owned(),
             ]),
             windows_pins_pending: true,
+            start_pins: Some(vec!["Example.App_abc!Main".to_owned()]),
         };
         settings.set_pill_shown("github", false);
         settings.set_pill_shown("limits", false);

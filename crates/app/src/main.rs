@@ -2,6 +2,7 @@
 
 mod app_icons;
 mod app_names;
+mod app_search;
 mod audio;
 mod autostart;
 mod bluetooth_audio;
@@ -22,9 +23,11 @@ mod dock_loader;
 mod dock_scenes;
 mod durable_file;
 mod failure;
+mod file_search;
 mod format;
 mod github_panel;
 mod icon_cache;
+mod installed_apps;
 mod kernel;
 mod language;
 mod local_time;
@@ -39,15 +42,22 @@ mod panel_scenes;
 mod paths;
 mod pill_scenes;
 mod pinned_apps;
+mod power;
 mod process_tree;
 mod process_windows;
 mod radios;
+mod recent_files;
+mod scrolled_list;
 mod settings;
 mod settings_panel;
 mod settings_store;
 mod single_instance;
 mod sound;
 mod sound_scenes;
+mod start_loader;
+mod start_menu;
+mod start_pins;
+mod start_scenes;
 mod status_scenes;
 mod statusline;
 mod system_flyouts;
@@ -89,6 +99,7 @@ use crate::settings::{Loaded, Settings};
 use crate::settings_store::{SaveReport, SettingsStore};
 use crate::single_instance::SingleInstance;
 use crate::sound::SoundMixer;
+use crate::start_loader::StartLoader;
 use crate::taskbar_guard::TaskbarGuard;
 use crate::taskbar_reader::TaskbarReader;
 use crate::usage_alerts::AlertSender;
@@ -237,6 +248,10 @@ fn start() -> Result<(), Box<dyn Error>> {
         let wake = wakes(&wake_when_ready);
         move || Connections::start(wake.clone())
     };
+    let start_loader = {
+        let wake = wakes(&wake_when_ready);
+        move || StartLoader::start(wake.clone())
+    };
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);
     let shell = Shell::create(
@@ -250,6 +265,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_taskbar_reader(start_taskbar_reader)
                 .with_sound(start_sound)
                 .with_connections(start_connections)
+                .with_start_menu(start_loader)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),
                     AlertSender::start(alerts_path, wakes(&wake_when_ready)).ok(),

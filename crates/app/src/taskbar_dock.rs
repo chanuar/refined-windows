@@ -102,6 +102,18 @@ impl TaskbarDock {
         }
     }
 
+    pub(crate) fn has_pinned(&self, source: &AppSource) -> bool {
+        source
+            .app_id()
+            .is_some_and(|app| self.pinned_launch(&app).is_some())
+    }
+
+    pub(crate) fn pin_installed(&mut self, source: &AppSource) {
+        if !self.has_pinned(source) {
+            self.load(|| Request::NewPin(source.clone()));
+        }
+    }
+
     fn load(&mut self, request: impl Fn() -> Request) {
         let requested = self
             .loader

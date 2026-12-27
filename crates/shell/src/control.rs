@@ -29,6 +29,7 @@ pub(crate) const WM_PANEL_PRESS: u32 = WM_APP + 25;
 pub(crate) const WM_PANEL_CAPTURE_LOST: u32 = WM_APP + 26;
 pub(crate) const WM_PANEL_WHEEL: u32 = WM_APP + 27;
 pub(crate) const WM_PILL_WHEEL: u32 = WM_APP + 28;
+pub(crate) const WM_PANEL_CHARACTER: u32 = WM_APP + 29;
 
 thread_local! {
     static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };

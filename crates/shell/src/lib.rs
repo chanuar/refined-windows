@@ -4,6 +4,7 @@ mod autohide;
 mod band_window;
 mod card_windows;
 mod chrome;
+mod clipboard;
 mod control;
 mod deferred;
 mod event_hook;

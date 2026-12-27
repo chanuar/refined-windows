@@ -10,6 +10,17 @@ pub enum FocusStep {
     Last,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Rows out of sight are kept almost on top of each other, so the distance has to be tiny.
+const SAME_ROW: f32 = 0.001;
+
 pub fn moved(hits: &[HitArea], focused: Option<usize>, step: FocusStep) -> Option<usize> {
     let order = reading_order(hits);
     let last = order.len().checked_sub(1)?;
@@ -22,6 +33,48 @@ pub fn moved(hits: &[HitArea], focused: Option<usize>, step: FocusStep) -> Optio
         (FocusStep::Previous, Some(current)) => current.checked_sub(1).unwrap_or(last),
     };
     order.get(position).copied()
+}
+
+/// The nearest row in that direction, and in it the place closest to this one.
+pub fn moved_across(
+    hits: &[HitArea],
+    focused: Option<usize>,
+    direction: Direction,
+) -> Option<usize> {
+    let step = match direction {
+        Direction::Up | Direction::Left => FocusStep::Previous,
+        Direction::Down | Direction::Right => FocusStep::Next,
+    };
+    let Some(from) = focused.and_then(|focused| hits.get(focused)) else {
+        return moved(hits, focused, step);
+    };
+    let rows = match direction {
+        Direction::Up | Direction::Down => hits
+            .iter()
+            .filter(|hit| is_beyond(from, hit, direction))
+            .map(|hit| hit.area.top),
+        Direction::Left | Direction::Right => return moved(hits, focused, step),
+    };
+    let row = if direction == Direction::Up {
+        rows.max_by(f32::total_cmp)
+    } else {
+        rows.min_by(f32::total_cmp)
+    }?;
+    let sideways = |hit: &HitArea| (hit.area.left - from.area.left).abs();
+    hits.iter()
+        .enumerate()
+        .filter(|(_, hit)| (hit.area.top - row).abs() < SAME_ROW)
+        .min_by(|(_, first), (_, second)| sideways(first).total_cmp(&sideways(second)))
+        .map(|(index, _)| index)
+}
+
+fn is_beyond(from: &HitArea, hit: &HitArea, direction: Direction) -> bool {
+    let below = hit.area.top - from.area.top;
+    if direction == Direction::Up {
+        below < -SAME_ROW
+    } else {
+        below > SAME_ROW
+    }
 }
 
 pub fn kept(before: &[HitArea], after: &[HitArea], focused: usize) -> Option<usize> {
@@ -159,6 +212,30 @@ mod tests {
         assert_eq!(moved(&rows, None, FocusStep::Previous), Some(2));
         assert_eq!(moved(&rows, Some(0), FocusStep::First), Some(1));
         assert_eq!(moved(&rows, Some(1), FocusStep::Last), Some(2));
+    }
+
+    #[test]
+    fn arrows_go_to_the_nearest_place_of_the_next_row() {
+        let action = || Action::ShowTray;
+        let grid = [
+            hit(0.0, 0.0, action()),
+            hit(0.0, 50.0, action()),
+            hit(90.0, 50.0, action()),
+            hit(180.0, 50.0, action()),
+            hit(0.0, 50.01, action()),
+            hit(100.0, 50.01, action()),
+        ];
+        let go = |from, direction| moved_across(&grid, Some(from), direction);
+        assert_eq!(go(0, Direction::Down), Some(1));
+        assert_eq!(go(2, Direction::Down), Some(5));
+        assert_eq!(go(3, Direction::Down), Some(5));
+        assert_eq!(go(5, Direction::Up), Some(2));
+        assert_eq!(go(3, Direction::Up), Some(0));
+        assert_eq!(go(1, Direction::Right), Some(2));
+        assert_eq!(go(2, Direction::Left), Some(1));
+        assert_eq!(go(4, Direction::Down), None);
+        assert_eq!(go(0, Direction::Up), None);
+        assert_eq!(moved_across(&grid, None, Direction::Down), Some(0));
     }
 
     #[test]

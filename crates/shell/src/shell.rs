@@ -5,6 +5,7 @@ mod flyouts;
 mod keyboard;
 mod screen_reader;
 mod sliding;
+mod start;
 mod tray_menu;
 
 use std::cell::RefCell;
@@ -55,10 +56,10 @@ use crate::card_windows::CardWindows;
 use crate::control::{
     self, WM_ACCESSIBLE_FOCUS, WM_ACCESSIBLE_PRESS, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED,
     WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_OPEN_SETTINGS, WM_PANEL_CAPTURE_LOST,
-    WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS,
-    WM_PANEL_WHEEL, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU,
-    WM_PILL_MIDDLE, WM_PILL_PRESS, WM_PILL_WHEEL, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN,
-    WM_WINDOW_MOVED,
+    WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY,
+    WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK,
+    WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_PILL_PRESS, WM_PILL_WHEEL, WM_TASKBAR_MOVED,
+    WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::deferred;
 use crate::event_hook::EventHook;
@@ -226,6 +227,7 @@ struct State {
     wheel: WheelTurns,
     tray_menu: Option<tray_menu::OpenMenu>,
     closing_flyout: Option<flyouts::ClosingFlyout>,
+    start: start::StartState,
     hotkey: Option<Hotkey>,
     recording_hotkey: bool,
     autohide: Option<autohiding::AutoHiding>,
@@ -1035,6 +1037,7 @@ impl State {
         }
         self.refresh_status();
         self.refresh_panel();
+        self.follow_search();
         self.show_new_cards();
     }
 
@@ -1127,7 +1130,11 @@ impl State {
                 .dock_window(dock)
                 .and_then(|window| window.action_at(client_point(lparam)));
             self.hide_preview();
-            if let Some(action) = action {
+            if action == Some(Action::Dock(DockCommand::OpenStart))
+                && self.presenter.has_start_menu()
+            {
+                self.toggle_start(dock);
+            } else if let Some(action) = action {
                 self.perform(&action);
             }
             return;
@@ -1283,6 +1290,7 @@ impl State {
                 self.turn_panel(action);
                 self.refresh_panel();
             }
+            Action::Start(command) => self.act_on_start(command),
             Action::Quit => {
                 // SAFETY: `control` is this thread's window; closing it ends the message loop.
                 let _closed =
@@ -1380,6 +1388,7 @@ impl State {
                 self.status_anchor()?,
                 self.presenter.connections(self.glass.text())?,
             )),
+            PanelContent::Start => self.start_parts(),
             PanelContent::BandMenu => Some((
                 self.band_click?.anchor(),
                 self.presenter.band_menu(self.glass.text())?,
@@ -1446,14 +1455,18 @@ impl State {
                 | PanelContent::Clock
                 | PanelContent::Tray
                 | PanelContent::Sound
-                | PanelContent::Connections => None,
+                | PanelContent::Connections
+                | PanelContent::Start => None,
             };
             self.presenter.panel_opened(opened, started.elapsed());
             self.presenter
                 .sound_panel_shown(content == PanelContent::Sound);
             self.presenter
                 .connections_panel_shown(content == PanelContent::Connections);
+            self.presenter
+                .start_menu_shown(content == PanelContent::Start);
             self.panel = Some(panel);
+            self.focus_search();
             self.name_panel();
             self.focus_panel_over_flyout();
         }
@@ -1476,6 +1489,7 @@ impl State {
             PanelContent::Tray => names.tray,
             PanelContent::Sound => names.sound,
             PanelContent::Connections => names.connections,
+            PanelContent::Start => names.start,
         };
         panel.set_switch_name(names.switch);
         panel.set_accessible_name(name);
@@ -1525,6 +1539,7 @@ impl State {
             self.presenter.panel_closed();
             self.presenter.sound_panel_shown(false);
             self.presenter.connections_panel_shown(false);
+            self.presenter.start_menu_shown(false);
             self.panel_closed = Some((panel.content, Instant::now()));
             self.arm_hide_check();
             self.let_panel_fade(panel);
@@ -1834,6 +1849,7 @@ impl Shell {
             wheel: WheelTurns::default(),
             tray_menu: None,
             closing_flyout: None,
+            start: start::StartState::default(),
             hotkey: None,
             recording_hotkey: false,
             autohide: None,
@@ -2136,9 +2152,27 @@ fn pointer_on_band(message: u32, wparam: WPARAM, lparam: LPARAM) {
     }
 }
 
+const fn is_panel_input(message: u32) -> bool {
+    matches!(
+        message,
+        WM_PANEL_KEY
+            | WM_PANEL_CHARACTER
+            | WM_PANEL_CLOSE
+            | WM_PANEL_HOVER
+            | WM_PANEL_MENU
+            | WM_PANEL_CLICK
+            | WM_PANEL_PRESS
+            | WM_PANEL_CAPTURE_LOST
+            | WM_PANEL_WHEEL
+            | WM_ACCESSIBLE_PRESS
+            | WM_ACCESSIBLE_FOCUS
+    )
+}
+
 fn input_on_panel(message: u32, wparam: WPARAM, lparam: LPARAM) {
     with_state(|state| match message {
         WM_PANEL_KEY => state.panel_key(wparam, lparam),
+        WM_PANEL_CHARACTER => state.panel_character(wparam, lparam),
         WM_PANEL_CLOSE => state.close_panel_from(wparam),
         WM_PANEL_HOVER => state.hover_panel(wparam, lparam),
         WM_PANEL_MENU => state.panel_menu(wparam, lparam),
@@ -2193,16 +2227,7 @@ extern "system" fn control_proc(
             with_state(State::open_settings_at_band_start);
             LRESULT(0)
         }
-        WM_PANEL_KEY
-        | WM_PANEL_CLOSE
-        | WM_PANEL_HOVER
-        | WM_PANEL_MENU
-        | WM_PANEL_CLICK
-        | WM_PANEL_PRESS
-        | WM_PANEL_CAPTURE_LOST
-        | WM_PANEL_WHEEL
-        | WM_ACCESSIBLE_PRESS
-        | WM_ACCESSIBLE_FOCUS => {
+        _ if is_panel_input(message) => {
             input_on_panel(message, wparam, lparam);
             LRESULT(0)
         }

@@ -1,4 +1,5 @@
 use crate::scene::{Action, Area, Font, Scene, Shape};
+use crate::start::StartCommand;
 
 const AVERAGE_GLYPH_WIDTH: f32 = 0.55;
 const LINE_HEIGHT: f32 = 1.35;
@@ -14,9 +15,15 @@ pub struct Label {
 pub enum Role {
     Button,
     Link,
-    Switch { on: bool },
-    Slider { percent: u8 },
+    Switch {
+        on: bool,
+    },
+    Slider {
+        percent: u8,
+    },
     Text,
+    /// A field to write in. What it holds is in `Element::value`.
+    Field,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +34,7 @@ pub struct Element {
     pub action: Option<Action>,
     pub hit: Option<usize>,
     pub tile: Option<String>,
+    pub value: Option<String>,
 }
 
 impl Element {
@@ -58,6 +66,10 @@ pub fn elements(scene: &Scene) -> Vec<Element> {
                     .iter()
                     .find(|tile| tile.area == hit.area)
                     .map(|tile| tile.id.clone()),
+                value: scene
+                    .typed
+                    .clone()
+                    .filter(|_| hit.action == Action::Start(StartCommand::EditSearch)),
             }
         })
         .collect();
@@ -72,6 +84,7 @@ pub fn elements(scene: &Scene) -> Vec<Element> {
                 action: None,
                 hit: None,
                 tile: None,
+                value: None,
             }),
     );
     elements.sort_by(|first, second| in_reading_order(first.area, second.area));
@@ -89,6 +102,7 @@ fn role_of(scene: &Scene, action: &Action, label: Option<&Label>) -> Role {
     match (action, label.and_then(|label| label.checked)) {
         (_, Some(on)) => Role::Switch { on },
         (Action::OpenUrl(_), None) => Role::Link,
+        (Action::Start(StartCommand::EditSearch), None) => Role::Field,
         _ => Role::Button,
     }
 }
@@ -258,6 +272,7 @@ mod tests {
     #[test]
     fn a_dock_icon_stays_the_same_control_when_its_action_changes() {
         let icon = |tile: Option<&str>, action| Element {
+            value: None,
             name: String::new(),
             role: Role::Button,
             area: Area::new(0.0, 0.0, 44.0, 36.0),

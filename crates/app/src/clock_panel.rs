@@ -3,22 +3,9 @@ use std::collections::HashSet;
 use refined_windows_core::clock_panel::ClockPanelCommand;
 use refined_windows_core::scene::Action;
 
+use crate::scrolled_list::ListLayout;
+
 const FARTHEST_MONTH: i32 = 1_200;
-
-/// Where something of the list is, counted from the top of the whole list.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Place {
-    pub(crate) action: Action,
-    pub(crate) top: f32,
-    pub(crate) height: f32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct ListLayout {
-    pub(crate) places: Vec<Place>,
-    pub(crate) scrolled: f32,
-    pub(crate) in_view: f32,
-}
 
 /// What the user moved in the panel, forgotten when it closes.
 #[derive(Debug, Default)]
@@ -42,26 +29,21 @@ impl ClockPanelState {
                 }
             }
             ClockPanelCommand::Scroll(distance) => {
-                let distance = i16::try_from(*distance).unwrap_or_default();
-                self.list.scrolled = (self.list.scrolled + f32::from(distance)).max(0.0);
+                self.list.scroll(*distance);
             }
             ClockPanelCommand::ToggleCalendar => {}
         }
     }
 
     pub(crate) fn reveal(&mut self, action: &Action) {
-        let list = &mut self.list;
-        let Some(place) = list.places.iter().find(|place| place.action == *action) else {
-            return;
-        };
-        let lowest = place.top + place.height - list.in_view;
-        list.scrolled = list.scrolled.max(lowest).min(place.top);
+        self.list.reveal(action);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scrolled_list::Place;
     use refined_windows_core::notifications::{NotificationCommand, NotificationId};
 
     fn open(id: u32) -> Action {

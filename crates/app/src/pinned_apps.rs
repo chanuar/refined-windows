@@ -159,6 +159,16 @@ fn resolve(launch: &str) -> Option<PinnedApp> {
     })
 }
 
+/// Where a shortcut to a file or a folder leads.
+pub(crate) fn target_of(link: &str) -> Option<PathBuf> {
+    read_link(link)?.0.executable
+}
+
+/// The id and the program a shortcut to an app opens.
+pub(crate) fn source_of(link: &str) -> Option<AppSource> {
+    read_link(link).map(|(source, _)| source)
+}
+
 pub(crate) fn launch_of(source: &AppSource) -> Option<String> {
     let launch = launch_for(source, is_in_apps_folder)?;
     Some(with_path(launch, versioned_apps::lasting))

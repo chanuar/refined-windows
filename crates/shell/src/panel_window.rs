@@ -13,24 +13,25 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, IDC_HAND, LoadCursorW, SetCursor,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SYSKEYDOWN, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSCHAR, WM_SYSKEYDOWN, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
-use refined_windows_core::focus::{self, FocusStep};
+use refined_windows_core::focus::{self, Direction, FocusStep};
 use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene, Size};
 use refined_windows_core::scene_change::{Turn, common_ends};
 use refined_windows_core::slider::Level;
+use refined_windows_core::start::StartCommand;
 
 use crate::accessibility::{self, Accessible, Focus, Kind, Press};
 use crate::appearance::Look;
 use crate::control::{
-    self, WM_PANEL_CAPTURE_LOST, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY,
-    WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL,
+    self, WM_PANEL_CAPTURE_LOST, WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE,
+    WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL,
 };
 use crate::glass::Glass;
 use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, animations_enabled, scale_of};
@@ -69,6 +70,7 @@ pub(crate) enum PanelContent {
     Tray,
     Sound,
     Connections,
+    Start,
 }
 
 impl PanelContent {
@@ -79,7 +81,8 @@ impl PanelContent {
             | Self::Clock
             | Self::Tray
             | Self::Sound
-            | Self::Connections => PANEL_CORNER_DIPS,
+            | Self::Connections
+            | Self::Start => PANEL_CORNER_DIPS,
             Self::DockMenu | Self::BandMenu => MENU_CORNER_DIPS,
         }
     }
@@ -304,6 +307,26 @@ impl PanelWindow {
         self.focus(glass, focused);
     }
 
+    pub(crate) fn move_focus_across(&mut self, glass: &Glass, direction: Direction) {
+        let focused = focus::moved_across(&self.scene.hits, self.focused, direction);
+        self.focus(glass, focused.or(self.focused));
+    }
+
+    pub(crate) fn focus_first(&mut self, glass: &Glass, is_wanted: impl Fn(&Action) -> bool) {
+        let first = focus::reading_order(&self.scene.hits)
+            .into_iter()
+            .find(|hit| is_wanted(&self.scene.hits[*hit].action));
+        self.focus(glass, first);
+    }
+
+    pub(crate) fn typed(&self) -> &str {
+        self.scene.typed.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) const fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     fn focus(&mut self, glass: &Glass, hit: Option<usize>) {
         if hit != self.focused {
             self.focused = hit;
@@ -377,12 +400,13 @@ impl PanelWindow {
 
     fn hovered_area(&self) -> Option<Area> {
         let hit = self.scene.hits.get(self.hovered?)?;
-        (!matches!(hit.action, Action::Slide(_))).then_some(hit.area)
+        hit.action.lights_up().then_some(hit.area)
     }
 
     fn area_of(&self, hit: Option<usize>) -> Option<Area> {
-        let area = self.scene.hits.get(hit?)?.area;
-        (area.height > 0.0).then_some(area)
+        let hit = self.scene.hits.get(hit?)?;
+        (hit.area.height > 0.0 && hit.action != Action::Start(StartCommand::EditSearch))
+            .then_some(hit.area)
     }
 
     pub(crate) fn click(&self, client: (i32, i32)) -> Click {
@@ -500,7 +524,7 @@ pub(crate) fn room_for_panels(glass: &Glass, anchor: &Anchor) -> f32 {
     above / scale_of(dpi) - GAP_ABOVE_BAND_DIPS - EDGE_DIPS
 }
 
-fn fitting_dpi(glass: &Glass, size: Size, anchor: &Anchor) -> u32 {
+pub(crate) fn fitting_dpi(glass: &Glass, size: Size, anchor: &Anchor) -> u32 {
     let Some(room) = room_above(anchor.band) else {
         return anchor.dpi;
     };
@@ -595,6 +619,12 @@ extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
             post_to_control(WM_PANEL_KEY, hwnd, LPARAM(key | modifiers));
             LRESULT(0)
         }
+        WM_CHAR => {
+            let unit = isize::try_from(wparam.0 & 0xFFFF).unwrap_or_default();
+            post_to_control(WM_PANEL_CHARACTER, hwnd, LPARAM(unit));
+            LRESULT(0)
+        }
+        WM_SYSCHAR => LRESULT(0),
         WM_MOUSEMOVE => {
             if !left_button_down(wparam) {
                 release_capture(hwnd);

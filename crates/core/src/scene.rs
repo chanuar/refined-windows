@@ -7,6 +7,7 @@ use crate::notifications::NotificationCommand;
 use crate::preferences::Preference;
 use crate::slider::{Level, SMALL_STEP, Slider};
 use crate::sound::SoundCommand;
+use crate::start::{StartCommand, StartMenu};
 use crate::tile::Tile;
 use crate::tray::{TrayCommand, TrayGesture};
 
@@ -210,6 +211,7 @@ pub enum Action {
     Quit,
     Media(MediaCommand),
     Dock(DockCommand),
+    Start(StartCommand),
 }
 
 impl Action {
@@ -219,6 +221,9 @@ impl Action {
                 gesture: TrayGesture::ShowMenu,
                 ..command.clone()
             })),
+            Self::Start(StartCommand::OpenApp(app)) => Some(Self::Start(StartCommand::ShowMenu(
+                StartMenu::App(app.clone()),
+            ))),
             _ => None,
         }
     }
@@ -240,10 +245,19 @@ impl Action {
         (step != 0).then_some(Self::StepLevel(level, step))
     }
 
+    /// Areas as large as the panel, or drawn with their own look, get no light under the pointer.
+    pub const fn lights_up(&self) -> bool {
+        !matches!(
+            self,
+            Self::Slide(_) | Self::Start(StartCommand::EditSearch | StartCommand::CloseMenu)
+        )
+    }
+
     /// The action of the hit area this one comes from.
     #[must_use]
     pub fn control(&self) -> Self {
         match self {
+            Self::Start(StartCommand::SetSearch(_)) => Self::Start(StartCommand::EditSearch),
             Self::SetLevel(level, _) | Self::StepLevel(level, _) => Self::Slide(level.clone()),
             other => other.clone(),
         }
@@ -280,6 +294,8 @@ pub struct Scene {
     pub tiles: Vec<Tile>,
     pub labels: Vec<Label>,
     pub sliders: Vec<Slider>,
+    /// What the user wrote in the search field, if there is one.
+    pub typed: Option<String>,
 }
 
 impl Scene {
@@ -293,6 +309,7 @@ impl Scene {
             tiles: Vec::new(),
             labels: Vec::new(),
             sliders: Vec::new(),
+            typed: None,
         }
     }
 

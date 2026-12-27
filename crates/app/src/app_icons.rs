@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::hash::Hash;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -208,6 +209,10 @@ pub(crate) fn load(source: &AppSource) -> Option<Artwork> {
                 .and_then(factory_for_file)
         })
         .and_then(|factory| render(&factory))
+}
+
+pub(crate) fn load_file(path: &Path) -> Option<Artwork> {
+    render(&factory_for_file(path.to_str()?)?)
 }
 
 pub(crate) fn is_installed(user_model_id: &str) -> bool {

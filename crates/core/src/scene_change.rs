@@ -26,18 +26,26 @@ impl Action {
         use crate::clock_panel::ClockPanelCommand;
         use crate::connections::{ConnectionsCommand, ConnectionsView};
         use crate::sound::SoundCommand;
+        use crate::start::StartCommand;
 
         match self {
-            Self::Connections(ConnectionsCommand::Show(ConnectionsView::Main)) => {
-                Some(Turn::Backward)
-            }
-            Self::Connections(ConnectionsCommand::Show(_)) => Some(Turn::Forward),
+            Self::Connections(ConnectionsCommand::Show(ConnectionsView::Main))
+            | Self::Start(StartCommand::ShowPinned) => Some(Turn::Backward),
+            Self::Connections(ConnectionsCommand::Show(_))
+            | Self::Start(StartCommand::ShowAllApps) => Some(Turn::Forward),
             Self::ClockPanel(ClockPanelCommand::MoveMonths(months)) => Some(if *months < 0 {
                 Turn::Backward
             } else {
                 Turn::Forward
             }),
-            Self::ClockPanel(
+            Self::Start(
+                StartCommand::ShowMenu(_)
+                | StartCommand::CloseMenu
+                | StartCommand::Pin(_)
+                | StartCommand::Unpin(_)
+                | StartCommand::PinToTaskbar(_),
+            )
+            | Self::ClockPanel(
                 ClockPanelCommand::ShowThisMonth | ClockPanelCommand::ToggleApp(_),
             )
             | Self::Notifications(_)
