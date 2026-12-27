@@ -22,13 +22,14 @@ It needs Windows 11 and no administrator rights.
 
 - The taskbar and its panels can be read with Narrator and other screen readers.
 - It follows the contrast themes of Windows, and its panels and alerts grow with the text size of Windows. The bar itself keeps its height.
-- Click a pill to open its panel. `Ctrl+Alt+B` opens the panels from the keyboard: left and right move between them, ending with the tray icons, the sound, the notifications and the settings. `Tab` or up and down move inside one, `Enter` or `Space` press, left and right move a slider, `Shift+F10` opens the menu of a tray icon and `Esc` closes.
+- Click a pill to open its panel. `Ctrl+Alt+B` opens the panels from the keyboard: left and right move between them, ending with the tray icons, the connections, the sound, the notifications and the settings. `Tab` or up and down move inside one, `Enter` or `Space` press, left and right move a slider, `Shift+F10` opens the menu of a tray icon and `Esc` closes.
 - Usage alerts appear as a glass card above the clock. A copy stays in the Windows notification center.
 - Turn on **Count notifications next to the clock** in the settings to see how many notifications you have. Click the number to read, open or delete them. They are read from Windows, kept in memory only and never saved.
 - Right click a pill for settings: start with Windows, usage alerts at 80 %, the own taskbar, the language, which pills to show, the keyboard shortcut and **Quit Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
 - With the own taskbar, right click an app in the dock to open, pin, unpin or close it. Drag an app to reorder it: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu.
 - The arrow next to the clock lists the tray icons of your apps. Click one to open it, right click for its menu.
 - Click the volume icon for the sound panel: the general volume, the output in use and the volume of each app that has sound open. The wheel over the icon changes the volume and a middle click mutes it. Windows has no documented way for an app to change the output, so that part uses an internal one; if a Windows update breaks it, the sound settings of Windows open instead.
+- Click the network icon for the connections panel: Wi-Fi and Bluetooth on and off, the networks nearby, the paired devices and the brightness of the monitors that let programs change it. Windows only lists nearby networks to apps with location access; the list is read while it is on screen and is not saved. Joining a network and pairing or connecting a device open in Windows.
 
 The app is in English and Spanish. It follows the language of Windows, and **Language** in the settings changes it. The clock follows the 12 or 24 hour format of Windows.
 
