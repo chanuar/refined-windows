@@ -426,7 +426,11 @@ impl Worker {
                 source: LimitsSource::AppServer,
             }) => {
                 let plan = plan_name(&limits);
-                self.accept_codex(limits.limits, plan, read_at);
+                if self.is_newer_than_cached_codex(read_at) {
+                    self.accept_codex(limits.limits, plan, read_at);
+                } else {
+                    self.keep_newer_codex(plan);
+                }
             }
             Ok(SourcedLimits {
                 limits,
@@ -451,6 +455,17 @@ impl Worker {
                 }
                 self.fail(Source::Codex, Cause::from(&error));
             }
+        }
+    }
+
+    fn keep_newer_codex(&mut self, plan: Option<String>) {
+        let now = SystemClock.now();
+        let every = self.codex_every(self.is_codex_high(now));
+        self.scheduler.set_interval(Job::Codex, every, now);
+        if plan.is_some() && plan != self.cache.codex_plan {
+            self.cache.codex_plan.clone_from(&plan);
+            self.save_cache();
+            self.outbox.send(Update::CodexPlan(plan));
         }
     }
 
@@ -812,6 +827,47 @@ mod tests {
             assert!(worker.cache.github.is_some(), "{cause:?}");
         }
         assert!(stored(&worker).github.is_some());
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    fn app_server_answer(used: f64, read_at: Timestamp) -> SourcedLimits {
+        SourcedLimits {
+            limits: CodexLimits {
+                limits: UsageLimits {
+                    short: Some(window(used)),
+                    weekly: None,
+                },
+                plan: None,
+            },
+            read_at,
+            source: LimitsSource::AppServer,
+        }
+    }
+
+    #[test]
+    fn an_answer_older_than_the_session_reading_is_dropped() {
+        let now = SystemClock.now().unix_seconds();
+        let from_session = UsageLimits {
+            short: Some(window(60.0)),
+            weekly: None,
+        };
+        let (mut worker, inbox) = worker(
+            "older-answer",
+            &Cache {
+                codex: Some(Reading::new(from_session, at(now - 5))),
+                ..Cache::default()
+            },
+        );
+        worker.codex_answered(Ok(app_server_answer(40.0, at(now - 10))));
+        assert_eq!(
+            worker.cache.codex,
+            Some(Reading::new(from_session, at(now - 5)))
+        );
+        assert_eq!(inbox.try_iter().count(), 0);
+
+        worker.codex_answered(Ok(app_server_answer(70.0, at(now - 1))));
+        let shown = worker.cache.codex.as_ref().expect("a reading");
+        assert_eq!(shown.read_at, at(now - 1));
         std::fs::remove_dir_all(&worker.folder).expect("cleanup");
     }
 
