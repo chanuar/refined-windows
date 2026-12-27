@@ -25,6 +25,8 @@ pub(crate) enum NearbyNetworks {
     #[default]
     Searching,
     NeedsLocation,
+    Unavailable,
+    NoneInRange,
     Found(Vec<WifiNetwork>),
 }
 
@@ -48,21 +50,11 @@ impl WifiClient {
     }
 
     pub(crate) fn nearby(&self) -> NearbyNetworks {
-        let mut found = Vec::new();
-        for adapter in self.adapters() {
-            match self.networks_of(&adapter) {
-                Ok(networks) => found.extend(networks),
-                Err(code) if code == ERROR_ACCESS_DENIED.0 => {
-                    return NearbyNetworks::NeedsLocation;
-                }
-                Err(_) => {}
-            }
-        }
-        if found.is_empty() {
-            NearbyNetworks::Searching
-        } else {
-            NearbyNetworks::Found(strongest_of_each(found))
-        }
+        together(
+            self.adapters()
+                .iter()
+                .map(|adapter| self.networks_of(adapter)),
+        )
     }
 
     fn adapters(&self) -> Vec<GUID> {
@@ -116,6 +108,28 @@ impl Drop for WifiClient {
     }
 }
 
+fn together(answers: impl IntoIterator<Item = Result<Vec<WifiNetwork>, u32>>) -> NearbyNetworks {
+    let mut found = Vec::new();
+    let mut answered = false;
+    for answer in answers {
+        match answer {
+            Ok(networks) => {
+                answered = true;
+                found.extend(networks);
+            }
+            Err(code) if code == ERROR_ACCESS_DENIED.0 => return NearbyNetworks::NeedsLocation,
+            Err(_) => {}
+        }
+    }
+    if !found.is_empty() {
+        NearbyNetworks::Found(strongest_of_each(found))
+    } else if answered {
+        NearbyNetworks::NoneInRange
+    } else {
+        NearbyNetworks::Unavailable
+    }
+}
+
 fn described(network: &WLAN_AVAILABLE_NETWORK) -> Option<WifiNetwork> {
     let length = usize::try_from(network.dot11Ssid.uSSIDLength).ok()?;
     let name = String::from_utf8_lossy(network.dot11Ssid.ucSSID.get(..length)?).into_owned();
@@ -137,7 +151,10 @@ fn strongest_of_each(mut networks: Vec<WifiNetwork>) -> Vec<WifiNetwork> {
     });
     let mut kept: Vec<WifiNetwork> = Vec::new();
     for network in networks {
-        if !kept.iter().any(|known| known.name == network.name) {
+        if !kept
+            .iter()
+            .any(|known| (&known.name, known.secured) == (&network.name, network.secured))
+        {
             kept.push(network);
         }
     }
@@ -173,6 +190,31 @@ pub(crate) mod tests {
         assert_eq!(
             found,
             [current, network("Cafe", 95), network("Library", 90)]
+        );
+    }
+
+    #[test]
+    fn an_open_network_is_not_taken_for_a_protected_one_with_its_name() {
+        let open = WifiNetwork {
+            secured: false,
+            ..network("Guest", 60)
+        };
+        let found = strongest_of_each(vec![open.clone(), network("Guest", 80)]);
+        assert_eq!(found, [network("Guest", 80), open]);
+    }
+
+    #[test]
+    fn no_networks_and_no_answer_are_told_apart() {
+        assert_eq!(together([Ok(Vec::new())]), NearbyNetworks::NoneInRange);
+        assert_eq!(
+            together([Err(1), Ok(Vec::new())]),
+            NearbyNetworks::NoneInRange
+        );
+        assert_eq!(together([Err(1)]), NearbyNetworks::Unavailable);
+        assert_eq!(together([]), NearbyNetworks::Unavailable);
+        assert_eq!(
+            together([Err(ERROR_ACCESS_DENIED.0)]),
+            NearbyNetworks::NeedsLocation
         );
     }
 

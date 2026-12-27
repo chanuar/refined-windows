@@ -16,4 +16,5 @@ pub enum ConnectionsView {
 pub enum ConnectionsCommand {
     Toggle(RadioKind),
     Show(ConnectionsView),
+    Link { device: u64, connect: bool },
 }

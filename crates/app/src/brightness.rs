@@ -19,6 +19,13 @@ const DONE: i32 = 0;
 #[derive(Default)]
 pub(crate) struct Screens {
     screens: Vec<ScreenControl>,
+    arrangement: Vec<Connected>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Connected {
+    monitor: isize,
+    name: Option<String>,
 }
 
 pub(crate) struct ScreenControl {
@@ -55,11 +62,17 @@ impl Screens {
     pub(crate) fn find() -> Self {
         let names = friendly_names();
         Self {
+            arrangement: arrangement(&names),
             screens: display_monitors()
                 .into_iter()
                 .filter_map(|monitor| ScreenControl::of(monitor, &names))
                 .collect(),
         }
+    }
+
+    /// Only asks Windows which monitors there are, not the monitors.
+    pub(crate) fn have_changed(&self) -> bool {
+        self.arrangement != arrangement(&friendly_names())
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &ScreenControl> {
@@ -171,6 +184,16 @@ extern "system" fn collect_monitor(
     let monitors = unsafe { &mut *(monitors.0 as *mut Vec<HMONITOR>) };
     monitors.push(monitor);
     true.into()
+}
+
+fn arrangement(names: &HashMap<String, String>) -> Vec<Connected> {
+    display_monitors()
+        .into_iter()
+        .map(|monitor| Connected {
+            monitor: monitor.0 as isize,
+            name: device_name(monitor).and_then(|id| names.get(&id).cloned()),
+        })
+        .collect()
 }
 
 fn device_name(monitor: HMONITOR) -> Option<String> {
