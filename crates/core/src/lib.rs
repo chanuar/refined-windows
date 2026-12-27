@@ -25,4 +25,5 @@ pub mod system;
 pub mod tile;
 pub mod time;
 pub mod tray;
+pub mod tray_menu;
 pub mod usage;

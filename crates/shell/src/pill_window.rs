@@ -7,11 +7,10 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, MA_NOACTIVATE,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
-    SetWindowTextW, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, MA_NOACTIVATE, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, SetWindowTextW, WM_CAPTURECHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
@@ -31,6 +30,7 @@ use crate::glass::{Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, center
 use crate::presenter::PillView;
 use crate::shell::whole_pixels;
 use crate::slide::Slide;
+use crate::stacking;
 use crate::win32::{WM_MOUSELEAVE, register_class, release_capture, track_leave};
 
 fn scale_of(dpi: Dpi) -> f32 {
@@ -117,16 +117,17 @@ impl PillWindow {
             return;
         }
         self.redraw_if_needed(glass, placement);
+        let (after, flags) = stacking::show_in_front();
         // SAFETY: `hwnd` is a window owned by this thread.
         let moved = unsafe {
             SetWindowPos(
                 self.hwnd,
-                Some(HWND_TOPMOST),
+                after,
                 rect.left,
                 rect.top,
                 rect.width(),
                 rect.height(),
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                flags,
             )
         };
         self.shown_at = moved.is_ok().then_some(placement);

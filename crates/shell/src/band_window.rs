@@ -8,10 +8,10 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, MA_NOACTIVATE, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, MA_NOACTIVATE, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, Interface, PCWSTR, Result, w};
 
@@ -24,6 +24,7 @@ use crate::glass::{Glass, STANDARD_DPI, filling_sprite, to_f32};
 use crate::pill_window::{PillWindow, set_window_attribute};
 use crate::pointer_light::PointerLight;
 use crate::slide::{Slide, slide};
+use crate::stacking;
 use crate::win32::{WM_MOUSELEAVE, register_class, track_leave};
 
 pub(crate) const CLASS_NAME: PCWSTR = w!("RefinedWindows.Band");
@@ -202,16 +203,17 @@ impl BandWindow {
         if self.draw(glass, &layout).is_err() {
             return;
         }
+        let (after, flags) = stacking::show_in_front();
         // SAFETY: `hwnd` is a window owned by this thread.
         let moved = unsafe {
             SetWindowPos(
                 self.hwnd,
-                Some(HWND_TOPMOST),
+                after,
                 rect.left,
                 rect.top,
                 rect.width(),
                 rect.height(),
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                flags,
             )
         };
         self.shown = moved.is_ok().then_some(layout);

@@ -27,6 +27,7 @@ mod secondary_band;
 mod settle_timer;
 mod shell;
 mod slide;
+mod stacking;
 mod taskbar;
 mod text;
 mod thumbnails;

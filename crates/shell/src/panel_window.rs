@@ -10,10 +10,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetWindowPos, SetWindowTextW,
-    WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SYSKEYDOWN, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IDC_HAND, LoadCursorW, SetCursor,
+    SetForegroundWindow, SetWindowPos, SetWindowTextW, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
@@ -30,6 +30,7 @@ use crate::control::{
 use crate::glass::Glass;
 use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, scale_of};
 use crate::shell::dips_to_whole;
+use crate::stacking;
 use crate::win32::{WM_MOUSELEAVE, is_foreground, register_class, room_above, track_leave};
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
@@ -331,16 +332,17 @@ impl PanelWindow {
         let margin = (MARGIN_DIPS * scale).round();
         self.accessible.place((margin, margin), scale);
         self.keep_inside_band_monitor(rect, anchor.band);
+        let (after, flags) = stacking::show_in_front();
         // SAFETY: `hwnd` is a window owned by this thread.
         unsafe {
             SetWindowPos(
                 self.hwnd,
-                Some(HWND_TOPMOST),
+                after,
                 rect.left,
                 rect.top,
                 rect.width(),
                 rect.height(),
-                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                flags,
             )
         }
     }
