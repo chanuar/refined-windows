@@ -43,6 +43,7 @@ mod taskbar_automation;
 mod taskbar_dock;
 mod taskbar_guard;
 mod taskbar_reader;
+mod terminal;
 mod theme;
 mod toast;
 mod tray_items;
