@@ -10,7 +10,6 @@ use crate::local_time::{self, LocalDateTime};
 
 const DATED_RESET_GRACE: Duration = Duration::from_hours(24);
 const UNDATED_RESET_GRACE: Duration = Duration::from_hours(1);
-const DAY: Duration = Duration::from_hours(24);
 
 type LocalToUtc = dyn Fn(i32, u8, u8, u8, u8) -> Option<Timestamp>;
 
@@ -61,11 +60,11 @@ fn reset_instant(
             .find(|at| *at >= earliest);
     }
     let today_at = to_utc(today.year(), today.month(), today.day(), hour, minute)?;
-    Some(if today_at >= before(now, UNDATED_RESET_GRACE) {
-        today_at
-    } else {
-        today_at.plus(DAY)
-    })
+    if today_at >= before(now, UNDATED_RESET_GRACE) {
+        return Some(today_at);
+    }
+    let (year, month, day) = today.next_date();
+    to_utc(year, month, day, hour, minute)
 }
 
 fn before(at: Timestamp, duration: Duration) -> Timestamp {
@@ -206,6 +205,28 @@ mod tests {
     fn an_undated_reset_earlier_in_the_day_is_tomorrow() {
         let now = local(2026, 12, 31, 23, 0);
         assert_eq!(resolve(undated(2, 0), now), expected(2027, 1, 1, 2, 0));
+    }
+
+    #[test]
+    fn an_undated_reset_tomorrow_follows_the_clock_change() {
+        let to_utc = |year, month, day, hour, minute| {
+            let at = local_to_utc_plus_one(year, month, day, hour, minute)?;
+            let in_summer = (month, day, hour) >= (3, 28, 2);
+            Some(if in_summer {
+                before(at, Duration::from_hours(1))
+            } else {
+                at
+            })
+        };
+        let now = local(2027, 3, 27, 23, 0);
+        let reset = reset_instant(undated(4, 0), now.0, now.1, &to_utc);
+        assert_eq!(reset, Some(now.0.plus(Duration::from_hours(4))));
+    }
+
+    #[test]
+    fn an_undated_reset_on_new_years_eve_is_next_year() {
+        let now = local(2026, 12, 31, 22, 0);
+        assert_eq!(resolve(undated(3, 0), now), expected(2027, 1, 1, 3, 0));
     }
 
     #[test]
