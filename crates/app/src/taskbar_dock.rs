@@ -41,6 +41,7 @@ pub(crate) struct TaskbarDock {
     pinned: Vec<PinnedApp>,
     pin_order: Vec<String>,
     imported_pins: Option<Vec<String>>,
+    import_failed: bool,
     sources: HashMap<AppId, AppSource>,
     shown: Vec<ShownDock>,
     menu_dock: usize,
@@ -68,6 +69,10 @@ impl TaskbarDock {
         self.imported_pins.take()
     }
 
+    pub(crate) fn take_import_failure(&mut self) -> bool {
+        std::mem::take(&mut self.import_failed)
+    }
+
     fn load(&mut self, request: impl Fn() -> Request) {
         let requested = self
             .loader
@@ -88,7 +93,7 @@ impl TaskbarDock {
         }
     }
 
-    fn accept(&mut self, loaded: Loaded) {
+    pub(crate) fn accept(&mut self, loaded: Loaded) {
         match loaded {
             Loaded::Pins(pinned) => {
                 self.pinned = pinned;
@@ -99,6 +104,7 @@ impl TaskbarDock {
                 self.pin_order.clone_from(&launches);
                 self.imported_pins = Some(launches);
             }
+            Loaded::ImportFailed => self.import_failed = true,
             Loaded::AppName(app, name) => self.names.accept(app, name),
             other => self.icons.accept(other),
         }
@@ -539,6 +545,17 @@ mod tests {
         let saved = dock.reorder(0, &app("b"), &app("a")).expect("a new order");
         let [a, b] = <[String; 2]>::try_from(launches(&["a", "b"])).expect("two pins");
         assert_eq!(saved, [b, a, missing]);
+    }
+
+    #[test]
+    fn a_failed_import_leaves_the_pins_alone() {
+        let mut dock = dock_with(&["a", "b"], &["a", "b"]);
+        let before = dock.pinned.clone();
+        dock.accept(Loaded::ImportFailed);
+        assert_eq!(dock.pinned, before);
+        assert_eq!(dock.take_imported_pins(), None);
+        assert!(dock.take_import_failure());
+        assert!(!dock.take_import_failure());
     }
 
     #[test]

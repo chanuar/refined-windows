@@ -22,6 +22,7 @@ pub(crate) struct Settings {
     pub(crate) hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
     pub(crate) pinned_apps: Option<Vec<String>>,
+    pub(crate) windows_pins_pending: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +36,7 @@ impl Default for Settings {
             hotkey: Hotkey::DEFAULT.to_string(),
             hidden_pills: Vec::new(),
             pinned_apps: None,
+            windows_pins_pending: true,
         }
     }
 }
@@ -89,7 +91,12 @@ impl Settings {
             .as_ref()
             .map_or_else(String::new, |pinned| {
                 let pinned: Vec<String> = pinned.iter().map(|launch| quoted(launch)).collect();
-                format!("pinned_apps = [{}]\n", pinned.join(", "))
+                let pending = if self.windows_pins_pending {
+                    "windows_pins_pending = true\n"
+                } else {
+                    ""
+                };
+                format!("pinned_apps = [{}]\n{pending}", pinned.join(", "))
             });
         format!(
             "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
@@ -149,6 +156,12 @@ impl Settings {
         }
         if let Some(pinned) = text_list(table, "pinned_apps") {
             settings.pinned_apps = Some(pinned);
+            settings.windows_pins_pending = false;
+            read_flag(
+                table,
+                "windows_pins_pending",
+                &mut settings.windows_pins_pending,
+            );
         }
         settings
     }
@@ -199,6 +212,7 @@ fn has_unusable_values(table: &Table) -> bool {
         "own_taskbar",
         "taskbar_islands",
         "count_notifications",
+        "windows_pins_pending",
     ];
     let lists = ["hidden_pills", "pinned_apps"];
     let unusable =
@@ -302,6 +316,7 @@ mod tests {
                 r"C:\Apps\Editor.lnk".to_owned(),
                 "shell:AppsFolder\\Example!App".to_owned(),
             ]),
+            windows_pins_pending: true,
         };
         settings.set_pill_shown("github", false);
         settings.set_pill_shown("limits", false);
@@ -309,6 +324,13 @@ mod tests {
         assert_eq!(parsed(&settings.to_toml()), settings);
         assert!(!settings.shows_pill("github"));
         assert!(settings.shows_pill("limits"));
+    }
+
+    #[test]
+    fn pins_from_before_are_complete_unless_the_file_says_otherwise() {
+        assert!(!parsed("pinned_apps = []").windows_pins_pending);
+        assert!(parsed("pinned_apps = []\nwindows_pins_pending = true").windows_pins_pending);
+        assert!(parsed("").windows_pins_pending);
     }
 
     #[test]
