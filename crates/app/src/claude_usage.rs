@@ -9,7 +9,9 @@ use refined_windows_sources::claude::{
 use crate::local_time::{self, LocalDateTime};
 
 const DATED_RESET_GRACE: Duration = Duration::from_hours(24);
-const UNDATED_RESET_GRACE: Duration = Duration::from_hours(1);
+const UNDATED_SHORT_GRACE: Duration = Duration::from_hours(1);
+/// The next weekly reset may be almost a day away and still come without a date.
+const UNDATED_WEEKLY_GRACE: Duration = Duration::from_mins(5);
 
 type LocalToUtc = dyn Fn(i32, u8, u8, u8, u8) -> Option<Timestamp>;
 
@@ -26,24 +28,25 @@ fn limits_with(
     today: LocalDateTime,
     to_utc: &LocalToUtc,
 ) -> UsageLimits {
-    let window = |reported: Option<ReportedWindow>, length: Duration| {
+    let window = |reported: Option<ReportedWindow>, length: Duration, grace: Duration| {
         let reported = reported?;
         Some(UsageWindow {
             used: reported.used,
             length,
             resets_at: reported
                 .resets
-                .and_then(|reset| reset_instant(reset, now, today, to_utc)),
+                .and_then(|reset| reset_instant(reset, grace, now, today, to_utc)),
         })
     };
     UsageLimits {
-        short: window(report.session, SHORT_WINDOW),
-        weekly: window(report.week, WEEKLY_WINDOW),
+        short: window(report.session, SHORT_WINDOW, UNDATED_SHORT_GRACE),
+        weekly: window(report.week, WEEKLY_WINDOW, UNDATED_WEEKLY_GRACE),
     }
 }
 
 fn reset_instant(
     reset: LocalReset,
+    undated_grace: Duration,
     now: Timestamp,
     today: LocalDateTime,
     to_utc: &LocalToUtc,
@@ -60,7 +63,7 @@ fn reset_instant(
             .find(|at| *at >= earliest);
     }
     let today_at = to_utc(today.year(), today.month(), today.day(), hour, minute)?;
-    if today_at >= before(now, UNDATED_RESET_GRACE) {
+    if today_at >= before(now, undated_grace) {
         return Some(today_at);
     }
     let (year, month, day) = today.next_date();
@@ -123,7 +126,13 @@ mod tests {
     }
 
     fn resolve(reset: LocalReset, now: (Timestamp, LocalDateTime)) -> Option<Timestamp> {
-        reset_instant(reset, now.0, now.1, &local_to_utc_plus_one)
+        reset_instant(
+            reset,
+            UNDATED_SHORT_GRACE,
+            now.0,
+            now.1,
+            &local_to_utc_plus_one,
+        )
     }
 
     fn expected(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<Timestamp> {
@@ -202,6 +211,27 @@ mod tests {
     }
 
     #[test]
+    fn an_undated_weekly_reset_that_passed_a_while_ago_is_tomorrow() {
+        let weekly = |now: (Timestamp, LocalDateTime)| {
+            reset_instant(
+                undated(16, 0),
+                UNDATED_WEEKLY_GRACE,
+                now.0,
+                now.1,
+                &local_to_utc_plus_one,
+            )
+        };
+        assert_eq!(
+            weekly(local(2026, 12, 26, 16, 30)),
+            expected(2026, 12, 27, 16, 0)
+        );
+        assert_eq!(
+            weekly(local(2026, 12, 26, 16, 1)),
+            expected(2026, 12, 26, 16, 0)
+        );
+    }
+
+    #[test]
     fn an_undated_reset_earlier_in_the_day_is_tomorrow() {
         let now = local(2026, 12, 31, 23, 0);
         assert_eq!(resolve(undated(2, 0), now), expected(2027, 1, 1, 2, 0));
@@ -219,7 +249,7 @@ mod tests {
             })
         };
         let now = local(2027, 3, 27, 23, 0);
-        let reset = reset_instant(undated(4, 0), now.0, now.1, &to_utc);
+        let reset = reset_instant(undated(4, 0), UNDATED_SHORT_GRACE, now.0, now.1, &to_utc);
         assert_eq!(reset, Some(now.0.plus(Duration::from_hours(4))));
     }
 
