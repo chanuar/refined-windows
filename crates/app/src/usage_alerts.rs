@@ -1,6 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
 
 use refined_windows_core::alerts::{Alert, AlertMemory, Notified, Service, WindowKind};
 use refined_windows_core::time::Timestamp;
@@ -13,6 +14,8 @@ use crate::local_time::to_local;
 use crate::toast::{self, Popup};
 
 pub(crate) const FILE_NAME: &str = "alerts.json";
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+const MAX_ATTEMPTS: u32 = 5;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
@@ -35,6 +38,11 @@ struct Notice {
     records: Option<Vec<Record>>,
 }
 
+struct Unshown {
+    content: CardContent,
+    attempts: u32,
+}
+
 pub(crate) struct AlertSender {
     notices: Sender<Notice>,
     cards: Receiver<CardContent>,
@@ -47,15 +55,14 @@ impl AlertSender {
         std::thread::Builder::new()
             .name("usage alerts".to_owned())
             .spawn(move || {
-                deliver(&inbox, &path, |content| {
-                    let popup =
-                        if toast::popups_are_welcome() && outbox.send(content.clone()).is_ok() {
-                            on_card();
-                            Popup::OnlyInHistory
-                        } else {
-                            Popup::Shown
-                        };
-                    let _shown = show_toast(&path, content, popup);
+                deliver(&inbox, &path, RETRY_AFTER, |content| {
+                    if toast::popups_are_welcome() && outbox.send(content.clone()).is_ok() {
+                        on_card();
+                        let _in_history = show_toast(&path, content, Popup::OnlyInHistory);
+                        true
+                    } else {
+                        show_toast(&path, content, Popup::Shown).is_ok()
+                    }
                 });
             })?;
         Ok(Self { notices, cards })
@@ -96,12 +103,37 @@ fn show_toast(alerts: &Path, content: &CardContent, popup: Popup) -> windows::co
     }
 }
 
-fn deliver(notices: &Receiver<Notice>, path: &Path, show: impl Fn(&CardContent)) {
-    while let Ok(notice) = notices.recv() {
-        if let Some(records) = &notice.records {
-            let _saved = save(path, records);
+fn deliver(
+    notices: &Receiver<Notice>,
+    path: &Path,
+    retry_after: Duration,
+    show: impl Fn(&CardContent) -> bool,
+) {
+    let mut unshown: Vec<Unshown> = Vec::new();
+    loop {
+        let received = if unshown.is_empty() {
+            notices.recv().map_err(RecvTimeoutError::from)
+        } else {
+            notices.recv_timeout(retry_after)
+        };
+        match received {
+            Ok(notice) => {
+                if let Some(records) = &notice.records {
+                    let _saved = save(path, records);
+                }
+                if !show(&notice.content) {
+                    unshown.push(Unshown {
+                        content: notice.content,
+                        attempts: 1,
+                    });
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => unshown.retain_mut(|notice| {
+                notice.attempts += 1;
+                !show(&notice.content) && notice.attempts < MAX_ATTEMPTS
+            }),
+            Err(RecvTimeoutError::Disconnected) => return,
         }
-        show(&notice.content);
     }
 }
 
@@ -222,11 +254,48 @@ mod tests {
         }
         drop(alert_sender);
         let shown = std::cell::Cell::new(0);
-        deliver(&notices, &path, |_| shown.set(shown.get() + 1));
+        deliver(&notices, &path, RETRY_AFTER, |_| {
+            shown.set(shown.get() + 1);
+            true
+        });
         let saved = load(&path);
         std::fs::remove_dir_all(&folder).ok();
         assert_eq!(shown.get(), 2);
         assert_eq!(saved.records(), kept);
+    }
+
+    fn attempts_until_shown_on(successful_attempt: u32) -> u32 {
+        let (sender, notices) = mpsc::channel();
+        let message = Notice {
+            content: CardContent::Message {
+                title: "Aviso".to_owned(),
+                body: String::new(),
+            },
+            records: None,
+        };
+        sender.send(message).expect("open");
+        let sender = std::cell::Cell::new(Some(sender));
+        let attempts = std::cell::Cell::new(0);
+        deliver(&notices, Path::new(""), Duration::from_millis(1), |_| {
+            attempts.set(attempts.get() + 1);
+            let shown = attempts.get() == successful_attempt;
+            if shown || attempts.get() == MAX_ATTEMPTS {
+                drop(sender.take());
+            }
+            shown
+        });
+        attempts.get()
+    }
+
+    #[test]
+    fn an_alert_that_could_not_be_shown_is_tried_again() {
+        assert_eq!(attempts_until_shown_on(1), 1);
+        assert_eq!(attempts_until_shown_on(3), 3);
+    }
+
+    #[test]
+    fn an_alert_that_never_shows_is_given_up() {
+        assert_eq!(attempts_until_shown_on(u32::MAX), MAX_ATTEMPTS);
     }
 
     #[test]
@@ -286,7 +355,7 @@ mod desktop {
                 window: WindowKind::Short,
                 level,
                 percent: Percent::new(percent).expect("valid"),
-                resets_at: now.plus(std::time::Duration::from_mins(minutes_left)),
+                resets_at: now.plus(Duration::from_mins(minutes_left)),
             };
             toast::show_usage(&folder, &message(alert, label, now), Popup::Shown)
                 .expect("toast shown");
