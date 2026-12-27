@@ -24,6 +24,8 @@ pub(crate) struct SoundReading {
     pub(crate) main: Option<Volume>,
     pub(crate) outputs: Vec<Output>,
     pub(crate) apps: Vec<AppVolume>,
+    /// The apps are only read once the panel has been opened.
+    pub(crate) apps_known: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +39,10 @@ pub(crate) struct Output {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AppVolume {
     pub(crate) key: String,
+    pub(crate) program: String,
     pub(crate) name: String,
+    /// Only when it is not the output in use.
+    pub(crate) other_output: Option<String>,
     pub(crate) icon: Option<Artwork>,
     pub(crate) volume: Volume,
     pub(crate) is_playing: bool,
@@ -268,7 +273,6 @@ impl<F: Fn()> Worker<F> {
     fn run(mut self, inbox: &Receiver<Numbered>) {
         self.read_devices();
         self.read_volume();
-        self.read_apps();
         self.publish(0);
         loop {
             let first = if self.watching_apps {
@@ -369,33 +373,47 @@ impl<F: Fn()> Worker<F> {
         self.reading.main = self.in_use.as_ref().and_then(|(_, volume)| volume.read());
     }
 
-    fn sessions(&self) -> impl Iterator<Item = (AppSource, Session)> {
-        self.outputs
-            .iter()
-            .flat_map(Device::sessions)
-            .filter_map(|session| {
+    fn sessions(&self) -> impl Iterator<Item = AppSession> {
+        self.outputs.iter().flat_map(|output| {
+            output.sessions().into_iter().filter_map(|session| {
                 let process = window_process(session.process);
                 let source = AppSource {
                     user_model_id: process.package_app,
                     executable: Some(process.executable?),
                 };
-                Some((source, session))
+                Some(AppSession {
+                    program: program_of(&source)?,
+                    output: output.id.clone(),
+                    source,
+                    session,
+                })
             })
+        })
     }
 
     fn set_app_percent(&self, key: &str, percent: u8) {
-        for (source, session) in self.sessions() {
-            if key_of(&source).as_deref() == Some(key) {
-                session.set_percent(percent);
+        for found in self.sessions() {
+            if found.key() == key {
+                found.session.set_percent(percent);
             }
         }
     }
 
+    fn name_of_other_output(&self, id: &str) -> Option<String> {
+        self.reading
+            .outputs
+            .iter()
+            .find(|output| output.id == id && !output.in_use)
+            .map(|output| output.name.clone())
+    }
+
     fn read_apps(&mut self) {
-        let found: Vec<(AppSource, Session)> = self.sessions().collect();
+        let found: Vec<AppSession> = self.sessions().collect();
         let mut apps: Vec<AppVolume> = Vec::new();
-        for (source, session) in found {
-            let (Some(key), Some(volume)) = (key_of(&source), session.volume()) else {
+        for found in found {
+            let key = found.key();
+            let session = &found.session;
+            let Some(volume) = session.volume() else {
                 continue;
             };
             if let Some(app) = apps.iter_mut().find(|app| app.key == key) {
@@ -405,22 +423,26 @@ impl<F: Fn()> Worker<F> {
                 }
                 continue;
             }
+            let other_output = self.name_of_other_output(&found.output);
             let known = self
                 .known_apps
-                .entry(key.clone())
-                .or_insert_with(|| look_up(&source));
+                .entry(found.program.clone())
+                .or_insert_with(|| look_up(&found.source));
             apps.push(AppVolume {
                 key,
                 name: known.name.clone(),
+                other_output,
                 icon: known.icon.clone(),
                 volume,
                 is_playing: session.is_playing,
+                program: found.program,
             });
         }
-        let running: HashSet<&str> = apps.iter().map(|app| app.key.as_str()).collect();
+        let running: HashSet<&str> = apps.iter().map(|app| app.program.as_str()).collect();
         self.known_apps
             .retain(|key, _| running.contains(key.as_str()));
-        self.reading.apps = in_order(apps);
+        self.reading.apps = in_order(without_idle_twins(apps));
+        self.reading.apps_known = true;
     }
 
     fn publish(&mut self, applied: u64) {
@@ -439,7 +461,37 @@ impl<F: Fn()> Worker<F> {
     }
 }
 
-fn key_of(source: &AppSource) -> Option<String> {
+struct AppSession {
+    program: String,
+    output: String,
+    source: AppSource,
+    session: Session,
+}
+
+impl AppSession {
+    fn key(&self) -> String {
+        format!("{}|{}", self.program, self.output)
+    }
+}
+
+/// Programs leave silent sessions behind in the outputs they used before.
+fn without_idle_twins(apps: Vec<AppVolume>) -> Vec<AppVolume> {
+    let mut kept: Vec<AppVolume> = Vec::new();
+    for app in apps {
+        let twin = kept.iter().position(|other| other.program == app.program);
+        match twin.map(|place| (place, &kept[place])) {
+            Some((_, other)) if other.is_playing && !app.is_playing => {}
+            Some((place, other)) if app.is_playing && !other.is_playing => kept[place] = app,
+            Some((_, other)) if app.is_playing && other.is_playing => kept.push(app),
+            Some((place, _)) if app.other_output.is_none() => kept[place] = app,
+            Some(_) => {}
+            None => kept.push(app),
+        }
+    }
+    kept
+}
+
+fn program_of(source: &AppSource) -> Option<String> {
     Some(source.executable.as_deref()?.to_str()?.to_lowercase())
 }
 
@@ -485,7 +537,9 @@ pub(crate) mod tests {
 
     pub(crate) fn app(name: &str, percent: u8) -> AppVolume {
         AppVolume {
-            key: format!(r"c:\apps\{}.exe", name.to_lowercase()),
+            key: format!(r"c:\apps\{}.exe|speakers", name.to_lowercase()),
+            program: format!(r"c:\apps\{}.exe", name.to_lowercase()),
+            other_output: None,
             name: name.to_owned(),
             icon: None,
             volume: Volume {
@@ -581,6 +635,32 @@ pub(crate) mod tests {
             ..app("browser", 50)
         };
         assert_eq!(names(vec![app("Music", 1), quiet]), ["browser", "Music"]);
+    }
+
+    #[test]
+    fn an_app_appears_once_unless_it_sounds_in_two_outputs() {
+        let on_screen = |is_playing| AppVolume {
+            key: "music|screen".to_owned(),
+            other_output: Some("Screen".to_owned()),
+            is_playing,
+            ..app("Music", 30)
+        };
+        let here = |is_playing| AppVolume {
+            is_playing,
+            ..app("Music", 80)
+        };
+        let shown = |apps: Vec<AppVolume>| -> Vec<u8> {
+            without_idle_twins(apps)
+                .iter()
+                .map(|app| app.volume.percent)
+                .collect()
+        };
+        assert_eq!(shown(vec![on_screen(true), here(true)]), [30, 80]);
+        assert_eq!(shown(vec![on_screen(true), here(false)]), [30]);
+        assert_eq!(shown(vec![on_screen(false), here(true)]), [80]);
+        assert_eq!(shown(vec![on_screen(false), here(false)]), [80]);
+        assert_eq!(shown(vec![here(false), on_screen(false)]), [80]);
+        assert_eq!(shown(vec![on_screen(false)]), [30]);
     }
 
     #[test]
