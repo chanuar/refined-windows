@@ -31,7 +31,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - Every hit area needs a spoken name: its own text, or a label when it only has an icon.
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
 - Notifications from other apps are read only while the user turns the count on, are kept in memory and are never written or logged. The list is read again when the notification log of Windows changes size or date; its contents are never opened.
-- Tray icons and unread counts are read from the hidden Windows taskbar with UI Automation, only while the own taskbar is shown. Only counts are drawn; an app that shows a mark without a number gets none.
+- Tray icons and unread counts are read from the hidden Windows taskbar with UI Automation, only while the own taskbar is shown. Only counts are drawn; an app that shows a mark without a number gets none. Icons that Windows keeps hidden only answer while their window is open, so it opens fully transparent; every path that shows the Windows taskbar again also makes that window visible again.
 - The Windows taskbar always comes back. The `guard` process shows it when the app ends or when its UI thread misses four probes in a row, and asks the app to hide it again once it answers. The app marks its control window (user data 1) only while it replaces the taskbar; without the mark the guard does nothing. `launch-guard` starts the guard and ends, so ending the app's process tree does not reach it.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
 

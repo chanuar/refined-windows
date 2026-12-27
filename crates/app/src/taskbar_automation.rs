@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use refined_windows_core::dock::AppSpread;
 use refined_windows_core::time::{Clock, SystemClock};
 use refined_windows_core::tray::TrayGesture;
+use refined_windows_shell::{hidden_icons_window, veil_hidden_icons};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -26,7 +27,6 @@ use crate::tray_items::ScreenArea;
 
 const PRIMARY_TASKBAR: PCWSTR = w!("Shell_TrayWnd");
 const SECONDARY_TASKBAR: PCWSTR = w!("Shell_SecondaryTrayWnd");
-const HIDDEN_ICONS_WINDOW: PCWSTR = w!("TopLevelWindowForOverflowXamlIsland");
 const XAML_BRIDGE: PCWSTR = w!("Windows.UI.Composition.DesktopWindowContentBridge");
 const TASKBAR_SETTINGS: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
 const OVERLAY_ID: &str = "OverlayIcon";
@@ -157,6 +157,7 @@ impl TaskbarAutomation {
             return ActionOutcome::IconNotFound;
         };
         let element = if button.is_system() {
+            veil_hidden_icons();
             let opened = ActionOutcome::of(&invoke(&element));
             if opened != ActionOutcome::Done {
                 return opened;
@@ -215,6 +216,7 @@ impl TaskbarAutomation {
     ) -> Option<IUIAutomationElement> {
         let started = Instant::now();
         while started.elapsed() < HIDDEN_ICONS_WAIT {
+            veil_hidden_icons();
             thread::sleep(HIDDEN_ICONS_STEP);
             let found = icon_area().and_then(|area| self.button_at(area));
             if let Some((_, element)) = found.filter(|(button, _)| !button.is_system()) {
@@ -435,8 +437,7 @@ fn next_secondary(previous: Option<HWND>) -> Option<HWND> {
 }
 
 fn open_hidden_icons() -> Option<HWND> {
-    // SAFETY: the class name is static.
-    let window = unsafe { FindWindowW(HIDDEN_ICONS_WINDOW, None) }.ok()?;
+    let window = hidden_icons_window()?;
     // SAFETY: IsWindowVisible only reads from the handle.
     let open = unsafe { IsWindowVisible(window) }.as_bool();
     open.then(|| xaml_bridge(window).unwrap_or(window))

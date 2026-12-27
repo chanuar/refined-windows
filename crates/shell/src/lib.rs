@@ -10,6 +10,7 @@ mod event_hook;
 mod fade;
 mod fullscreen;
 mod glass;
+mod hidden_icons;
 mod launch;
 mod motion;
 mod notifier;
@@ -35,6 +36,7 @@ mod win32;
 mod window_contact;
 
 pub use appearance::Material;
+pub use hidden_icons::{hidden_icons_window, veil_hidden_icons};
 pub use launch::launch;
 pub use notifier::Notifier;
 pub use presenter::{PillView, Pills, Presenter};
