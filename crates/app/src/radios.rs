@@ -132,13 +132,16 @@ pub(crate) fn paired_devices() -> Vec<PairedDevice> {
             None => devices.push(device),
         }
     }
+    devices
+}
+
+pub(crate) fn sort_devices(devices: &mut [PairedDevice]) {
     devices.sort_by(|first, second| {
         second
             .connected
             .cmp(&first.connected)
             .then_with(|| first.name.to_lowercase().cmp(&second.name.to_lowercase()))
     });
-    devices
 }
 
 fn classic_devices() -> Result<Vec<PairedDevice>> {
