@@ -15,13 +15,14 @@ use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVaria
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    PostMessageW, SC_CLOSE, SC_MINIMIZE, SC_RESTORE, SHOW_WINDOW_CMD, SW_MINIMIZE, SW_RESTORE,
-    SetForegroundWindow, ShowWindowAsync, WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetLastActivePopup, GetWindow, GetWindowLongPtrW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SC_CLOSE, SC_MINIMIZE,
+    SC_RESTORE, SHOW_WINDOW_CMD, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+    WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -111,7 +112,22 @@ fn taskbar_handles() -> Vec<HWND> {
 pub(crate) fn foreground() -> Option<WindowId> {
     // SAFETY: GetForegroundWindow has no preconditions and may return a null handle.
     let window = unsafe { GetForegroundWindow() };
-    (!window.is_invalid()).then(|| id_of(window))
+    (!window.is_invalid()).then(|| id_of(window_on_taskbar(window)))
+}
+
+/// A dialog has no button of its own on the taskbar; it counts as the window it belongs to.
+fn window_on_taskbar(window: HWND) -> HWND {
+    if traits_of(window).shows_in_taskbar() {
+        return window;
+    }
+    // SAFETY: GetAncestor only reads from the handle.
+    let owner = unsafe { GetAncestor(window, GA_ROOTOWNER) };
+    if owner.is_invalid() { window } else { owner }
+}
+
+/// Windows hides the windows of other virtual desktops without closing them.
+pub(crate) fn on_another_desktop(id: WindowId) -> bool {
+    is_cloaked(window_of(id))
 }
 
 pub(crate) fn title(id: WindowId) -> String {
@@ -138,7 +154,18 @@ pub(crate) fn activate(id: WindowId) {
         change_size(window, SW_RESTORE, SC_RESTORE);
     }
     // SAFETY: SetForegroundWindow only acts on the handle; a closed window makes it fail.
-    let _activated = unsafe { SetForegroundWindow(window) };
+    let _activated = unsafe { SetForegroundWindow(window_taking_input(window)) };
+}
+
+/// A window waiting for one of its dialogs takes no input, but the dialog does.
+fn window_taking_input(window: HWND) -> HWND {
+    // SAFETY: IsWindowEnabled only reads from the handle.
+    if unsafe { IsWindowEnabled(window) }.as_bool() {
+        return window;
+    }
+    // SAFETY: GetLastActivePopup only reads from the handle.
+    let dialog = unsafe { GetLastActivePopup(window) };
+    if dialog.is_invalid() { window } else { dialog }
 }
 
 pub(crate) fn minimize(id: WindowId) {
