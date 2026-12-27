@@ -5,6 +5,7 @@ mod band_window;
 mod card_windows;
 mod chrome;
 mod clipboard;
+mod com_thread;
 mod control;
 mod deferred;
 mod event_hook;
@@ -42,6 +43,7 @@ mod win32;
 mod window_contact;
 
 pub use appearance::Material;
+pub use com_thread::start_com_thread;
 pub use hidden_icons::{hidden_icons_window, veil_hidden_icons};
 pub use launch::launch;
 pub use notifier::Notifier;

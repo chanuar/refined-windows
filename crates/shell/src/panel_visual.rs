@@ -1,6 +1,5 @@
-use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
+use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::Foundation::TimeSpan;
-use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::Graphics::SizeInt32;
 use windows::UI::Colors;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -8,14 +7,10 @@ use windows::UI::Composition::{
     CompositionDrawingSurface, CompositionNineGridBrush, CompositionStretch,
     CompositionSurfaceBrush, Compositor, ContainerVisual, DropShadow, RectangleClip, SpriteVisual,
 };
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DeviceContext,
-};
-use windows::Win32::System::WinRT::Composition::{
-    ICompositionDrawingSurfaceInterop, ICompositorDesktopInterop,
-};
+use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1DeviceContext};
+use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
@@ -25,7 +20,7 @@ use refined_windows_core::scene::{Area, Point, Scene, Size};
 use refined_windows_core::scene_change::{CommonEnds, Turn};
 
 use crate::appearance::Look;
-use crate::glass::{Glass, STANDARD_DPI, filling_sprite};
+use crate::glass::{Glass, STANDARD_DPI, draw_on, filling_sprite, new_surface, to_f32_dpi};
 use crate::motion::Glide;
 use crate::paint::Painter;
 use crate::panel_turn::{Ends, Picture, TURN, turn_between};
@@ -59,7 +54,7 @@ struct Page {
 
 impl Page {
     fn new(glass: &Glass) -> Result<Self> {
-        let surface = new_surface(glass)?;
+        let surface = new_surface(&glass.graphics)?;
         Ok(Self {
             brush: glass.compositor.CreateSurfaceBrushWithSurface(&surface)?,
             surface,
@@ -118,7 +113,7 @@ impl PanelVisual {
         frame.SetAnchorPoint(Vector2::new(0.0, 1.0))?;
         moving.Children()?.InsertAtTop(&frame)?;
 
-        let mask = new_surface(glass)?;
+        let mask = new_surface(&glass.graphics)?;
         let shadow = compositor.CreateDropShadow()?;
         shadow.SetColor(Colors::Black()?)?;
         shadow.SetOpacity(glass.chrome().shadow_opacity)?;
@@ -138,7 +133,7 @@ impl PanelVisual {
         still.SetBrush(&content.brush)?;
         let pages = filling_container(compositor)?;
         pages.Children()?.InsertAtTop(&still)?;
-        let border = new_surface(glass)?;
+        let border = new_surface(&glass.graphics)?;
         let border_brush = compositor.CreateNineGridBrush()?;
         border_brush.SetSource(&stretched(compositor, &border)?)?;
         border_brush.SetIsCenterHollow(true)?;
@@ -206,8 +201,7 @@ impl PanelVisual {
         self.shadow
             .SetOffset(Vector3::new(0.0, SHADOW_OFFSET_DIPS * scale, 0.0))?;
         self.mask.Resize(pixels_of(size))?;
-        draw_on(&self.mask, |context, origin| {
-            prepare(context, origin, dpi);
+        draw_on(&self.mask, to_f32_dpi(dpi), |context| {
             fill_rounded(
                 context,
                 size.x / scale,
@@ -229,8 +223,7 @@ impl PanelVisual {
         let side = inset * 2.0 + BORDER_MIDDLE;
         self.border.Resize(pixels_of(Vector2::new(side, side)))?;
         self.border_brush.SetInsets(inset)?;
-        draw_on(&self.border, |context, origin| {
-            prepare(context, origin, dpi);
+        draw_on(&self.border, to_f32_dpi(dpi), |context| {
             outline(
                 context,
                 Area::new(0.0, 0.0, side / scale, side / scale),
@@ -301,8 +294,7 @@ impl PanelVisual {
         self.shadow.SetOpacity(glass.chrome().shadow_opacity)?;
         self.draw_border(glass, dpi)?;
         self.content.resize(pixel_size(scene.size, scale_of(dpi)))?;
-        draw_on(&self.content.surface, |context, origin| {
-            prepare(context, origin, dpi);
+        draw_on(&self.content.surface, to_f32_dpi(dpi), |context| {
             if let Some(area) = marked.hovered {
                 fill_area(context, area, HOVER_RADIUS_DIPS, glass.chrome().hover)?;
             }
@@ -364,7 +356,7 @@ impl PanelVisual {
 }
 
 pub(crate) fn scale_of(dpi: u32) -> f32 {
-    f32::from(u16::try_from(dpi).unwrap_or(u16::MAX)) / STANDARD_DPI
+    to_f32_dpi(dpi) / STANDARD_DPI
 }
 
 #[expect(
@@ -407,52 +399,6 @@ fn follow_height(
     let follow = compositor.CreateExpressionAnimationWithExpression(&"frame.Size.Y".into())?;
     follow.SetReferenceParameter(&"frame".into(), frame)?;
     clip.StartAnimation(&"Bottom".into(), &follow)
-}
-
-fn new_surface(glass: &Glass) -> Result<CompositionDrawingSurface> {
-    glass.graphics.CreateDrawingSurface2(
-        SizeInt32 {
-            Width: 1,
-            Height: 1,
-        },
-        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        DirectXAlphaMode::Premultiplied,
-    )
-}
-
-fn draw_on(
-    surface: &CompositionDrawingSurface,
-    draw: impl FnOnce(&ID2D1DeviceContext, POINT) -> Result<()>,
-) -> Result<()> {
-    let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
-    let mut offset = POINT::default();
-    // SAFETY: the surface belongs to this thread's graphics device and `offset` is a valid out
-    // pointer; every successful BeginDraw is paired with the EndDraw below.
-    let context: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &raw mut offset) }?;
-    let drawn = draw(&context, offset);
-    // SAFETY: BeginDraw succeeded above, so a draw is in progress on this surface.
-    let ended = unsafe { interop.EndDraw() };
-    drawn.and(ended)
-}
-
-fn prepare(context: &ID2D1DeviceContext, origin: POINT, dpi: u32) {
-    let scale = scale_of(dpi);
-    let dpi = f32::from(u16::try_from(dpi).unwrap_or(u16::MAX));
-    let shift = Matrix3x2::translation(
-        crate::glass::to_f32(origin.x) / scale,
-        crate::glass::to_f32(origin.y) / scale,
-    );
-    // SAFETY: `context` comes from BeginDraw and stays valid until EndDraw; `shift` outlives the
-    // call.
-    unsafe {
-        context.SetDpi(dpi, dpi);
-    }
-    // SAFETY: as above.
-    unsafe { context.SetTransform(&raw const shift) };
-    // SAFETY: as above.
-    unsafe { context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
-    // SAFETY: as above; clearing with no color clears to transparent black.
-    unsafe { context.Clear(None) };
 }
 
 fn fill_rounded(

@@ -3,7 +3,6 @@ use std::cell::Cell;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-    DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, SetWindowRgn};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -33,8 +32,9 @@ use crate::control::{
     self, WM_PANEL_CAPTURE_LOST, WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE,
     WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL,
 };
-use crate::glass::Glass;
+use crate::glass::{Glass, to_f32};
 use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, animations_enabled, scale_of};
+use crate::pill_window::set_window_attribute;
 use crate::shell::dips_to_whole;
 use crate::stacking;
 use crate::win32::{
@@ -555,23 +555,6 @@ fn window_rect(width: f32, height: f32, anchor: &Anchor, dpi: u32) -> Rect {
         top: bottom - height - margin,
         right: left + width + margin,
         bottom: bottom + margin,
-    }
-}
-
-fn to_f32(value: i32) -> f32 {
-    f32::from(i16::try_from(value).unwrap_or(i16::MAX))
-}
-
-fn set_window_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) -> Result<()> {
-    // SAFETY: `value` points to a live value of the type DWM expects for `attribute`, and its
-    // exact size is passed.
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            attribute,
-            std::ptr::from_ref(value).cast(),
-            u32::try_from(size_of::<T>())?,
-        )
     }
 }
 

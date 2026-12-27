@@ -26,7 +26,9 @@ use crate::control::{
     self, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
     WM_PILL_PRESS, WM_PILL_WHEEL,
 };
-use crate::glass::{Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, centered, to_f32};
+use crate::glass::{
+    Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, centered, to_f32, to_f32_dpi,
+};
 use crate::presenter::PillView;
 use crate::shell::whole_pixels;
 use crate::slide::Slide;
@@ -35,8 +37,8 @@ use crate::win32::{
     WM_MOUSELEAVE, left_button_down, packed_wheel, register_class, release_capture, track_leave,
 };
 
-fn scale_of(dpi: Dpi) -> f32 {
-    f32::from(u16::try_from(dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI
+pub(crate) fn scale_of(dpi: Dpi) -> f32 {
+    to_f32_dpi(dpi.value()) / STANDARD_DPI
 }
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Pill");

@@ -1,20 +1,20 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use refined_windows_core::dock::AppId;
 use refined_windows_core::media::Artwork;
 use refined_windows_core::notifications::{Notification, NotificationId, NotifyingApp};
 use refined_windows_core::time::Timestamp;
+use refined_windows_shell::start_com_thread;
 use windows::Foundation::DateTime;
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 use windows::Win32::Foundation::E_ACCESSDENIED;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::COINIT_MULTITHREADED;
 use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
 use windows::core::Result;
 
@@ -106,19 +106,10 @@ impl NotificationWatcher {
     pub(crate) fn start(on_change: impl Fn() + Send + 'static) -> Option<Self> {
         let (requests, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();
-        thread::Builder::new()
-            .name("notifications".to_owned())
-            .spawn(move || {
-                // SAFETY: COM is initialized once for this thread and uninitialized below, after
-                // every object used here has been dropped.
-                let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-                serve(&inbox, &outbox, on_change);
-                if initialized {
-                    // SAFETY: pairs with the successful CoInitializeEx above on this thread.
-                    unsafe { CoUninitialize() };
-                }
-            })
-            .ok()?;
+        start_com_thread("notifications", COINIT_MULTITHREADED, move || {
+            serve(&inbox, &outbox, on_change);
+        })
+        .ok()?;
         Some(Self {
             requests,
             answers,

@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
 
 use refined_windows_core::media::Artwork;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use refined_windows_shell::start_com_thread;
+use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 
 use crate::app_icons;
 use crate::app_search::sort_by_name;
@@ -53,8 +53,14 @@ impl StartLoader {
         let (outbox, loaded) = mpsc::channel();
         let answers = Answers { outbox, on_loaded };
         let found = answers.clone();
-        start_with_com("start-loader", move || load_all(&inbox, &answers))?;
-        start_with_com("start-search", move || search_all(&texts, &found))?;
+        start_com_thread("start-loader", COINIT_APARTMENTTHREADED, move || {
+            load_all(&inbox, &answers);
+        })
+        .ok()?;
+        start_com_thread("start-search", COINIT_APARTMENTTHREADED, move || {
+            search_all(&texts, &found);
+        })
+        .ok()?;
         Some(Self {
             requests,
             searches,
@@ -90,23 +96,6 @@ impl<F: Fn()> Answers<F> {
         }
         sent
     }
-}
-
-fn start_with_com(name: &str, work: impl FnOnce() + Send + 'static) -> Option<()> {
-    thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(move || {
-            // SAFETY: COM is initialized once for this thread and uninitialized below, after
-            // every COM object used here has been dropped.
-            let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-            work();
-            if initialized {
-                // SAFETY: pairs with the successful CoInitializeEx above on this thread.
-                unsafe { CoUninitialize() };
-            }
-        })
-        .ok()
-        .map(drop)
 }
 
 fn load_all(inbox: &Receiver<StartRequest>, answers: &Answers<impl Fn()>) {
@@ -193,6 +182,7 @@ mod tests {
 mod on_this_computer {
     use super::*;
     use std::time::Instant;
+    use windows::Win32::System::Com::CoInitializeEx;
 
     #[test]
     #[ignore = "reads the apps and the files of this computer"]

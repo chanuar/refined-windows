@@ -1,10 +1,10 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use refined_windows_core::tray::TrayGesture;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use refined_windows_shell::start_com_thread;
+use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
 use crate::taskbar_automation::{ActionOutcome, SystemButton, TaskbarAutomation, TaskbarButton};
 use crate::tray_items::{TrayItem, TrayScanner, area_of_icon};
@@ -74,21 +74,12 @@ impl TaskbarReader {
         let latest = Arc::new(Mutex::new(Arc::default()));
         let published = Arc::clone(&latest);
         let (complaints, unanswered) = mpsc::channel();
-        thread::Builder::new()
-            .name("taskbar-reader".to_owned())
-            .spawn(move || {
-                // SAFETY: COM is initialized once for this thread and uninitialized below, after
-                // every COM object used here has been dropped.
-                let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-                if let Ok(automation) = TaskbarAutomation::new() {
-                    Worker::new(automation, published, complaints, on_change).run(&inbox);
-                }
-                if initialized {
-                    // SAFETY: pairs with the successful CoInitializeEx above on this thread.
-                    unsafe { CoUninitialize() };
-                }
-            })
-            .ok()?;
+        start_com_thread("taskbar-reader", COINIT_MULTITHREADED, move || {
+            if let Ok(automation) = TaskbarAutomation::new() {
+                Worker::new(automation, published, complaints, on_change).run(&inbox);
+            }
+        })
+        .ok()?;
         Some(Self {
             requests,
             latest,
@@ -342,6 +333,7 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Com::CoInitializeEx;
 
     const SECOND: Duration = Duration::from_secs(1);
 
@@ -509,7 +501,7 @@ mod tests {
     #[ignore = "reads the taskbar of this machine for more than a minute"]
     fn reports_the_tray_the_badges_and_their_cost() {
         const REPEATS: u32 = 50;
-        thread::spawn(|| {
+        std::thread::spawn(|| {
             // SAFETY: this thread enters the multithreaded apartment once and ends right after.
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
             let automation = TaskbarAutomation::new().unwrap();
@@ -540,7 +532,7 @@ mod tests {
         .join()
         .unwrap();
         print_cost("30 s without the reader", || {
-            thread::sleep(Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(30));
         });
         let (sender, changes) = mpsc::channel();
         let reader = TaskbarReader::start(move || {
@@ -550,10 +542,12 @@ mod tests {
         reader.set_visible(true);
         changes.recv_timeout(Duration::from_secs(5)).unwrap();
         print_cost("30 s with the reader", || {
-            thread::sleep(Duration::from_secs(30));
+            std::thread::sleep(Duration::from_secs(30));
         });
         reader.set_visible(false);
-        print_cost("10 s hidden", || thread::sleep(Duration::from_secs(10)));
+        print_cost("10 s hidden", || {
+            std::thread::sleep(Duration::from_secs(10));
+        });
         println!(
             "{} tray items, {} more changes",
             reader.latest().tray.len(),

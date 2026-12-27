@@ -1,10 +1,11 @@
 use std::path::Path;
-use std::thread;
 
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::com_thread::start_com_thread;
 
 const THREAD_NAME: &str = "launch";
 
@@ -12,20 +13,11 @@ const THREAD_NAME: &str = "launch";
 /// not wait for it. Windows grants the foreground to the process that got the last click, not to
 /// one of its threads, so what is launched may still come to the front.
 pub fn launch(target: impl FnOnce() -> Option<String> + Send + 'static) {
-    let _started = thread::Builder::new()
-        .name(THREAD_NAME.to_owned())
-        .spawn(move || {
-            // SAFETY: COM is initialized once for this thread and uninitialized below, after
-            // every COM object used here has been dropped.
-            let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-            if let Some(target) = target() {
-                open(&target);
-            }
-            if initialized {
-                // SAFETY: pairs with the successful CoInitializeEx above on this thread.
-                unsafe { CoUninitialize() };
-            }
-        });
+    let _started = start_com_thread(THREAD_NAME, COINIT_APARTMENTTHREADED, move || {
+        if let Some(target) = target() {
+            open(&target);
+        }
+    });
 }
 
 pub(crate) fn launch_in_browser(url: &str) {

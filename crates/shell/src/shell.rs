@@ -61,12 +61,12 @@ use crate::control::{
 use crate::deferred;
 use crate::event_hook::EventHook;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
-use crate::glass::{Glass, PillShape, STANDARD_DPI};
+use crate::glass::{Glass, PillShape};
 use crate::launch::launch_in_browser;
 use crate::notifier::{Notifier, WM_WAKE};
 use crate::panel_visual::animations_enabled;
 use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow, room_for_panels};
-use crate::pill_window::PillWindow;
+use crate::pill_window::{PillWindow, scale_of};
 use crate::power_events;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::{FadeStep, PreviewWindow};
@@ -1928,10 +1928,6 @@ fn ask(control: HWND, message: u32) -> bool {
 )]
 pub(crate) fn dips_to_whole(dips: f32) -> u32 {
     dips.ceil().max(0.0) as u32
-}
-
-fn scale_of(dpi: Dpi) -> f32 {
-    f32::from(u16::try_from(dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI
 }
 
 #[expect(

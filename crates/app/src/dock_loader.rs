@@ -1,9 +1,9 @@
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
 
 use refined_windows_core::dock::{AppId, WindowId};
 use refined_windows_core::media::Artwork;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use refined_windows_shell::start_com_thread;
+use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 
 use crate::app_icons;
 use crate::app_names;
@@ -39,24 +39,15 @@ impl DockLoader {
     pub(crate) fn start(on_loaded: impl Fn() + Send + 'static) -> Option<Self> {
         let (requests, inbox) = mpsc::channel::<Request>();
         let (outbox, loaded) = mpsc::channel();
-        thread::Builder::new()
-            .name("dock-loader".to_owned())
-            .spawn(move || {
-                // SAFETY: COM is initialized once for this thread and uninitialized below, after
-                // every COM object used here has been dropped.
-                let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-                for request in inbox {
-                    if outbox.send(load(request)).is_err() {
-                        break;
-                    }
-                    on_loaded();
+        start_com_thread("dock-loader", COINIT_APARTMENTTHREADED, move || {
+            for request in inbox {
+                if outbox.send(load(request)).is_err() {
+                    break;
                 }
-                if initialized {
-                    // SAFETY: pairs with the successful CoInitializeEx above on this thread.
-                    unsafe { CoUninitialize() };
-                }
-            })
-            .ok()?;
+                on_loaded();
+            }
+        })
+        .ok()?;
         Some(Self { requests, loaded })
     }
 

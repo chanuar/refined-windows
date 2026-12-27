@@ -30,132 +30,88 @@ pub trait Presenter {
 
     fn window_names(&self) -> WindowNames;
 
-    fn panel(&mut self, _pill: usize, _metrics: &dyn TextMetrics) -> Option<Scene> {
-        None
-    }
+    fn panel(&mut self, pill: usize, metrics: &dyn TextMetrics) -> Option<Scene>;
 
-    fn settings(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
-        None
-    }
+    fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene>;
 
     /// `room` is the height there is above the bar.
-    fn clock_panel(&mut self, _metrics: &dyn TextMetrics, _room: f32) -> Option<Scene> {
-        None
-    }
+    fn clock_panel(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<Scene>;
 
     /// The keyboard moved to something of the open panel, which may be out of sight.
-    fn focused(&mut self, _action: &Action) {}
+    fn focused(&mut self, action: &Action);
 
-    fn tray(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
-        None
-    }
+    fn tray(&mut self, metrics: &dyn TextMetrics) -> Option<Scene>;
 
-    fn sound(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
-        None
-    }
+    fn sound(&mut self, metrics: &dyn TextMetrics) -> Option<Scene>;
 
-    fn sound_panel_shown(&mut self, _shown: bool) {}
+    fn sound_panel_shown(&mut self, shown: bool);
 
-    fn connections(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
-        None
-    }
+    fn connections(&mut self, metrics: &dyn TextMetrics) -> Option<Scene>;
 
-    fn connections_panel_shown(&mut self, _shown: bool) {}
+    fn connections_panel_shown(&mut self, shown: bool);
 
-    fn has_start_menu(&self) -> bool {
-        false
-    }
+    fn has_start_menu(&self) -> bool;
 
     /// `room` is the height there is above the bar.
-    fn start_menu(&mut self, _metrics: &dyn TextMetrics, _room: f32) -> Option<Scene> {
-        None
-    }
+    fn start_menu(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<Scene>;
 
-    fn start_menu_shown(&mut self, _shown: bool) {}
+    fn start_menu_shown(&mut self, shown: bool);
 
-    fn typed(&mut self, _edit: &TextEdit) {}
+    fn typed(&mut self, edit: &TextEdit);
 
     /// Whether there was a step to undo before leaving the Start menu.
-    fn step_back_in_start(&mut self) -> bool {
-        false
-    }
+    fn step_back_in_start(&mut self) -> bool;
 
-    fn shown_changed(&mut self, _shown: bool) {}
+    fn shown_changed(&mut self, shown: bool);
 
     /// A pill without anything to show yet counts as in sight when its bar is.
-    fn pills_in_sight(&mut self, _bar_in_sight: bool, _in_sight: &[bool]) {}
+    fn pills_in_sight(&mut self, bar_in_sight: bool, in_sight: &[bool]);
 
-    fn clock_changed(&mut self) {}
+    fn clock_changed(&mut self);
 
     /// Whether something drawn depends on what changed.
-    fn windows_settings_changed(&mut self) -> bool {
-        false
-    }
+    fn windows_settings_changed(&mut self) -> bool;
 
-    fn act(&mut self, _action: &Action) {}
+    fn act(&mut self, action: &Action);
 
-    fn take_cards(&mut self, _metrics: &dyn TextMetrics) -> Vec<PillView> {
-        Vec::new()
-    }
+    fn take_cards(&mut self, metrics: &dyn TextMetrics) -> Vec<PillView>;
 
-    fn tick(&self) -> Option<Duration> {
-        None
-    }
+    fn tick(&self) -> Option<Duration>;
 
-    fn color_mode_changed(&mut self, _mode: ColorMode) {}
+    fn color_mode_changed(&mut self, mode: ColorMode);
 
-    fn hotkey_recording(&mut self, _recording: bool) {}
+    fn hotkey_recording(&mut self, recording: bool);
 
-    fn panel_opened(&mut self, _pill: Option<usize>, _elapsed: Duration) {}
+    fn panel_opened(&mut self, pill: Option<usize>, elapsed: Duration);
 
-    fn panel_closed(&mut self) {}
+    fn panel_closed(&mut self);
 
-    fn hotkey_changed(&mut self, _hotkey: Hotkey, _registered: bool) {}
+    fn hotkey_changed(&mut self, hotkey: Hotkey, registered: bool);
 
-    fn space_action(&self, _pill: usize) -> Option<Action> {
-        None
-    }
+    fn space_action(&self, pill: usize) -> Option<Action>;
 
-    fn own_taskbar(&mut self) -> bool {
-        false
-    }
+    fn own_taskbar(&mut self) -> bool;
 
-    fn taskbar_islands(&self) -> bool {
-        false
-    }
+    fn taskbar_islands(&self) -> bool;
 
-    fn dock_outdated(&self) -> bool {
-        false
-    }
+    fn dock_outdated(&self) -> bool;
 
     fn docks(
         &mut self,
-        _metrics: &dyn TextMetrics,
-        _flashing: &[u64],
-        _spaces: &[DockSpace],
-    ) -> Vec<PillView> {
-        Vec::new()
-    }
+        metrics: &dyn TextMetrics,
+        flashing: &[u64],
+        spaces: &[DockSpace],
+    ) -> Vec<PillView>;
 
-    fn dock_preview(&mut self, _dock: usize, _point: Point) -> Option<DockPreview> {
-        None
-    }
+    fn dock_preview(&mut self, dock: usize, point: Point) -> Option<DockPreview>;
 
-    fn dock_menu(&mut self, _dock: usize, _point: Point) -> Option<DockMenu> {
-        None
-    }
+    fn dock_menu(&mut self, dock: usize, point: Point) -> Option<DockMenu>;
 
-    fn band_menu(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
-        None
-    }
+    fn band_menu(&mut self, metrics: &dyn TextMetrics) -> Option<Scene>;
 
-    fn dock_new_window(&mut self, _dock: usize, _point: Point) -> Option<Action> {
-        None
-    }
+    fn dock_new_window(&mut self, dock: usize, point: Point) -> Option<Action>;
 
-    fn status(&mut self, _metrics: &dyn TextMetrics) -> Option<PillView> {
-        None
-    }
+    fn status(&mut self, metrics: &dyn TextMetrics) -> Option<PillView>;
 }
 
 pub struct Pills<'a> {
