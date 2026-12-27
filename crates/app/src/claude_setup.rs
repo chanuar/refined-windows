@@ -11,7 +11,8 @@ use serde_json::{Map, Value};
 use windows::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows::core::HSTRING;
 
-use crate::{durable_file, paths, statusline};
+use crate::toast::{self, Popup};
+use crate::{durable_file, paths, statusline, terminal};
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
 const BACKUP_SUFFIX: &str = ".refined-windows-backup";
@@ -153,17 +154,26 @@ struct PreviousRecord {
 fn report(outcome: Result<&str, SetupError>) -> ExitCode {
     match outcome {
         Ok(message) => {
-            let _ = writeln!(io::stdout().lock(), "{message}");
+            if terminal::print(message).is_err() {
+                show_as_toast(message.to_owned());
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "No se pudo cambiar la configuración de Claude Code: {error}."
-            );
+            let message = format!("No se pudo cambiar la configuración de Claude Code: {error}.");
+            if terminal::print_error(&message).is_err() {
+                show_as_toast(message);
+            }
             ExitCode::FAILURE
         }
     }
+}
+
+fn show_as_toast(message: String) {
+    let _shown = std::thread::spawn(move || {
+        toast::show_message("Línea de estado de Claude Code", &message, Popup::Shown)
+    })
+    .join();
 }
 
 fn locations() -> Result<Locations, SetupError> {
