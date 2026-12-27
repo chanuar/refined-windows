@@ -404,11 +404,12 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn unpin(&mut self, app: &AppId) {
-        let Some(launch) = self.dock.pinned_launch(app) else {
+        let launches = self.dock.pinned_launches(app);
+        if launches.is_empty() {
             return;
-        };
+        }
         if let Some(pins) = self.settings.pinned_apps.as_mut() {
-            pins.retain(|pin| *pin != launch);
+            pins.retain(|pin| !launches.contains(pin));
         }
         self.save_pins();
     }

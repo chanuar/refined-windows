@@ -26,6 +26,18 @@ pub(crate) struct PinnedApp {
     arguments: String,
 }
 
+#[cfg(test)]
+impl PinnedApp {
+    pub(crate) fn for_tests(app: AppId, launch: &str, source: AppSource) -> Self {
+        Self {
+            app,
+            launch: launch.to_owned(),
+            source,
+            arguments: String::new(),
+        }
+    }
+}
+
 pub(crate) fn windows_pins() -> Vec<String> {
     let Some(folder) =
         std::env::var_os("APPDATA").map(|data| PathBuf::from(data).join(WINDOWS_PINS))
