@@ -16,10 +16,13 @@ env:
 jobs:
   package:
     runs-on: windows-latest
-    permissions:
-      contents: write
+    outputs:
+      name: ${{ steps.package.outputs.name }}
+      version: ${{ steps.package.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - run: rustup toolchain install
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
@@ -44,18 +47,31 @@ jobs:
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
           "name=$name" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.package.outputs.name }}
           path: |
             ${{ steps.package.outputs.name }}.zip
             ${{ steps.package.outputs.name }}.zip.sha256
+
+  draft:
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.package.outputs.name }}
       - name: Draft release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NAME: ${{ needs.package.outputs.name }}
+          VERSION: ${{ needs.package.outputs.version }}
         run: >
-          gh release create $env:GITHUB_REF_NAME --draft --verify-tag
-          --title "Refined Windows ${{ steps.package.outputs.version }}"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag
+          --title "Refined Windows $VERSION"
           --generate-notes
-          ${{ steps.package.outputs.name }}.zip ${{ steps.package.outputs.name }}.zip.sha256
+          "$NAME.zip" "$NAME.zip.sha256"
