@@ -203,11 +203,11 @@ impl Session {
 
     pub(crate) fn set_percent(&self, percent: u8) {
         // SAFETY: the session volume is live and no event context is given.
-        let _set = unsafe {
+        let set = unsafe {
             self.volume
                 .SetMasterVolume(level_of(percent), std::ptr::null())
         };
-        if percent > 0 {
+        if set.is_ok() && percent > 0 {
             // SAFETY: as above.
             let _unmuted = unsafe { self.volume.SetMute(false, std::ptr::null()) };
         }
@@ -233,11 +233,11 @@ impl MainVolume {
 
     pub(crate) fn set_percent(&self, percent: u8) {
         // SAFETY: the endpoint is live and no event context is given.
-        let _set = unsafe {
+        let set = unsafe {
             self.endpoint
                 .SetMasterVolumeLevelScalar(level_of(percent), std::ptr::null())
         };
-        if percent > 0 {
+        if set.is_ok() && percent > 0 {
             self.set_muted(false);
         }
     }
