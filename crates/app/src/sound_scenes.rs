@@ -1,35 +1,29 @@
 use refined_windows_core::accessibility::Label;
 use refined_windows_core::dock::DockCommand;
-use refined_windows_core::scene::{
-    Action, Area, HitArea, Point, Scene, Shape, TextMetrics, TextStyle, Weight,
-};
-use refined_windows_core::slider::{Level, Slider};
+use refined_windows_core::scene::{Action, Area, HitArea, Scene, Shape, TextMetrics, Weight};
+use refined_windows_core::slider::Level;
 use refined_windows_core::sound::SoundCommand;
 
 use crate::audio::{OutputKind, Volume};
 use crate::format;
 use crate::language::Locale;
+use crate::panel_rows::{
+    BUTTON_SIZE, GAP, GLYPH_SIZE, KNOB_RADIUS, ROW_HEIGHT, ROW_INSET, SECTION_GAP, draw_link,
+    draw_slider, glyph_in, row_area, start_section, text_in_row,
+};
 use crate::panel_scenes::Column;
 use crate::sound::{AppVolume, Output, SoundReading};
-use crate::theme::{Palette, dimmed, icon_style, style};
+use crate::theme::{Palette, dimmed, style};
 
 const PANEL_WIDTH: f32 = 360.0;
 const PADDING_X: f32 = 22.0;
 const PADDING_TOP: f32 = 20.0;
 const PADDING_BOTTOM: f32 = 14.0;
-const ROW_INSET: f32 = 8.0;
-const SECTION_GAP: f32 = 12.0;
-const BAR_HEIGHT: f32 = 6.0;
-const KNOB_RADIUS: f32 = 8.0;
 const APP_KNOB_RADIUS: f32 = 6.0;
-const BUTTON_SIZE: f32 = 32.0;
-const GLYPH_SIZE: f32 = 16.0;
-const ROW_HEIGHT: f32 = 34.0;
 const APP_ROW_HEIGHT: f32 = 48.0;
 const APP_ICON_SIZE: f32 = 24.0;
 const APP_NAME_HEIGHT: f32 = 20.0;
 const PERCENT_WIDTH: f32 = 64.0;
-const GAP: f32 = 12.0;
 const MOST_APPS: usize = 6;
 const MUTED: char = '\u{E74F}';
 const LEVELS: [char; 4] = ['\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}'];
@@ -37,7 +31,6 @@ const SPEAKERS: char = '\u{E7F5}';
 const HEADPHONES: char = '\u{E7F6}';
 const HEADSET: char = '\u{E95B}';
 const SCREEN: char = '\u{E7F4}';
-const OPENS: char = '\u{E76C}';
 
 pub(crate) const fn volume_glyph(volume: Volume) -> char {
     if volume.muted {
@@ -80,17 +73,12 @@ pub(crate) fn sound_panel(
     start_section(&mut column, locale.pick("Aplicaciones", "Apps"));
     draw_apps(&mut column, &reading.apps, locale);
     column.gap(4.0);
-    draw_settings_link(&mut column, locale);
+    draw_link(
+        &mut column,
+        locale.pick("Ajustes de sonido de Windows", "Windows sound settings"),
+        Action::Dock(DockCommand::OpenSoundSettings),
+    );
     column.into_scene(PANEL_WIDTH, PADDING_BOTTOM)
-}
-
-fn start_section(column: &mut Column<'_>, title: &str) {
-    let palette = column.palette;
-    column.gap(SECTION_GAP);
-    column.divider();
-    column.gap(SECTION_GAP);
-    column.line(title, style(12.0, Weight::Semibold, palette.secondary()));
-    column.gap(4.0);
 }
 
 fn draw_main_volume(column: &mut Column<'_>, main: Volume, locale: Locale) {
@@ -105,7 +93,7 @@ fn draw_main_volume(column: &mut Column<'_>, main: Volume, locale: Locale) {
     column.gap(2.0);
     let top = column.y;
     let button = Area::new(column.left - ROW_INSET, top, BUTTON_SIZE, BUTTON_SIZE);
-    glyph_in(column, volume_glyph(main), button);
+    glyph_in(column, volume_glyph(main), button, palette.text());
     column.labels.push(Label {
         area: button,
         text: locale.pick("Silenciar", "Mute").to_owned(),
@@ -119,7 +107,8 @@ fn draw_main_volume(column: &mut Column<'_>, main: Volume, locale: Locale) {
     draw_slider(
         column,
         Level::MainVolume,
-        main,
+        main.percent,
+        dimmed(palette.mint, main.muted),
         Area::new(left, top, column.right - left, BUTTON_SIZE),
         KNOB_RADIUS,
         name.to_owned(),
@@ -127,58 +116,11 @@ fn draw_main_volume(column: &mut Column<'_>, main: Volume, locale: Locale) {
     column.y = top + BUTTON_SIZE;
 }
 
-fn draw_slider(
-    column: &mut Column<'_>,
-    level: Level,
-    volume: Volume,
-    area: Area,
-    knob: f32,
-    spoken_name: String,
-) {
-    let palette = column.palette;
-    let track = Area::new(
-        area.left + knob,
-        area.top + (area.height - BAR_HEIGHT) / 2.0,
-        area.width - knob * 2.0,
-        BAR_HEIGHT,
-    );
-    let knob_x = track.left + track.width * f32::from(volume.percent) / 100.0;
-    let bar = Area::new(area.left, track.top, area.width, BAR_HEIGHT);
-    let filled = if volume.percent == 0 {
-        0.0
-    } else {
-        (knob_x - area.left) / area.width
-    };
-    column.bar_at(bar, filled, dimmed(palette.mint, volume.muted));
-    column.shapes.push(Shape::Circle {
-        center: Point {
-            x: knob_x,
-            y: area.top + area.height / 2.0,
-        },
-        radius: knob,
-        fill: palette.text().with_alpha(u8::MAX),
-    });
-    column.labels.push(Label {
-        area,
-        text: spoken_name,
-        checked: None,
-    });
-    column.hits.push(HitArea {
-        area,
-        action: Action::Slide(level.clone()),
-    });
-    column.sliders.push(Slider {
-        level,
-        track,
-        percent: volume.percent,
-    });
-}
-
 fn draw_output(column: &mut Column<'_>, output: &Output, locale: Locale) {
     let palette = column.palette;
     let top = column.y;
     let icon = Area::new(column.left, top, GLYPH_SIZE, ROW_HEIGHT);
-    glyph_in(column, output_glyph(output.kind), icon);
+    glyph_in(column, output_glyph(output.kind), icon, palette.text());
     let mark_style = style(12.0, Weight::Semibold, palette.mint);
     let mark = locale.pick("En uso", "In use");
     let mark_width = if output.in_use {
@@ -277,70 +219,13 @@ fn draw_app(column: &mut Column<'_>, app: &AppVolume, locale: Locale) {
     draw_slider(
         column,
         Level::AppVolume(app.key.clone()),
-        app.volume,
+        app.volume.percent,
+        dimmed(palette.mint, app.volume.muted),
         slider,
         APP_KNOB_RADIUS,
         format!("{} {}", locale.pick("Volumen de", "Volume of"), app.name),
     );
     column.y = top + APP_ROW_HEIGHT;
-}
-
-fn draw_settings_link(column: &mut Column<'_>, locale: Locale) {
-    let top = column.y;
-    let color = column.palette.secondary();
-    let arrow = icon_style(11.0, color);
-    let arrow_text = OPENS.to_string();
-    let width = column.measure(&arrow_text, arrow).width;
-    text_in_row(column, &arrow_text, arrow, column.right - width, width, top);
-    text_in_row(
-        column,
-        locale.pick("Ajustes de sonido de Windows", "Windows sound settings"),
-        style(13.0, Weight::Regular, color),
-        column.left,
-        column.width() - width - GAP,
-        top,
-    );
-    column.hits.push(HitArea {
-        area: row_area(column, top, ROW_HEIGHT),
-        action: Action::Dock(DockCommand::OpenSoundSettings),
-    });
-    column.y = top + ROW_HEIGHT;
-}
-
-fn row_area(column: &Column<'_>, top: f32, height: f32) -> Area {
-    Area::new(
-        column.left - ROW_INSET,
-        top,
-        column.width() + ROW_INSET * 2.0,
-        height,
-    )
-}
-
-fn text_in_row(
-    column: &mut Column<'_>,
-    text: &str,
-    style: TextStyle,
-    left: f32,
-    room: f32,
-    top: f32,
-) {
-    column.y = top + (ROW_HEIGHT - column.measure(text, style).height) / 2.0;
-    column.text_at(text, style, left, Some(room.ceil()));
-}
-
-fn glyph_in(column: &mut Column<'_>, glyph: char, area: Area) {
-    let style = icon_style(GLYPH_SIZE, column.palette.text());
-    let text = glyph.to_string();
-    let size = column.measure(&text, style);
-    column.shapes.push(Shape::Text {
-        origin: Point {
-            x: area.left + (area.width - size.width) / 2.0,
-            y: area.top + (area.height - size.height) / 2.0,
-        },
-        text,
-        style,
-        max_width: None,
-    });
 }
 
 const fn output_glyph(kind: OutputKind) -> char {
