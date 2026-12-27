@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "refined-windows"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "refined-windows-core",
  "refined-windows-net",
@@ -77,11 +77,11 @@ dependencies = [
 
 [[package]]
 name = "refined-windows-core"
-version = "0.4.1"
+version = "0.5.0"
 
 [[package]]
 name = "refined-windows-net"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "refined-windows-core",
  "refined-windows-sources",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "refined-windows-shell"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "refined-windows-core",
  "windows",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "refined-windows-sources"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "refined-windows-core",
  "serde",
