@@ -10,6 +10,7 @@ use windows::core::{PCWSTR, w};
 use refined_windows_core::autohide::docked_at_bottom;
 use refined_windows_core::layout::{Dpi, Rect};
 
+use crate::hidden_icons::reveal_hidden_icons;
 use crate::win32::{class_of, monitor_rect, rect_from_win32};
 
 const PRIMARY_CLASS: &str = "Shell_TrayWnd";
@@ -154,6 +155,7 @@ pub fn restore_windows_taskbar() -> bool {
 }
 
 pub(crate) fn show(window: HWND) {
+    reveal_hidden_icons();
     // SAFETY: ShowWindow only acts on the handle; a stale one makes it fail.
     let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
 }
