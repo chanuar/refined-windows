@@ -169,6 +169,7 @@ const SHELL_RUDE_APP_ACTIVATED: usize = 0x8004;
 const SHELL_FLASH: usize = 0x8006;
 const MIN_TICK_MS: u32 = 250;
 const TICKS_PER_DOCK_CHECK: u32 = 5;
+const MAIN_DOCK: usize = 0;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
 const HOTKEY_ID: usize = 1;
@@ -233,8 +234,11 @@ struct State {
 impl State {
     fn relayout(&mut self) {
         self.glass.set_text_percent(appearance::text_percent());
-        self.refresh_color_mode();
+        let recolored = self.refresh_color_mode();
         self.lay_out_pills();
+        if recolored {
+            self.refresh_panel();
+        }
         self.keep_drag_in_step();
         self.schedule_tick();
     }
@@ -294,10 +298,26 @@ impl State {
     }
 
     fn lay_out_pills(&mut self) {
+        let placed = self.place_everything();
+        let in_sight: Vec<bool> = self
+            .views
+            .iter()
+            .enumerate()
+            .map(|(pill, view)| {
+                placed.as_ref().is_some_and(|rects| {
+                    view.is_none() || rects.get(pill).is_some_and(Option::is_some)
+                })
+            })
+            .collect();
+        self.presenter.pills_in_sight(&in_sight);
+    }
+
+    fn place_everything(&mut self) -> Option<Vec<Option<Rect>>> {
         let Some(band) = self.band() else {
-            self.hide_everything();
+            self.hide_preview();
+            self.hide_main_bar();
             self.secondaries.iter_mut().for_each(SecondaryBand::hide);
-            return;
+            return None;
         };
         let own_taskbar = self.presenter.own_taskbar();
         let attach = self.owner != Some(band.window)
@@ -315,16 +335,20 @@ impl State {
         self.refresh_look();
         self.lay_out_secondaries();
         if self.fullscreen {
-            self.close_panel();
+            if self.panel_is_on(band.monitor) {
+                self.close_panel();
+            }
             self.cards.clear();
-            self.hide_everything();
+            self.hide_main_preview();
+            self.hide_main_bar();
             self.hide_for_fullscreen();
-            return;
+            return None;
         }
         if self.out_of_sight(band) {
-            self.hide_everything();
+            self.hide_main_preview();
+            self.hide_main_bar();
             self.place_edge_trigger(band);
-            return;
+            return None;
         }
         let placements = self.placements(band.rect, band.dpi);
         if let Some(band_window) = self.band_window.as_mut() {
@@ -335,9 +359,9 @@ impl State {
                 dividers_between(&placements),
             );
         }
-        for (pill, rect) in self.pills.iter_mut().zip(placements) {
+        for (pill, rect) in self.pills.iter_mut().zip(&placements) {
             match rect {
-                Some(rect) => pill.show_at(&self.glass, rect, band.dpi),
+                Some(rect) => pill.show_at(&self.glass, *rect, band.dpi),
                 None => pill.hide(),
             }
         }
@@ -347,6 +371,13 @@ impl State {
         if let Some(content) = reopen {
             self.open_panel(content);
         }
+        Some(placements)
+    }
+
+    fn panel_is_on(&self, monitor: Rect) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|panel| panel.anchor.band.overlaps(monitor))
     }
 
     fn lay_out_secondaries(&mut self) {
@@ -888,8 +919,16 @@ impl State {
         }
     }
 
-    fn hide_everything(&mut self) {
-        self.hide_preview();
+    fn hide_main_preview(&mut self) {
+        if self
+            .preview_source
+            .is_none_or(|(dock, _)| dock == MAIN_DOCK)
+        {
+            self.hide_preview();
+        }
+    }
+
+    fn hide_main_bar(&mut self) {
         if let Some(status) = self.status.as_mut() {
             status.hide();
         }
@@ -1007,17 +1046,18 @@ impl State {
         !changed.is_empty()
     }
 
-    fn refresh_color_mode(&mut self) {
+    fn refresh_color_mode(&mut self) -> bool {
         let mode = appearance::color_mode();
         let previous = self.color_mode.replace(mode);
         if previous == Some(mode) {
-            return;
+            return false;
         }
         let _applied = self.glass.set_mode(mode);
         self.presenter.color_mode_changed(mode);
         if previous.is_some() {
             self.repaint_in_new_colors();
         }
+        previous.is_some()
     }
 
     fn repaint_in_new_colors(&mut self) {
@@ -1038,7 +1078,6 @@ impl State {
         self.refresh_views();
         self.refresh_dock();
         self.refresh_status();
-        self.refresh_panel();
     }
 
     fn pill_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
