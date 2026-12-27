@@ -18,13 +18,28 @@ pub(crate) struct JobObject(HANDLE);
 unsafe impl Send for JobObject {}
 
 impl JobObject {
-    pub(crate) fn holding(child: &Child) -> Result<Self> {
-        // SAFETY: an unnamed job with default security needs no pointers.
-        let job = Self(unsafe { CreateJobObjectW(None, PCWSTR::null()) }?);
-        job.let_children_leave()?;
-        // SAFETY: the job was just created and `child` keeps its process handle open.
-        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }?;
+    /// Git Bash starts its programs outside a job that lets them leave.
+    fn closed(child: &Child) -> Result<Self> {
+        let job = Self::new()?;
+        job.hold(child)?;
         Ok(job)
+    }
+
+    fn open(child: &Child) -> Result<Self> {
+        let job = Self::new()?;
+        job.let_children_leave()?;
+        job.hold(child)?;
+        Ok(job)
+    }
+
+    fn new() -> Result<Self> {
+        // SAFETY: an unnamed job with default security needs no pointers.
+        unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map(Self)
+    }
+
+    fn hold(&self, child: &Child) -> Result<()> {
+        // SAFETY: the job handle is open and `child` keeps its process handle open.
+        unsafe { AssignProcessToJobObject(self.0, HANDLE(child.as_raw_handle())) }
     }
 
     fn let_children_leave(&self) -> Result<()> {
@@ -59,7 +74,12 @@ impl Drop for JobObject {
 }
 
 pub(crate) fn tree_of(child: &Child) -> Option<Box<dyn ProcessTree>> {
-    let job = JobObject::holding(child).ok()?;
+    let job = JobObject::open(child).ok()?;
+    Some(Box::new(job))
+}
+
+pub(crate) fn closed_tree_of(child: &Child) -> Option<Box<dyn ProcessTree>> {
+    let job = JobObject::closed(child).ok()?;
     Some(Box::new(job))
 }
 

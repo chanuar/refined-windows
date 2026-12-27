@@ -19,6 +19,8 @@ const MAX_PREVIOUS_OUTPUT_BYTES: u64 = 64 * 1024;
 const PREVIOUS_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Set for the previous command, which could run this same program again without an end.
+const ALREADY_RUNNING: &str = "REFINED_WINDOWS_STATUSLINE";
 
 pub(crate) fn run() -> ExitCode {
     let Some(input) = read_capped(io::stdin().lock()) else {
@@ -29,9 +31,10 @@ pub(crate) fn run() -> ExitCode {
     if let (Some(limits), Some(folder)) = (limits, &data_folder) {
         save(folder, limits);
     }
+    let runs_itself = std::env::var_os(ALREADY_RUNNING).is_some();
     let previous = data_folder
-        .as_deref()
-        .and_then(claude_setup::previous_command)
+        .filter(|_| !runs_itself)
+        .and_then(|_| claude_setup::previous_command())
         .map(|command_line| previous_command_process(&command_line));
     let output = output_to_print(previous, &input, limits.as_ref(), PREVIOUS_COMMAND_TIMEOUT);
     if let Some(output) = output {
@@ -91,7 +94,7 @@ pub(crate) fn git_bash() -> Option<PathBuf> {
     let configured = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from);
     let search_path = std::env::var_os("PATH").unwrap_or_default();
     let beside_git = std::env::split_paths(&search_path)
-        .filter(|folder| folder.join("git.exe").is_file())
+        .filter(|folder| folder.is_absolute() && folder.join("git.exe").is_file())
         .flat_map(|folder| {
             [
                 folder.join("../bin/bash.exe"),
@@ -113,9 +116,10 @@ fn previous_output(mut command: Command, input: &[u8], timeout: Duration) -> Opt
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
+        .env(ALREADY_RUNNING, "1")
         .spawn()
         .ok()?;
-    let tree = process_tree::tree_of(&child);
+    let tree = process_tree::closed_tree_of(&child);
     let output = collect_before_deadline(&mut child, input.to_vec(), Instant::now() + timeout);
     if output.is_none() {
         if let Some(tree) = tree {
@@ -372,6 +376,25 @@ mod tests {
         );
         assert_eq!(output.as_deref(), Some(&b"5h 30%\n"[..]));
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn what_a_slow_bash_command_started_ends_with_it() {
+        let Some(bash) = git_bash() else {
+            return;
+        };
+        let folder =
+            std::env::temp_dir().join(format!("refined-windows-bash-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut command = Command::new(bash);
+        command
+            .args(["-c", "touch started; (sleep 3; touch survived) & wait"])
+            .current_dir(&folder);
+        assert_eq!(previous_output(command, b"", Duration::from_secs(2)), None);
+        assert!(folder.join("started").exists());
+        thread::sleep(Duration::from_secs(3));
+        assert!(!folder.join("survived").exists());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
