@@ -53,6 +53,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
   - `statusLine` stdin JSON: `rate_limits.five_hour` and `rate_limits.seven_day`.
   - The text of `claude -p /usage --output-format json`: lines `Current session:` and `Current week (all models):`, with reset times in local time.
 - `/usage` runs directly, without a shell, with `--tools "" --model haiku` as a second guard and `--strict-mcp-config` so it starts no MCP servers. If its JSON reports `num_turns` or `total_cost_usd` other than 0, the app stops polling `/usage` until restart.
+- `/usage` starts a program of about 150 MB, so while the status line keeps the reading fresh it runs every 15 minutes instead of every 5.
 - When running `/usage` by hand in Git Bash, set `MSYS_NO_PATHCONV=1`. Otherwise it turns into a path and reaches the model as a prompt.
 - Never read `credential_expires_at`.
 - `statusline install` keeps one previous status line per folder of Claude Code. The previous command runs with `REFINED_WINDOWS_STATUSLINE` set so ours can never call itself.
@@ -69,7 +70,8 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
-- While the main bar is out of sight (a fullscreen window or autohide), what starts a program or asks another process waits longer: the limits, the tray icons and the unread counts. They catch up as soon as the bar is back.
+- While the main bar is out of sight (a fullscreen window, autohide or the display off), what starts a program or asks another process waits longer: the limits, the tray icons and the unread counts. They catch up as soon as the bar is back.
+- A few seconds after a panel closes, `SpareMemory` gives back what drawing it left behind. The drawing device runs on the processor, so its caches are memory of the app.
 - An open panel never jumps. When its height changes or `Action::turn` gives a turn, what both scenes share at the top and at the bottom stays whole and the rest fades. Its window keeps the taller size until the panel has shrunk. Without the animations of Windows it changes at once.
 
 ## Contracts: Windows taskbar and tray
