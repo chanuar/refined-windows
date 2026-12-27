@@ -3,6 +3,8 @@ use crate::dock::DockCommand;
 use crate::media::{Artwork, MediaCommand};
 use crate::notifications::NotificationCommand;
 use crate::preferences::Preference;
+use crate::slider::{Level, SMALL_STEP, Slider};
+use crate::sound::SoundCommand;
 use crate::tile::Tile;
 use crate::tray::{TrayCommand, TrayGesture};
 
@@ -189,6 +191,11 @@ pub enum Action {
     ShowNotifications,
     Notifications(NotificationCommand),
     ShowTray,
+    ShowSound,
+    Slide(Level),
+    SetLevel(Level, u8),
+    StepLevel(Level, i8),
+    Sound(SoundCommand),
     Tray(TrayCommand),
     Quit,
     Media(MediaCommand),
@@ -203,6 +210,32 @@ impl Action {
                 ..command.clone()
             })),
             _ => None,
+        }
+    }
+
+    pub const fn on_middle_click(&self) -> Option<Self> {
+        match self {
+            Self::ShowSound => Some(Self::Sound(SoundCommand::ToggleMute)),
+            _ => None,
+        }
+    }
+
+    pub fn on_wheel(&self, notches: i32) -> Option<Self> {
+        let level = match self {
+            Self::ShowSound | Self::Sound(SoundCommand::ToggleMute) => Level::MainVolume,
+            Self::Slide(level) => level.clone(),
+            _ => return None,
+        };
+        let step = i8::try_from(notches * i32::from(SMALL_STEP)).ok()?;
+        (step != 0).then_some(Self::StepLevel(level, step))
+    }
+
+    /// The action of the hit area this one comes from.
+    #[must_use]
+    pub fn control(&self) -> Self {
+        match self {
+            Self::SetLevel(level, _) | Self::StepLevel(level, _) => Self::Slide(level.clone()),
+            other => other.clone(),
         }
     }
 }
@@ -227,6 +260,7 @@ pub struct Scene {
     pub hover_layers: Vec<HoverLayer>,
     pub tiles: Vec<Tile>,
     pub labels: Vec<Label>,
+    pub sliders: Vec<Slider>,
 }
 
 impl Scene {
@@ -238,6 +272,7 @@ impl Scene {
             hover_layers: Vec::new(),
             tiles: Vec::new(),
             labels: Vec::new(),
+            sliders: Vec::new(),
         }
     }
 
@@ -251,6 +286,10 @@ impl Scene {
 
     pub fn hit(&self, point: Point) -> Option<&HitArea> {
         self.hits.iter().find(|hit| hit.area.contains(point))
+    }
+
+    pub fn slider(&self, level: &Level) -> Option<&Slider> {
+        self.sliders.iter().find(|slider| slider.level == *level)
     }
 
     pub fn outermost_hit(&self, point: Point) -> Option<&HitArea> {
@@ -311,6 +350,35 @@ mod tests {
             Some(&Action::OpenUrl("https://example.com/a".to_owned()))
         );
         assert_eq!(scene.hit(Point { x: 150.0, y: 10.0 }), None);
+    }
+
+    #[test]
+    fn the_wheel_and_the_middle_button_change_the_volume_without_opening_it() {
+        assert_eq!(
+            Action::ShowSound.on_wheel(-3),
+            Some(Action::StepLevel(Level::MainVolume, -6))
+        );
+        assert_eq!(Action::ShowSound.on_wheel(0), None);
+        assert_eq!(Action::ShowTray.on_wheel(1), None);
+        assert_eq!(
+            Action::ShowSound.on_middle_click(),
+            Some(Action::Sound(SoundCommand::ToggleMute))
+        );
+        assert_eq!(Action::ShowTray.on_middle_click(), None);
+        let music = Level::AppVolume("music".to_owned());
+        assert_eq!(
+            Action::Slide(music.clone()).on_wheel(1),
+            Some(Action::StepLevel(music, 2))
+        );
+    }
+
+    #[test]
+    fn a_new_level_belongs_to_its_slider() {
+        assert_eq!(
+            Action::SetLevel(Level::MainVolume, 30).control(),
+            Action::Slide(Level::MainVolume)
+        );
+        assert_eq!(Action::ShowTray.control(), Action::ShowTray);
     }
 
     #[test]

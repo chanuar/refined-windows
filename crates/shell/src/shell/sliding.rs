@@ -1,0 +1,79 @@
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+
+use refined_windows_core::scene::Action;
+
+use super::State;
+use super::dragging::LEFT_THE_WINDOW;
+use crate::panel_window::{Click, PanelWindow};
+use crate::win32::{client_point, wheel_turn};
+
+impl State {
+    pub(super) fn hold_slider(&mut self, sender: WPARAM, lparam: LPARAM) {
+        let action = self
+            .panel_sent(sender)
+            .and_then(|panel| panel.hold(client_point(lparam)));
+        self.perform_if_any(action);
+    }
+
+    pub(super) fn drag_slider(&mut self, sender: WPARAM, lparam: LPARAM) -> bool {
+        let Some(panel) = self.panel_sent(sender).filter(|panel| panel.is_held()) else {
+            return false;
+        };
+        if lparam != LEFT_THE_WINDOW {
+            let action = panel.dragged_to(client_point(lparam));
+            self.perform_if_any(action);
+        }
+        true
+    }
+
+    pub(super) fn release_slider(&mut self, sender: WPARAM, lparam: LPARAM) -> bool {
+        let dragged = self.drag_slider(sender, lparam);
+        if dragged {
+            if let Some(panel) = self.panel.as_mut() {
+                panel.let_go();
+            }
+            self.hover_panel(sender, lparam);
+        }
+        dragged
+    }
+
+    pub(super) fn slider_capture_lost(&mut self, sender: WPARAM) {
+        if let Some(panel) = self.panel_sent(sender) {
+            panel.capture_lost();
+        }
+    }
+
+    pub(super) fn wheel_on_panel(&mut self, sender: WPARAM, turned: LPARAM) {
+        let action = match self
+            .panel_sent(sender)
+            .map(|panel| panel.click(client_point(turned)))
+        {
+            Some(Click::Action(action)) => Some(action),
+            _ => None,
+        };
+        self.turn_wheel(action.as_ref(), turned);
+    }
+
+    pub(super) fn wheel_on_status(&mut self, sender: WPARAM, turned: LPARAM) {
+        let action = self
+            .status_sent(sender)
+            .and_then(|status| status.action_at(client_point(turned)));
+        self.turn_wheel(action.as_ref(), turned);
+    }
+
+    fn turn_wheel(&mut self, over: Option<&Action>, turned: LPARAM) {
+        let notches = self.wheel.turn(wheel_turn(turned));
+        let action = over.and_then(|action| action.on_wheel(notches));
+        self.perform_if_any(action);
+    }
+
+    fn panel_sent(&mut self, sender: WPARAM) -> Option<&mut PanelWindow> {
+        self.panel.as_mut().filter(|panel| panel.sent(sender))
+    }
+
+    fn perform_if_any(&mut self, action: Option<Action>) {
+        if let Some(action) = action {
+            self.perform(&action);
+        }
+    }
+}

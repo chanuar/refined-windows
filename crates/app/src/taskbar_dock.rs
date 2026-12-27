@@ -27,6 +27,7 @@ use crate::unread_badges::{Badge, Badges};
 
 const TASK_MANAGER: &str = "taskmgr.exe";
 const TASKBAR_SETTINGS: &str = "ms-settings:taskbar";
+pub(crate) const SOUND_SETTINGS: &str = "ms-settings:sound";
 
 struct ShownDock {
     items: Vec<DockItem>,
@@ -291,7 +292,9 @@ impl TaskbarDock {
             DockCommand::OpenStartTools => system_flyouts::open_start_tools(),
             DockCommand::OpenQuickSettings => system_flyouts::open_quick_settings(),
             DockCommand::OpenNotifications => system_flyouts::open_notifications(),
-            DockCommand::OpenTaskManager | DockCommand::OpenTaskbarSettings => {
+            DockCommand::OpenTaskManager
+            | DockCommand::OpenTaskbarSettings
+            | DockCommand::OpenSoundSettings => {
                 if let Some(target) = system_target(command) {
                     refined_windows_shell::launch(move || Some(target.to_owned()));
                 }
@@ -407,6 +410,7 @@ fn system_target(command: &DockCommand) -> Option<&'static str> {
     match command {
         DockCommand::OpenTaskManager => Some(TASK_MANAGER),
         DockCommand::OpenTaskbarSettings => Some(TASKBAR_SETTINGS),
+        DockCommand::OpenSoundSettings => Some(SOUND_SETTINGS),
         _ => None,
     }
 }

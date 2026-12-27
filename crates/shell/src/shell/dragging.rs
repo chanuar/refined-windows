@@ -12,14 +12,13 @@ use refined_windows_core::scene::Action;
 
 use super::State;
 use crate::glass::Glass;
-use crate::panel_window::client_point;
 use crate::pill_window::PillWindow;
 use crate::secondary_band::SecondaryBand;
-use crate::win32::{has_capture, release_capture};
+use crate::win32::{client_point, has_capture, release_capture};
 
 pub(super) const ESCAPE_HOTKEY: usize = 2;
 const ESCAPE_HOTKEY_I32: i32 = 2;
-const LEFT_THE_WINDOW: LPARAM = LPARAM(-1);
+pub(super) const LEFT_THE_WINDOW: LPARAM = LPARAM(-1);
 
 #[derive(Default)]
 pub(super) struct IconDrag {

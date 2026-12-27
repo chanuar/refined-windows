@@ -4,20 +4,20 @@ use refined_windows_core::scene::{
     Action, Area, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
 
+use crate::audio::Volume;
 use crate::format;
 use crate::language::Locale;
 use crate::local_time::LocalDateTime;
+use crate::network::Network;
 use crate::pill_scenes::PILL_HEIGHT;
-use crate::status_area::{Network, Volume};
+use crate::sound_scenes::{volume_glyph, volume_text};
 use crate::theme::{Palette, icon_style, style};
 
 const PADDING_X: f32 = 14.0;
 const SECTION_PADDING: f32 = 12.0;
 const ICON_SIZE: f32 = 15.0;
-const ICON_GAP: f32 = 12.0;
 const TIME_SIZE: f32 = 13.0;
 const DATE_SIZE: f32 = 11.0;
-const LINE_GAP: f32 = 0.0;
 const BADGE_HEIGHT: f32 = 18.0;
 const BADGE_PADDING: f32 = 5.5;
 const BADGE_TEXT_SIZE: f32 = 11.0;
@@ -25,8 +25,6 @@ const SHOW_TRAY: char = '\u{E70E}';
 const WIRELESS: char = '\u{E701}';
 const WIRED: char = '\u{E839}';
 const OFFLINE: char = '\u{F384}';
-const MUTED: char = '\u{E74F}';
-const VOLUME_LEVELS: [char; 4] = ['\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}'];
 
 pub(crate) struct StatusReading {
     pub(crate) now: LocalDateTime,
@@ -36,138 +34,160 @@ pub(crate) struct StatusReading {
     pub(crate) has_tray: bool,
 }
 
+struct IconPart {
+    glyph: char,
+    spoken_name: String,
+    action: Action,
+}
+
+fn icon_parts(reading: &StatusReading, locale: Locale) -> Vec<IconPart> {
+    let tray = reading.has_tray.then(|| IconPart {
+        glyph: SHOW_TRAY,
+        spoken_name: locale.pick("Iconos de la bandeja", "Tray icons").to_owned(),
+        action: Action::ShowTray,
+    });
+    let network = IconPart {
+        glyph: network_glyph(reading.network),
+        spoken_name: network_name(reading.network, locale).to_owned(),
+        action: Action::Dock(DockCommand::OpenQuickSettings),
+    };
+    let volume = reading.volume.map(|volume| IconPart {
+        glyph: volume_glyph(volume),
+        spoken_name: format!(
+            "{}: {}",
+            locale.pick("Volumen", "Volume"),
+            volume_text(volume, locale)
+        ),
+        action: Action::ShowSound,
+    });
+    tray.into_iter().chain([network]).chain(volume).collect()
+}
+
 pub(crate) fn status_scene(
     reading: &StatusReading,
     palette: &Palette,
     metrics: &dyn TextMetrics,
     locale: Locale,
 ) -> Scene {
-    let icons: Vec<String> = [
-        reading.has_tray.then_some(SHOW_TRAY),
-        Some(network_glyph(reading.network)),
-        reading.volume.map(volume_glyph),
-    ]
-    .into_iter()
-    .flatten()
-    .map(String::from)
-    .collect();
-    let icon_style = icon_style(ICON_SIZE, palette.text());
-    let icon_sizes: Vec<Size> = icons
-        .iter()
-        .map(|icon| metrics.measure(icon, icon_style))
-        .collect();
-    let line_styles = [
-        style(TIME_SIZE, Weight::Semibold, palette.text()),
-        style(DATE_SIZE, Weight::Regular, palette.secondary()),
-    ];
-    let lines = [
-        format::clock(reading.now, locale),
-        format::short_date(reading.now, locale),
-    ];
-    let line_sizes = [
-        metrics.measure(&lines[0], line_styles[0]),
-        metrics.measure(&lines[1], line_styles[1]),
-    ];
-    let column = line_sizes.iter().map(|size| size.width).fold(0.0, f32::max);
-    let chevron = icon_sizes.first().filter(|_| reading.has_tray);
-    let tray_end = chevron.map(|size| PADDING_X + size.width + SECTION_PADDING);
-    let quick_start = tray_end.map_or(PADDING_X, |end| end + SECTION_PADDING);
-    let quick_sizes = &icon_sizes[usize::from(reading.has_tray)..];
-    let quick_width = quick_sizes.iter().map(|size| size.width).sum::<f32>()
-        + ICON_GAP * (count_of(quick_sizes.len()) - 1.0).max(0.0);
-    let quick_end = quick_start + quick_width + SECTION_PADDING;
-    let badge = count_label(reading.notifications)
-        .map(|label| Badge::new(label, quick_end + SECTION_PADDING, palette, metrics));
-    let clock_start = badge.as_ref().map_or(quick_end, |badge| {
-        badge.area.left + badge.area.width + SECTION_PADDING
-    });
-    let width = clock_start + SECTION_PADDING + column + PADDING_X;
     let mut scene = Scene::new(Size {
-        width,
+        width: 0.0,
         height: PILL_HEIGHT,
     });
-    let mut left = tray_end.map_or(quick_start, |_| PADDING_X);
-    for (index, (icon, size)) in icons.into_iter().zip(&icon_sizes).enumerate() {
-        scene.shapes.push(Shape::Text {
-            origin: Point {
-                x: left,
-                y: (PILL_HEIGHT - size.height) / 2.0,
-            },
-            text: icon,
-            style: icon_style,
-            max_width: None,
-        });
-        left = if index == 0 && reading.has_tray {
-            quick_start
-        } else {
-            left + size.width + ICON_GAP
-        };
+    let mut end = 0.0;
+    for part in icon_parts(reading, locale) {
+        end = push_icon(&mut scene, part, end, palette, metrics);
     }
-    let spoken_time = lines.join(", ");
-    let column_right = width - PADDING_X;
-    let block = line_sizes[0].height + LINE_GAP + line_sizes[1].height;
-    let mut top = (PILL_HEIGHT - block) / 2.0;
-    for ((line, size), style) in lines.into_iter().zip(line_sizes).zip(line_styles) {
-        scene.shapes.push(Shape::Text {
-            origin: Point {
-                x: column_right - size.width,
-                y: top,
-            },
-            text: line,
-            style,
-            max_width: None,
-        });
-        top += size.height + LINE_GAP;
+    if let Some(label) = count_label(reading.notifications) {
+        end = push_count(&mut scene, label, end, palette, metrics, locale);
     }
-    push_icon_hits(&mut scene, tray_end, quick_end, locale);
-    if let Some(badge) = badge {
-        let area = Area::new(quick_end, 0.0, clock_start - quick_end, PILL_HEIGHT);
-        scene.label(
-            area,
-            format!(
-                "{}: {}",
-                locale.pick("Notificaciones", "Notifications"),
-                badge.label
-            ),
-        );
-        scene.hits.push(HitArea {
-            area,
-            action: Action::ShowNotifications,
-        });
-        badge.draw(&mut scene, palette);
-    }
-    push_clock_hit(&mut scene, clock_start, width, spoken_time);
+    push_clock(&mut scene, reading.now, end, palette, metrics, locale);
     scene
 }
 
-fn push_clock_hit(scene: &mut Scene, left: f32, right: f32, spoken_time: String) {
-    let area = Area::new(left, 0.0, right - left, PILL_HEIGHT);
-    scene.label(area, spoken_time);
-    scene.hits.push(HitArea {
-        area,
-        action: Action::Dock(DockCommand::OpenNotifications),
-    });
+fn push_part(scene: &mut Scene, area: Area, spoken_name: String, action: Action) {
+    scene.label(area, spoken_name);
+    scene.hits.push(HitArea { area, action });
 }
 
-fn push_icon_hits(scene: &mut Scene, tray_end: Option<f32>, end: f32, locale: Locale) {
-    if let Some(tray_end) = tray_end {
-        let tray = Area::new(0.0, 0.0, tray_end, PILL_HEIGHT);
-        scene.label(tray, locale.pick("Iconos de la bandeja", "Tray icons"));
-        scene.hits.push(HitArea {
-            area: tray,
-            action: Action::ShowTray,
-        });
-    }
-    let start = tray_end.unwrap_or(0.0);
-    let quick_settings = Area::new(start, 0.0, end - start, PILL_HEIGHT);
-    scene.label(
-        quick_settings,
-        locale.pick("Red y volumen", "Network and volume"),
-    );
-    scene.hits.push(HitArea {
-        area: quick_settings,
-        action: Action::Dock(DockCommand::OpenQuickSettings),
+fn push_icon(
+    scene: &mut Scene,
+    part: IconPart,
+    start: f32,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+) -> f32 {
+    let style = icon_style(ICON_SIZE, palette.text());
+    let glyph = part.glyph.to_string();
+    let size = metrics.measure(&glyph, style);
+    let left = start
+        + if start == 0.0 {
+            PADDING_X
+        } else {
+            SECTION_PADDING
+        };
+    let end = left + size.width + SECTION_PADDING;
+    scene.shapes.push(Shape::Text {
+        origin: Point {
+            x: left,
+            y: (PILL_HEIGHT - size.height) / 2.0,
+        },
+        text: glyph,
+        style,
+        max_width: None,
     });
+    let area = Area::new(start, 0.0, end - start, PILL_HEIGHT);
+    push_part(scene, area, part.spoken_name, part.action);
+    end
+}
+
+fn push_count(
+    scene: &mut Scene,
+    label: String,
+    start: f32,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+    locale: Locale,
+) -> f32 {
+    let badge = Badge::new(label, start + SECTION_PADDING, palette, metrics);
+    let end = badge.area.left + badge.area.width + SECTION_PADDING;
+    push_part(
+        scene,
+        Area::new(start, 0.0, end - start, PILL_HEIGHT),
+        format!(
+            "{}: {}",
+            locale.pick("Notificaciones", "Notifications"),
+            badge.label
+        ),
+        Action::ShowNotifications,
+    );
+    badge.draw(scene, palette);
+    end
+}
+
+fn push_clock(
+    scene: &mut Scene,
+    now: LocalDateTime,
+    start: f32,
+    palette: &Palette,
+    metrics: &dyn TextMetrics,
+    locale: Locale,
+) {
+    let lines = [
+        (
+            format::clock(now, locale),
+            style(TIME_SIZE, Weight::Semibold, palette.text()),
+        ),
+        (
+            format::short_date(now, locale),
+            style(DATE_SIZE, Weight::Regular, palette.secondary()),
+        ),
+    ];
+    let sizes = lines
+        .each_ref()
+        .map(|(line, style)| metrics.measure(line, *style));
+    let column = sizes.iter().map(|size| size.width).fold(0.0, f32::max);
+    let right = start + SECTION_PADDING + column;
+    scene.size.width = right + PADDING_X;
+    push_part(
+        scene,
+        Area::new(start, 0.0, scene.size.width - start, PILL_HEIGHT),
+        format!("{}, {}", lines[0].0, lines[1].0),
+        Action::Dock(DockCommand::OpenNotifications),
+    );
+    let block = sizes.iter().map(|size| size.height).sum::<f32>();
+    let mut top = (PILL_HEIGHT - block) / 2.0;
+    for ((text, style), size) in lines.into_iter().zip(sizes) {
+        scene.shapes.push(Shape::Text {
+            origin: Point {
+                x: right - size.width,
+                y: top,
+            },
+            text,
+            style,
+            max_width: None,
+        });
+        top += size.height;
+    }
 }
 
 struct Badge {
@@ -213,10 +233,6 @@ impl Badge {
     }
 }
 
-fn count_of(items: usize) -> f32 {
-    f32::from(u16::try_from(items).unwrap_or(u16::MAX))
-}
-
 const fn network_glyph(network: Network) -> char {
     match network {
         Network::Offline => OFFLINE,
@@ -225,15 +241,11 @@ const fn network_glyph(network: Network) -> char {
     }
 }
 
-const fn volume_glyph(volume: Volume) -> char {
-    if volume.muted {
-        return MUTED;
-    }
-    match volume.percent {
-        0 => VOLUME_LEVELS[0],
-        1..=33 => VOLUME_LEVELS[1],
-        34..=66 => VOLUME_LEVELS[2],
-        _ => VOLUME_LEVELS[3],
+const fn network_name(network: Network, locale: Locale) -> &'static str {
+    match network {
+        Network::Offline => locale.pick("Red: sin conexión", "Network: offline"),
+        Network::Wired => locale.pick("Red: por cable", "Network: wired"),
+        Network::Wireless => locale.pick("Red: wifi", "Network: Wi-Fi"),
     }
 }
 
@@ -281,7 +293,7 @@ mod tests {
             texts(&scene),
             vec![
                 WIRELESS.to_string(),
-                VOLUME_LEVELS[2].to_string(),
+                volume_glyph(volume).to_string(),
                 "09:05".to_owned(),
                 "sáb 7 mar".to_owned()
             ]
@@ -305,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn icons_open_quick_settings_and_the_clock_opens_notifications() {
+    fn the_network_opens_quick_settings_and_the_clock_opens_notifications() {
         let scene = status_scene(
             &reading(Network::Wired, None),
             &Palette::dark(),
@@ -501,13 +513,28 @@ mod tests {
     }
 
     #[test]
-    fn volume_glyphs_follow_the_level_and_mute() {
-        let at = |percent, muted| volume_glyph(Volume { percent, muted });
-        assert_eq!(at(80, true), MUTED);
-        assert_eq!(at(0, false), VOLUME_LEVELS[0]);
-        assert_eq!(at(20, false), VOLUME_LEVELS[1]);
-        assert_eq!(at(60, false), VOLUME_LEVELS[2]);
-        assert_eq!(at(100, false), VOLUME_LEVELS[3]);
-        assert_eq!(network_glyph(Network::Offline), OFFLINE);
+    fn the_volume_and_the_network_are_two_buttons_with_their_own_names() {
+        let scene = status_scene(
+            &reading(
+                Network::Wired,
+                Some(Volume {
+                    percent: 42,
+                    muted: false,
+                }),
+            ),
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
+        let name_of = |action: &Action| {
+            let hit = scene.hits.iter().find(|hit| hit.action == *action)?;
+            let label = scene.labels.iter().find(|label| label.area == hit.area)?;
+            Some(label.text.as_str())
+        };
+        assert_eq!(name_of(&Action::ShowSound), Some("Volumen: 42%"));
+        assert_eq!(
+            name_of(&Action::Dock(DockCommand::OpenQuickSettings)),
+            Some("Red: por cable")
+        );
     }
 }

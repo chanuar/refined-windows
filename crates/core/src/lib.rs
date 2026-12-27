@@ -21,6 +21,8 @@ pub mod preferences;
 pub mod scene;
 pub mod scheduler;
 pub mod session_limits;
+pub mod slider;
+pub mod sound;
 pub mod system;
 pub mod tile;
 pub mod time;

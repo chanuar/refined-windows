@@ -34,6 +34,7 @@ use crate::language::{Language, Locale};
 use crate::local_time::{LocalDateTime, calendar_date, to_local};
 use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
+use crate::network::Network;
 use crate::notification_scenes::{NotificationsPanel, notifications_panel};
 use crate::notifications::{self, NotificationWatcher};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
@@ -41,7 +42,8 @@ use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
 use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
 use crate::settings_store::SaveReport;
-use crate::status_area::StatusArea;
+use crate::sound::SoundMixer;
+use crate::sound_scenes::sound_panel;
 use crate::status_scenes::{StatusReading, status_scene};
 use crate::system_flyouts;
 use crate::system_monitor::SystemMonitor;
@@ -112,6 +114,7 @@ struct PillText {
 
 type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
 type StartTaskbarReader = Box<dyn Fn() -> Option<TaskbarReader>>;
+type StartSound = Box<dyn Fn() -> Option<SoundMixer>>;
 type StartNotifications = Box<dyn Fn() -> Option<NotificationWatcher>>;
 
 #[derive(Default)]
@@ -136,6 +139,8 @@ pub(crate) struct AppPresenter<C> {
     start_notifications: Option<StartNotifications>,
     taskbar_reader: Option<TaskbarReader>,
     start_taskbar_reader: Option<StartTaskbarReader>,
+    sound: Option<SoundMixer>,
+    start_sound: Option<StartSound>,
     own_taskbar: OwnTaskbar,
     flashing: Vec<u64>,
     alerts: AlertMemory,
@@ -144,7 +149,6 @@ pub(crate) struct AppPresenter<C> {
     demand: Option<Arc<Demand>>,
     guard: TaskbarGuard,
     dock: TaskbarDock,
-    status_area: StatusArea,
     pins_loaded: bool,
     import_pins_at: Option<Instant>,
     settings_file_broken: bool,
@@ -179,6 +183,8 @@ impl<C: Clock> AppPresenter<C> {
             start_notifications: None,
             taskbar_reader: None,
             start_taskbar_reader: None,
+            sound: None,
+            start_sound: None,
             own_taskbar: OwnTaskbar::default(),
             flashing: Vec::new(),
             alerts: AlertMemory::default(),
@@ -187,7 +193,6 @@ impl<C: Clock> AppPresenter<C> {
             demand: None,
             guard: TaskbarGuard::default(),
             dock: TaskbarDock::default(),
-            status_area: StatusArea::default(),
             pins_loaded: false,
             import_pins_at: None,
             settings_file_broken: false,
@@ -308,6 +313,20 @@ impl<C: Clock> AppPresenter<C> {
         } else if self.taskbar_reader.is_none() {
             self.taskbar_reader = self.start_taskbar_reader.as_ref().and_then(|start| start());
             self.tell_taskbar_reader();
+        }
+    }
+
+    pub(crate) fn with_sound(mut self, start: impl Fn() -> Option<SoundMixer> + 'static) -> Self {
+        self.start_sound = Some(Box::new(start));
+        self.follow_sound_if_replaced();
+        self
+    }
+
+    fn follow_sound_if_replaced(&mut self) {
+        if !self.settings.own_taskbar {
+            self.sound = None;
+        } else if self.sound.is_none() {
+            self.sound = self.start_sound.as_ref().and_then(|start| start());
         }
     }
 
@@ -704,8 +723,8 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
         let reading = StatusReading {
             now: to_local(self.clock.now())?,
-            network: StatusArea::network(),
-            volume: self.status_area.volume(),
+            network: Network::current(),
+            volume: self.sound.as_mut().and_then(SoundMixer::main_volume),
             notifications: self.count_notifications(),
             has_tray: self
                 .taskbar_reader
@@ -763,6 +782,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             settings: locale.pick("Ajustes de Refined Windows", "Refined Windows settings"),
             notifications: locale.pick("Notificaciones", "Notifications"),
             tray: locale.pick("Iconos de la bandeja", "Tray icons"),
+            sound: locale.pick("Sonido", "Sound"),
             dock_menu: locale.pick("Opciones de la app", "App options"),
             band_menu: locale.pick("Opciones de la barra de tareas", "Taskbar options"),
             switch: locale.pick("interruptor", "switch"),
@@ -781,6 +801,19 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let reading = self.taskbar_reader.as_ref()?.latest();
         (!reading.tray.is_empty())
             .then(|| tray_panel(&reading.tray, &self.palette, metrics, self.locale()))
+    }
+
+    fn sound(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
+        let locale = self.locale();
+        let reading = self.sound.as_mut()?.reading();
+        let main = reading.main?;
+        Some(sound_panel(&reading, main, &self.palette, metrics, locale))
+    }
+
+    fn sound_panel_shown(&mut self, shown: bool) {
+        if let Some(sound) = self.sound.as_mut() {
+            sound.watch_apps(shown);
+        }
     }
 
     fn notifications(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
@@ -829,8 +862,27 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             self.act_on_notifications(command);
             return;
         }
-        let Action::Toggle(preference) = action else {
-            return;
+        let preference = match action {
+            Action::Toggle(preference) => preference,
+            Action::SetLevel(level, percent) => {
+                if let Some(sound) = self.sound.as_mut() {
+                    sound.set_level(level, *percent);
+                }
+                return;
+            }
+            Action::StepLevel(level, step) => {
+                if let Some(sound) = self.sound.as_mut() {
+                    sound.step_level(level, *step);
+                }
+                return;
+            }
+            Action::Sound(command) => {
+                if let Some(sound) = self.sound.as_mut() {
+                    sound.run(command);
+                }
+                return;
+            }
+            _ => return,
         };
         match *preference {
             Preference::StartWithWindows => {
@@ -845,6 +897,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 }
                 self.watch_notifications_if_counted();
                 self.read_taskbar_if_replaced();
+                self.follow_sound_if_replaced();
             }
             Preference::TaskbarIslands => {
                 self.settings.taskbar_islands = !self.settings.taskbar_islands;

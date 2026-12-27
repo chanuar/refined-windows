@@ -14,8 +14,8 @@ use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
-    IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderFragment,
-    IRawElementProviderFragment_Impl, IRawElementProviderFragmentRoot,
+    IInvokeProvider, IInvokeProvider_Impl, IRangeValueProvider, IRangeValueProvider_Impl,
+    IRawElementProviderFragment, IRawElementProviderFragment_Impl, IRawElementProviderFragmentRoot,
     IRawElementProviderFragmentRoot_Impl, IRawElementProviderSimple,
     IRawElementProviderSimple_Impl, IToggleProvider, IToggleProvider_Impl, NavigateDirection,
     NavigateDirection_FirstChild, NavigateDirection_LastChild, NavigateDirection_NextSibling,
@@ -26,16 +26,19 @@ use windows::Win32::UI::Accessibility::{
     UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
     UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
     UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
-    UIA_PaneControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId, UiaAppendRuntimeId,
-    UiaHostProviderFromHwnd, UiaRect,
+    UIA_PaneControlTypeId, UIA_RangeValuePatternId, UIA_SliderControlTypeId, UIA_TextControlTypeId,
+    UIA_TogglePatternId, UiaAppendRuntimeId, UiaHostProviderFromHwnd, UiaRect,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
-use windows::core::{Error, HRESULT, IUnknown, Interface, Result, implement};
+use windows::core::{BOOL, Error, HRESULT, IUnknown, Interface, Result, implement};
 
 use refined_windows_core::accessibility::{Element, Role};
-use refined_windows_core::scene::{Area, Point};
+use refined_windows_core::scene::{Action, Area, Point};
+use refined_windows_core::slider::{LARGE_STEP, SMALL_STEP};
 
 use super::{Described, Focus, Kind, Press};
+
+const FULL_PERCENT: f64 = 100.0;
 
 #[implement(
     IRawElementProviderSimple,
@@ -51,7 +54,8 @@ pub(super) struct WindowProvider {
     IRawElementProviderSimple,
     IRawElementProviderFragment,
     IInvokeProvider,
-    IToggleProvider
+    IToggleProvider,
+    IRangeValueProvider
 )]
 pub(super) struct ElementProvider {
     window: Arc<Described>,
@@ -232,6 +236,10 @@ impl IRawElementProviderSimple_Impl for ElementProvider_Impl {
                 let toggle: IToggleProvider = provider.into();
                 toggle.cast()
             }
+            (UIA_RangeValuePatternId, Role::Slider { .. }) => {
+                let range: IRangeValueProvider = provider.into();
+                range.cast()
+            }
             (UIA_InvokePatternId, Role::Button | Role::Link) => {
                 let invoke: IInvokeProvider = provider.into();
                 invoke.cast()
@@ -321,8 +329,52 @@ impl IToggleProvider_Impl for ElementProvider_Impl {
     fn ToggleState(&self) -> Result<ToggleState> {
         match self.current()?.role {
             Role::Switch { on } => Ok(toggle_state(on)),
-            Role::Button | Role::Link | Role::Text => Err(gone()),
+            Role::Slider { .. } | Role::Button | Role::Link | Role::Text => Err(gone()),
         }
+    }
+}
+
+impl IRangeValueProvider_Impl for ElementProvider_Impl {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the value is clamped to a percent before the cast"
+    )]
+    fn SetValue(&self, value: f64) -> Result<()> {
+        let Some(Action::Slide(level)) = self.current()?.action else {
+            return Err(gone());
+        };
+        let percent = value.clamp(0.0, FULL_PERCENT).round() as u8;
+        self.window
+            .press(Press::Action(Action::SetLevel(level, percent)));
+        Ok(())
+    }
+
+    fn Value(&self) -> Result<f64> {
+        match self.current()?.role {
+            Role::Slider { percent } => Ok(f64::from(percent)),
+            _ => Err(gone()),
+        }
+    }
+
+    fn IsReadOnly(&self) -> Result<BOOL> {
+        Ok(false.into())
+    }
+
+    fn Maximum(&self) -> Result<f64> {
+        Ok(FULL_PERCENT)
+    }
+
+    fn Minimum(&self) -> Result<f64> {
+        Ok(0.0)
+    }
+
+    fn LargeChange(&self) -> Result<f64> {
+        Ok(f64::from(LARGE_STEP))
+    }
+
+    fn SmallChange(&self) -> Result<f64> {
+        Ok(f64::from(SMALL_STEP))
     }
 }
 
@@ -333,6 +385,7 @@ pub(super) const fn toggle_state(on: bool) -> ToggleState {
 const fn control_type(role: Role) -> UIA_CONTROLTYPE_ID {
     match role {
         Role::Button | Role::Switch { .. } => UIA_ButtonControlTypeId,
+        Role::Slider { .. } => UIA_SliderControlTypeId,
         Role::Link => UIA_HyperlinkControlTypeId,
         Role::Text => UIA_TextControlTypeId,
     }

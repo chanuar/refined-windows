@@ -2,6 +2,7 @@
 
 mod app_icons;
 mod app_names;
+mod audio;
 mod autostart;
 mod cache;
 mod card_scenes;
@@ -9,6 +10,7 @@ mod claude_setup;
 mod claude_usage;
 mod close_button;
 mod data_thread;
+mod default_output;
 mod dock_loader;
 mod dock_scenes;
 mod durable_file;
@@ -20,6 +22,7 @@ mod language;
 mod local_time;
 mod media;
 mod media_scenes;
+mod network;
 mod notification_scenes;
 mod notifications;
 mod open_windows;
@@ -34,7 +37,8 @@ mod settings;
 mod settings_panel;
 mod settings_store;
 mod single_instance;
-mod status_area;
+mod sound;
+mod sound_scenes;
 mod status_scenes;
 mod statusline;
 mod system_flyouts;
@@ -72,6 +76,7 @@ use crate::notifications::NotificationWatcher;
 use crate::settings::{Loaded, Settings};
 use crate::settings_store::{SaveReport, SettingsStore};
 use crate::single_instance::SingleInstance;
+use crate::sound::SoundMixer;
 use crate::taskbar_guard::TaskbarGuard;
 use crate::taskbar_reader::TaskbarReader;
 use crate::usage_alerts::AlertSender;
@@ -91,6 +96,7 @@ fn main() -> ExitCode {
         (Some("statusline"), None) => statusline::run(),
         (Some("statusline"), Some("install")) => claude_setup::install_command(),
         (Some("statusline"), Some("uninstall")) => claude_setup::uninstall_command(),
+        (Some(default_output::COMMAND), Some(device)) => default_output::run(device),
         (Some("restore-taskbar"), None) => taskbar_guard::restore(),
         (Some(taskbar_guard::LAUNCH_COMMAND), Some(parent)) => taskbar_guard::launch(parent),
         (Some(taskbar_guard::COMMAND), Some(parent)) => taskbar_guard::run(parent),
@@ -211,6 +217,10 @@ fn start() -> Result<(), Box<dyn Error>> {
         let wake = redraws_dock(&wake_when_ready);
         move || TaskbarReader::start(wake.clone())
     };
+    let start_sound = {
+        let wake = wakes(&wake_when_ready);
+        move || SoundMixer::start(wake.clone())
+    };
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);
     let shell = Shell::create(
@@ -222,6 +232,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_dock_loader(dock_loader)
                 .with_notifications(start_notifications)
                 .with_taskbar_reader(start_taskbar_reader)
+                .with_sound(start_sound)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),
                     AlertSender::start(alerts_path, wakes(&wake_when_ready)).ok(),

@@ -7,13 +7,15 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, SetWindowRgn};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
+    GetKeyState, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
+    VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, IDC_HAND, LoadCursorW, SetCursor,
-    SetForegroundWindow, SetWindowPos, SetWindowTextW, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetForegroundWindow, SetWindowPos, SetWindowTextW, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSKEYDOWN, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
@@ -21,17 +23,22 @@ use refined_windows_core::focus::{self, FocusStep};
 use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene, Size};
+use refined_windows_core::slider::Level;
 
 use crate::accessibility::{self, Accessible, Focus, Kind, Press};
 use crate::appearance::Look;
 use crate::control::{
-    self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU,
+    self, WM_PANEL_CAPTURE_LOST, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY,
+    WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL,
 };
 use crate::glass::Glass;
 use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, scale_of};
 use crate::shell::dips_to_whole;
 use crate::stacking;
-use crate::win32::{WM_MOUSELEAVE, is_foreground, register_class, room_above, track_leave};
+use crate::win32::{
+    WM_MOUSELEAVE, has_capture, is_foreground, packed_wheel, register_class, release_capture,
+    room_above, track_leave,
+};
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
 const GAP_ABOVE_BAND_DIPS: f32 = 12.0;
@@ -59,14 +66,17 @@ pub(crate) enum PanelContent {
     BandMenu,
     Notifications,
     Tray,
+    Sound,
 }
 
 impl PanelContent {
     const fn corner_dips(self) -> f32 {
         match self {
-            Self::Pill(_) | Self::Settings { .. } | Self::Notifications | Self::Tray => {
-                PANEL_CORNER_DIPS
-            }
+            Self::Pill(_)
+            | Self::Settings { .. }
+            | Self::Notifications
+            | Self::Tray
+            | Self::Sound => PANEL_CORNER_DIPS,
             Self::DockMenu | Self::BandMenu => MENU_CORNER_DIPS,
         }
     }
@@ -85,6 +95,7 @@ pub(crate) struct PanelWindow {
     scene: Scene,
     hovered: Option<usize>,
     focused: Option<usize>,
+    held: Option<Level>,
     pub(crate) anchor: Anchor,
     dpi: u32,
     pub(crate) content: PanelContent,
@@ -153,6 +164,7 @@ impl PanelWindow {
             scene,
             hovered: None,
             focused: None,
+            held: None,
             anchor: *anchor,
             dpi,
             content,
@@ -211,6 +223,38 @@ impl PanelWindow {
         let _drawn = self.draw(glass);
     }
 
+    pub(crate) fn hold(&mut self, client: (i32, i32)) -> Option<Action> {
+        let hit = self.scene.hit(self.to_scene(client))?;
+        let Action::Slide(level) = &hit.action else {
+            return None;
+        };
+        self.held = Some(level.clone());
+        // SAFETY: `hwnd` is a window owned by this thread.
+        unsafe { SetCapture(self.hwnd) };
+        self.dragged_to(client)
+    }
+
+    pub(crate) fn dragged_to(&self, client: (i32, i32)) -> Option<Action> {
+        let slider = self.scene.slider(self.held.as_ref()?)?;
+        let percent = slider.percent_at(self.to_scene(client).x);
+        (percent != slider.percent).then(|| Action::SetLevel(slider.level.clone(), percent))
+    }
+
+    pub(crate) const fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    pub(crate) fn let_go(&mut self) {
+        self.held = None;
+        release_capture(self.hwnd);
+    }
+
+    pub(crate) fn capture_lost(&mut self) {
+        if !has_capture(self.hwnd) {
+            self.held = None;
+        }
+    }
+
     pub(crate) fn move_focus(&mut self, glass: &Glass, step: FocusStep) {
         let focused = focus::moved(&self.scene.hits, self.focused, step);
         self.focus(glass, focused);
@@ -245,7 +289,7 @@ impl PanelWindow {
 
     pub(crate) fn pressed_by_screen_reader(&self) -> Option<Action> {
         match self.accessible.take_press()? {
-            Press::Action(action) => self.position_of(&action).map(|_| action),
+            Press::Action(action) => self.position_of(&action.control()).map(|_| action),
             Press::Window => None,
         }
     }
@@ -284,7 +328,8 @@ impl PanelWindow {
     }
 
     fn hovered_area(&self) -> Option<Area> {
-        self.area_of(self.hovered)
+        let hit = self.scene.hits.get(self.hovered?)?;
+        (!matches!(hit.action, Action::Slide(_))).then_some(hit.area)
     }
 
     fn area_of(&self, hit: Option<usize>) -> Option<Area> {
@@ -422,13 +467,6 @@ fn to_f32(value: i32) -> f32 {
     f32::from(i16::try_from(value).unwrap_or(i16::MAX))
 }
 
-pub(crate) fn client_point(lparam: LPARAM) -> (i32, i32) {
-    let packed = lparam.0.to_le_bytes();
-    let x = i16::from_le_bytes([packed[0], packed[1]]);
-    let y = i16::from_le_bytes([packed[2], packed[3]]);
-    (i32::from(x), i32::from(y))
-}
-
 fn set_window_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) -> Result<()> {
     // SAFETY: `value` points to a live value of the type DWM expects for `attribute`, and its
     // exact size is passed.
@@ -493,6 +531,18 @@ extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
         }
         WM_MOUSELEAVE => {
             post_to_control(WM_PANEL_HOVER, hwnd, LPARAM(-1));
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            post_to_control(WM_PANEL_PRESS, hwnd, lparam);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            post_to_control(WM_PANEL_CAPTURE_LOST, hwnd, LPARAM(0));
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            post_to_control(WM_PANEL_WHEEL, hwnd, packed_wheel(hwnd, wparam, lparam));
             LRESULT(0)
         }
         WM_LBUTTONUP => {

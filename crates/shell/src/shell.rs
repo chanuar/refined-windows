@@ -4,6 +4,7 @@ mod dragging;
 mod flyouts;
 mod keyboard;
 mod screen_reader;
+mod sliding;
 mod tray_menu;
 
 use std::cell::RefCell;
@@ -40,6 +41,7 @@ use refined_windows_core::layout::{
 };
 use refined_windows_core::notifications::NotificationCommand;
 use refined_windows_core::scene::{Action, Area, ColorMode, Point, Scene};
+use refined_windows_core::slider::WheelTurns;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
@@ -51,9 +53,10 @@ use crate::band_window::BandWindow;
 use crate::card_windows::CardWindows;
 use crate::control::{
     self, WM_ACCESSIBLE_FOCUS, WM_ACCESSIBLE_PRESS, WM_BAND_CLICK, WM_BAND_MENU, WM_DOCK_CHANGED,
-    WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_OPEN_SETTINGS, WM_PANEL_CLICK, WM_PANEL_CLOSE,
-    WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK,
-    WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_PILL_PRESS, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN,
+    WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_OPEN_SETTINGS, WM_PANEL_CAPTURE_LOST,
+    WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS,
+    WM_PANEL_WHEEL, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU,
+    WM_PILL_MIDDLE, WM_PILL_PRESS, WM_PILL_WHEEL, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN,
     WM_WINDOW_MOVED,
 };
 use crate::deferred;
@@ -63,7 +66,7 @@ use crate::glass::{Glass, PillShape, STANDARD_DPI};
 use crate::launch::launch_in_browser;
 use crate::notifier::{Notifier, WM_WAKE};
 use crate::panel_visual::animations_enabled;
-use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow, client_point};
+use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow};
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::{FadeStep, PreviewWindow};
@@ -72,7 +75,7 @@ use crate::settle_timer;
 use crate::taskbar::{self, Band, HiddenTaskbar};
 use crate::watched_app::mark_taskbar_replaced;
 use crate::win32::{
-    is_foreground, module_instance, register_class, run_message_loop, window_title,
+    client_point, is_foreground, module_instance, register_class, run_message_loop, window_title,
 };
 use crate::window_contact::any_window_touches;
 
@@ -216,6 +219,7 @@ struct State {
     panel: Option<PanelWindow>,
     closing_panel: Option<PanelWindow>,
     panel_closed: Option<(PanelContent, Instant)>,
+    wheel: WheelTurns,
     tray_menu: Option<tray_menu::OpenMenu>,
     closing_flyout: Option<flyouts::ClosingFlyout>,
     hotkey: Option<Hotkey>,
@@ -1158,6 +1162,13 @@ impl State {
     }
 
     fn pill_middle_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if let Some(status) = self.status_sent(sender) {
+            let action = status.action_at(client_point(lparam));
+            if let Some(action) = action.and_then(|action| action.on_middle_click()) {
+                self.perform(&action);
+            }
+            return;
+        }
         let Some(dock) = self.dock_sent(sender) else {
             return;
         };
@@ -1187,9 +1198,15 @@ impl State {
             Action::RecordHotkey => self.start_recording(),
             Action::OpenSettings => self.open_settings_at_band_click(),
             Action::ShowPill(pill) => self.show_pill_panel(*pill),
-            Action::DismissCard => {}
+            Action::DismissCard | Action::Slide(_) => {}
             Action::ShowNotifications => self.toggle(PanelContent::Notifications),
             Action::ShowTray => self.toggle(PanelContent::Tray),
+            Action::ShowSound => self.toggle(PanelContent::Sound),
+            Action::SetLevel(..) | Action::StepLevel(..) | Action::Sound(_) => {
+                self.presenter.act(action);
+                self.refresh_status();
+                self.refresh_panel();
+            }
             Action::Tray(_) => self.act_on_tray(action),
             Action::Notifications(command) => {
                 if matches!(command, NotificationCommand::OpenApp(_)) {
@@ -1292,6 +1309,10 @@ impl State {
                 self.status_anchor()?,
                 self.presenter.tray(self.glass.text())?,
             )),
+            PanelContent::Sound => Some((
+                self.status_anchor()?,
+                self.presenter.sound(self.glass.text())?,
+            )),
             PanelContent::BandMenu => Some((
                 self.band_click?.anchor(),
                 self.presenter.band_menu(self.glass.text())?,
@@ -1356,9 +1377,12 @@ impl State {
                 | PanelContent::DockMenu
                 | PanelContent::BandMenu
                 | PanelContent::Notifications
-                | PanelContent::Tray => None,
+                | PanelContent::Tray
+                | PanelContent::Sound => None,
             };
             self.presenter.panel_opened(opened, started.elapsed());
+            self.presenter
+                .sound_panel_shown(content == PanelContent::Sound);
             self.panel = Some(panel);
             self.name_panel();
             self.focus_panel_over_flyout();
@@ -1380,6 +1404,7 @@ impl State {
             PanelContent::BandMenu => names.band_menu,
             PanelContent::Notifications => names.notifications,
             PanelContent::Tray => names.tray,
+            PanelContent::Sound => names.sound,
         };
         panel.set_switch_name(names.switch);
         panel.set_accessible_name(name);
@@ -1407,6 +1432,7 @@ impl State {
         self.stop_recording();
         if let Some(panel) = self.panel.take() {
             self.presenter.panel_closed();
+            self.presenter.sound_panel_shown(false);
             self.panel_closed = Some((panel.content, Instant::now()));
             self.arm_hide_check();
             self.let_panel_fade(panel);
@@ -1428,6 +1454,9 @@ impl State {
     }
 
     fn hover_panel(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if self.drag_slider(sender, lparam) {
+            return;
+        }
         let point = (lparam.0 >= 0).then(|| client_point(lparam));
         if let Some(panel) = self.panel.as_mut().filter(|panel| panel.sent(sender)) {
             panel.hover(&self.glass, point);
@@ -1446,6 +1475,9 @@ impl State {
     }
 
     fn click_panel(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if self.release_slider(sender, lparam) {
+            return;
+        }
         let Some(panel) = self.panel.as_ref().filter(|panel| panel.sent(sender)) else {
             return;
         };
@@ -1707,6 +1739,7 @@ impl Shell {
             panel: None,
             closing_panel: None,
             panel_closed: None,
+            wheel: WheelTurns::default(),
             tray_menu: None,
             closing_flyout: None,
             hotkey: None,
@@ -2003,6 +2036,7 @@ fn pointer_on_band(message: u32, wparam: WPARAM, lparam: LPARAM) {
         WM_PILL_MENU | WM_PILL_MIDDLE if is_dragging_icon() => {}
         WM_PILL_MENU => with_state(|state| state.pill_menu(wparam, lparam)),
         WM_PILL_MIDDLE => with_state(|state| state.pill_middle_clicked(wparam, lparam)),
+        WM_PILL_WHEEL => with_state(|state| state.wheel_on_status(wparam, lparam)),
         WM_BAND_CLICK => with_state(State::empty_band_clicked),
         WM_BAND_MENU => with_state(|state| state.band_menu(wparam, lparam)),
         _ => {}
@@ -2016,6 +2050,9 @@ fn input_on_panel(message: u32, wparam: WPARAM, lparam: LPARAM) {
         WM_PANEL_HOVER => state.hover_panel(wparam, lparam),
         WM_PANEL_MENU => state.panel_menu(wparam, lparam),
         WM_PANEL_CLICK => state.click_panel(wparam, lparam),
+        WM_PANEL_PRESS => state.hold_slider(wparam, lparam),
+        WM_PANEL_CAPTURE_LOST => state.slider_capture_lost(wparam),
+        WM_PANEL_WHEEL => state.wheel_on_panel(wparam, lparam),
         WM_ACCESSIBLE_PRESS => state.pressed_by_screen_reader(wparam),
         WM_ACCESSIBLE_FOCUS => state.focused_by_screen_reader(wparam),
         _ => {}
@@ -2047,7 +2084,7 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_PILL_HOVER | WM_PILL_PRESS | WM_PILL_CLICK | WM_PILL_CAPTURE_LOST | WM_PILL_MENU
-        | WM_PILL_MIDDLE | WM_BAND_CLICK | WM_BAND_MENU => {
+        | WM_PILL_MIDDLE | WM_PILL_WHEEL | WM_BAND_CLICK | WM_BAND_MENU => {
             pointer_on_band(message, wparam, lparam);
             LRESULT(0)
         }
@@ -2063,8 +2100,16 @@ extern "system" fn control_proc(
             with_state(State::open_settings_at_band_start);
             LRESULT(0)
         }
-        WM_PANEL_KEY | WM_PANEL_CLOSE | WM_PANEL_HOVER | WM_PANEL_MENU | WM_PANEL_CLICK
-        | WM_ACCESSIBLE_PRESS | WM_ACCESSIBLE_FOCUS => {
+        WM_PANEL_KEY
+        | WM_PANEL_CLOSE
+        | WM_PANEL_HOVER
+        | WM_PANEL_MENU
+        | WM_PANEL_CLICK
+        | WM_PANEL_PRESS
+        | WM_PANEL_CAPTURE_LOST
+        | WM_PANEL_WHEEL
+        | WM_ACCESSIBLE_PRESS
+        | WM_ACCESSIBLE_FOCUS => {
             input_on_panel(message, wparam, lparam);
             LRESULT(0)
         }

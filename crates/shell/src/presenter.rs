@@ -15,6 +15,7 @@ pub struct WindowNames {
     pub settings: &'static str,
     pub notifications: &'static str,
     pub tray: &'static str,
+    pub sound: &'static str,
     pub dock_menu: &'static str,
     pub band_menu: &'static str,
     pub switch: &'static str,
@@ -40,6 +41,12 @@ pub trait Presenter {
     fn tray(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
         None
     }
+
+    fn sound(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
+        None
+    }
+
+    fn sound_panel_shown(&mut self, _shown: bool) {}
 
     fn shown_changed(&mut self, _shown: bool) {}
 
