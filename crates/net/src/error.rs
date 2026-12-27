@@ -10,6 +10,7 @@ const WIN32_CODE_MASK: u32 = 0x0000_FFFF;
 pub enum Step {
     OpenSession,
     SetTimeouts,
+    RefuseRedirects,
     Connect,
     OpenRequest,
     SendRequest,
@@ -25,6 +26,7 @@ impl Step {
         match self {
             Self::OpenSession => "open a WinHTTP session",
             Self::SetTimeouts => "set the network timeouts",
+            Self::RefuseRedirects => "turn off redirects",
             Self::Connect => "connect to the server",
             Self::OpenRequest => "prepare the request",
             Self::SendRequest => "send the request",
