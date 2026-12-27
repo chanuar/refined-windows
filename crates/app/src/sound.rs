@@ -107,6 +107,7 @@ pub(crate) struct SoundMixer {
     published: Shared,
     asked: Asked,
     sent: u64,
+    outputs_open: bool,
 }
 
 impl SoundMixer {
@@ -141,6 +142,7 @@ impl SoundMixer {
             published,
             asked: Asked::default(),
             sent: 0,
+            outputs_open: false,
         })
     }
 
@@ -191,13 +193,20 @@ impl SoundMixer {
                     self.asked.muted = Some((number, muted));
                 }
             }
+            SoundCommand::ToggleOutputs => self.outputs_open = !self.outputs_open,
             SoundCommand::UseOutput(id) => {
+                self.outputs_open = false;
                 self.send(Request::UseOutput(id.clone()));
             }
         }
     }
 
-    pub(crate) fn watch_apps(&mut self, watch: bool) {
+    pub(crate) const fn outputs_open(&self) -> bool {
+        self.outputs_open
+    }
+
+    pub(crate) fn panel_shown(&mut self, watch: bool) {
+        self.outputs_open = false;
         self.send(Request::WatchApps(watch));
     }
 
@@ -497,6 +506,7 @@ pub(crate) mod tests {
             })),
             asked: Asked::default(),
             sent: 0,
+            outputs_open: false,
         };
         (mixer, inbox)
     }

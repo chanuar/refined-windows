@@ -851,14 +851,23 @@ impl<C: Clock> Presenter for AppPresenter<C> {
 
     fn sound(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
         let locale = self.locale();
-        let reading = self.sound.as_mut()?.reading();
+        let sound = self.sound.as_mut()?;
+        let outputs_open = sound.outputs_open();
+        let reading = sound.reading();
         let main = reading.main?;
-        Some(sound_panel(&reading, main, &self.palette, metrics, locale))
+        Some(sound_panel(
+            &reading,
+            main,
+            outputs_open,
+            &self.palette,
+            metrics,
+            locale,
+        ))
     }
 
     fn sound_panel_shown(&mut self, shown: bool) {
         if let Some(sound) = self.sound.as_mut() {
-            sound.watch_apps(shown);
+            sound.panel_shown(shown);
         }
     }
 
