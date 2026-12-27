@@ -68,7 +68,9 @@ impl DockLoader {
 pub(crate) fn load(request: Request) -> Loaded {
     match request {
         Request::ImportPins => {
-            let launches = pinned_apps::windows_pins();
+            let Some(launches) = pinned_apps::windows_pins() else {
+                return Loaded::Pins(Vec::new());
+            };
             let pinned = pinned_apps::resolve_all(&launches);
             Loaded::ImportedPins(launches, pinned)
         }
