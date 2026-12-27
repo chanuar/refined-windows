@@ -24,6 +24,7 @@ mod durable_file;
 mod failure;
 mod format;
 mod github_panel;
+mod icon_cache;
 mod kernel;
 mod language;
 mod local_time;

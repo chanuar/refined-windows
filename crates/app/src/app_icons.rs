@@ -1,6 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::c_void;
+use std::hash::Hash;
 use std::sync::Arc;
+use std::time::Instant;
 
 use refined_windows_core::dock::{AppId, WindowId};
 use refined_windows_core::media::Artwork;
@@ -20,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::HSTRING;
 
 use crate::dock_loader::{DockLoader, Loaded, Request};
+use crate::icon_cache::IconCache;
 use crate::open_windows::{self, AppSource};
 use crate::package_logo;
 
@@ -30,10 +33,8 @@ const MAX_CLOSED_APP_ICONS: usize = 64;
 
 #[derive(Default)]
 pub(crate) struct AppIcons {
-    cache: HashMap<AppId, Option<Artwork>>,
-    window_cache: HashMap<WindowId, Option<Artwork>>,
-    pending_apps: HashSet<AppId>,
-    pending_windows: HashSet<WindowId>,
+    apps: IconCache<AppId>,
+    windows: IconCache<WindowId>,
 }
 
 impl AppIcons {
@@ -43,21 +44,8 @@ impl AppIcons {
         source: &AppSource,
         loader: Option<&DockLoader>,
     ) -> Option<Artwork> {
-        if let Some(icon) = self.cache.get(app) {
-            return icon.clone();
-        }
-        if self.pending_apps.contains(app) {
-            return None;
-        }
-        if loader
-            .is_some_and(|loader| loader.request(Request::AppIcon(app.clone(), source.clone())))
-        {
-            self.pending_apps.insert(app.clone());
-            return None;
-        }
-        let icon = load(source);
-        self.cache.insert(app.clone(), icon.clone());
-        icon
+        let request = || Request::AppIcon(app.clone(), source.clone());
+        find(&mut self.apps, app, loader, request, || load(source))
     }
 
     pub(crate) fn window_icon(
@@ -65,19 +53,10 @@ impl AppIcons {
         window: WindowId,
         loader: Option<&DockLoader>,
     ) -> Option<Artwork> {
-        if let Some(icon) = self.window_cache.get(&window) {
-            return icon.clone();
-        }
-        if self.pending_windows.contains(&window) {
-            return None;
-        }
-        if loader.is_some_and(|loader| loader.request(Request::WindowIcon(window))) {
-            self.pending_windows.insert(window);
-            return None;
-        }
-        let icon = load_window(window);
-        self.window_cache.insert(window, icon.clone());
-        icon
+        let request = || Request::WindowIcon(window);
+        find(&mut self.windows, &window, loader, request, || {
+            load_window(window)
+        })
     }
 
     pub(crate) fn forget_closed(
@@ -85,22 +64,16 @@ impl AppIcons {
         apps: &HashSet<&AppId>,
         is_open: impl Fn(WindowId) -> bool,
     ) {
-        self.window_cache.retain(|window, _| is_open(*window));
-        let too_many = self.cache.len() > apps.len() + MAX_CLOSED_APP_ICONS;
-        self.cache
-            .retain(|app, icon| apps.contains(app) || (icon.is_some() && !too_many));
+        self.windows.forget(|window| is_open(*window), 0);
+        self.apps
+            .forget(|app| apps.contains(app), MAX_CLOSED_APP_ICONS);
     }
 
     pub(crate) fn accept(&mut self, loaded: Loaded) {
+        let now = Instant::now();
         match loaded {
-            Loaded::AppIcon(app, icon) => {
-                self.pending_apps.remove(&app);
-                self.cache.insert(app, icon);
-            }
-            Loaded::WindowIcon(window, icon) => {
-                self.pending_windows.remove(&window);
-                self.window_cache.insert(window, icon);
-            }
+            Loaded::AppIcon(app, icon) => self.apps.answered(app, icon, now),
+            Loaded::WindowIcon(window, icon) => self.windows.answered(window, icon, now),
             Loaded::AppName(..)
             | Loaded::Pins(_)
             | Loaded::ImportFailed
@@ -109,6 +82,24 @@ impl AppIcons {
             | Loaded::NewPin(_) => {}
         }
     }
+}
+
+fn find<K: Eq + Hash + Clone>(
+    icons: &mut IconCache<K>,
+    key: &K,
+    loader: Option<&DockLoader>,
+    request: impl Fn() -> Request,
+    load_here: impl Fn() -> Option<Artwork>,
+) -> Option<Artwork> {
+    let now = Instant::now();
+    if icons.should_load(key, now) {
+        if loader.is_some_and(|loader| loader.request(request())) {
+            icons.asked(key.clone());
+        } else {
+            icons.answered(key.clone(), load_here(), now);
+        }
+    }
+    icons.get(key)
 }
 
 pub(crate) fn load_window(window: WindowId) -> Option<Artwork> {
@@ -352,38 +343,5 @@ mod tests {
         let mut pixels = vec![100, 50, 25, 128, 255, 255, 255, 255];
         premultiply_if_needed(&mut pixels);
         assert_eq!(pixels, vec![100, 50, 25, 128, 255, 255, 255, 255]);
-    }
-
-    fn picture() -> Option<Artwork> {
-        Artwork::from_premultiplied_bgra(1, 1, Arc::from([0u8; 4].as_slice()))
-    }
-
-    #[test]
-    fn closed_windows_and_failed_icons_are_forgotten() {
-        let app = |name: &str| AppId::new(name);
-        let mut icons = AppIcons::default();
-        icons.accept(Loaded::AppIcon(app("open"), None));
-        icons.accept(Loaded::AppIcon(app("closed"), picture()));
-        icons.accept(Loaded::AppIcon(app("closed without icon"), None));
-        icons.accept(Loaded::WindowIcon(WindowId(1), picture()));
-        icons.accept(Loaded::WindowIcon(WindowId(2), picture()));
-        let open = app("open");
-        icons.forget_closed(&HashSet::from([&open]), |window| window == WindowId(1));
-        assert_eq!(icons.cache.len(), 2);
-        assert!(!icons.cache.contains_key(&app("closed without icon")));
-        assert_eq!(
-            icons.window_cache.keys().collect::<Vec<_>>(),
-            [&WindowId(1)]
-        );
-    }
-
-    #[test]
-    fn many_closed_apps_do_not_keep_their_icons() {
-        let mut icons = AppIcons::default();
-        for number in 0..=MAX_CLOSED_APP_ICONS {
-            icons.accept(Loaded::AppIcon(AppId::new(&number.to_string()), picture()));
-        }
-        icons.forget_closed(&HashSet::new(), |_| false);
-        assert!(icons.cache.is_empty());
     }
 }
