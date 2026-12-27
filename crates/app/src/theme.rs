@@ -1,4 +1,4 @@
-use refined_windows_core::scene::{Color, ColorMode, Font, TextStyle, Weight};
+use refined_windows_core::scene::{Color, ColorMode, ContrastColors, Font, TextStyle, Weight};
 use refined_windows_core::usage::Level;
 
 pub(crate) const MINT: Color = Color::rgb(0x6E, 0xE7, 0xB7);
@@ -27,6 +27,7 @@ const DIMMED_PERCENT: u16 = 55;
 pub(crate) struct Palette {
     ink: Color,
     ink_percent: u16,
+    solid_ink: bool,
     pub(crate) mint: Color,
     pub(crate) amber: Color,
     pub(crate) red: Color,
@@ -46,6 +47,7 @@ impl Palette {
         Self {
             ink: Color::white(255),
             ink_percent: 100,
+            solid_ink: false,
             mint: MINT,
             amber: AMBER,
             red: RED,
@@ -59,6 +61,7 @@ impl Palette {
         Self {
             ink: Color::black(255),
             ink_percent: LIGHT_INK_PERCENT,
+            solid_ink: false,
             mint: MINT_ON_LIGHT,
             amber: AMBER_ON_LIGHT,
             red: RED_ON_LIGHT,
@@ -72,10 +75,28 @@ impl Palette {
         match mode {
             ColorMode::Dark => Self::dark(),
             ColorMode::Light => Self::light(),
+            ColorMode::Contrast(colors) => Self::contrast(colors),
+        }
+    }
+
+    const fn contrast(colors: ContrastColors) -> Self {
+        Self {
+            ink: colors.text,
+            ink_percent: 100,
+            solid_ink: true,
+            mint: colors.accent,
+            amber: colors.text,
+            red: colors.text,
+            amber_text: colors.text,
+            link: colors.link,
+            on_accent: colors.on_accent,
         }
     }
 
     pub(crate) fn ink(&self, alpha: u8) -> Color {
+        if self.solid_ink {
+            return self.ink.with_alpha(alpha.saturating_mul(2));
+        }
         let scaled = u16::from(alpha) * self.ink_percent / 100;
         self.ink.with_alpha(u8::try_from(scaled).unwrap_or(u8::MAX))
     }
@@ -90,6 +111,14 @@ impl Palette {
 
     pub(crate) fn label(&self) -> Color {
         self.ink(LABEL_ALPHA)
+    }
+
+    pub(crate) const fn switch_knob(&self) -> Color {
+        if self.solid_ink {
+            self.on_accent
+        } else {
+            Color::white(u8::MAX)
+        }
     }
 
     pub(crate) fn track(&self) -> Color {
@@ -189,6 +218,24 @@ mod tests {
         );
         assert_eq!((light.red, light.green, light.blue), (0, 0, 0));
         assert!(light.alpha > Palette::light().secondary().alpha);
+    }
+
+    #[test]
+    fn high_contrast_writes_every_text_in_the_solid_color_of_the_theme() {
+        let text = Color::rgb(0xFF, 0xFE, 0x01);
+        let palette = Palette::for_mode(ColorMode::Contrast(ContrastColors {
+            background: Color::black(255),
+            text,
+            accent: Color::rgb(0, 0xFF, 0),
+            on_accent: Color::rgb(1, 1, 1),
+            link: Color::rgb(0, 0, 0xFF),
+        }));
+        assert_eq!(
+            [palette.text(), palette.secondary(), palette.label()],
+            [text; 3]
+        );
+        assert!(palette.track().alpha > Palette::dark().track().alpha);
+        assert_eq!(palette.on_accent, Color::rgb(1, 1, 1));
     }
 
     #[test]

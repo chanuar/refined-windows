@@ -1,7 +1,7 @@
 use refined_windows_core::accessibility::Label;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{
-    Action, Area, Color, HitArea, Point, Scene, Shape, TextMetrics, Weight,
+    Action, Area, HitArea, Point, Scene, Shape, TextMetrics, Weight,
 };
 
 use crate::panel_scenes::Column;
@@ -167,7 +167,7 @@ fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Prefer
         },
         radius: knob_radius,
         fill: if on {
-            Color::white(255)
+            palette.switch_knob()
         } else {
             palette.text()
         },
@@ -264,6 +264,8 @@ fn finish_row(column: &mut Column<'_>, top: f32, action: Action) {
 mod tests {
     use super::*;
     use crate::pill_scenes::tests::FixedWidthText;
+    use refined_windows_core::scene::Color;
+
     use crate::theme::MINT;
 
     fn panel(state: HotkeyState) -> SettingsPanel {

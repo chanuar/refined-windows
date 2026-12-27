@@ -22,7 +22,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 use refined_windows_core::focus::{self, FocusStep};
 use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::{Dpi, Rect};
-use refined_windows_core::scene::{Action, Area, Point, Scene};
+use refined_windows_core::scene::{Action, Area, Point, Scene, Size};
 
 use crate::accessibility::{self, Accessible, Focus, Kind, Press};
 use crate::appearance::Look;
@@ -145,7 +145,7 @@ impl PanelWindow {
         set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
         let visual = PanelVisual::new(glass, hwnd, content.corner_dips())?;
         visual.apply_look(glass, look)?;
-        let dpi = fitting_dpi(scene.size.height, anchor);
+        let dpi = fitting_dpi(glass, scene.size, anchor);
         visual.draw(glass, &scene, Marked::default(), dpi)?;
         let accessible = Accessible::new(hwnd, Kind::Panel);
         accessible.describe(Some(&scene));
@@ -169,10 +169,10 @@ impl PanelWindow {
     }
 
     pub(crate) fn update(&mut self, glass: &Glass, scene: Scene, anchor: &Anchor) -> Result<()> {
-        if scene == self.scene && *anchor == self.anchor {
+        let dpi = fitting_dpi(glass, scene.size, anchor);
+        if scene == self.scene && *anchor == self.anchor && dpi == self.dpi {
             return Ok(());
         }
-        let dpi = fitting_dpi(scene.size.height, anchor);
         let redraw = scene != self.scene || dpi != self.dpi;
         let hovered = self.hovered_area();
         self.focused = self
@@ -378,16 +378,19 @@ pub(crate) enum Click {
     Outside,
 }
 
-fn fitting_dpi(height: f32, anchor: &Anchor) -> u32 {
+fn fitting_dpi(glass: &Glass, size: Size, anchor: &Anchor) -> u32 {
     let band = rect_to_win32(anchor.band);
     // SAFETY: MonitorFromRect only reads the rectangle and always returns a monitor here.
     let monitor = unsafe { MonitorFromRect(&raw const band, MONITOR_DEFAULTTONEAREST) };
     let Some(monitor) = monitor_rect(monitor) else {
         return anchor.dpi;
     };
-    let needed = dips_to_whole(height + GAP_ABOVE_BAND_DIPS + EDGE_DIPS);
-    Dpi::new(anchor.dpi)
-        .shrunk_to_fit(needed, anchor.band.top - monitor.top)
+    let tall = dips_to_whole(size.height + GAP_ABOVE_BAND_DIPS + EDGE_DIPS);
+    let wide = dips_to_whole(size.width + EDGE_DIPS * 2.0);
+    glass
+        .enlarged_for_reading(Dpi::new(anchor.dpi))
+        .shrunk_to_fit(tall, anchor.band.top - monitor.top)
+        .shrunk_to_fit(wide, anchor.band.width())
         .value()
 }
 
