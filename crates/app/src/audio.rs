@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{PROPERTYKEY, S_OK};
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
@@ -64,10 +64,14 @@ impl AudioDevices {
         Ok(Self { devices, watcher })
     }
 
-    pub(crate) fn default_output(&self) -> Option<Device> {
+    /// `None` when the PC has no output; an error when the sound service does not answer.
+    pub(crate) fn default_output(&self) -> Result<Option<Device>> {
         // SAFETY: the enumerator is live.
-        let device = unsafe { self.devices.GetDefaultAudioEndpoint(eRender, eConsole) }.ok()?;
-        Device::new(device)
+        match unsafe { self.devices.GetDefaultAudioEndpoint(eRender, eConsole) } {
+            Ok(device) => Ok(Device::new(device)),
+            Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn outputs(&self) -> Vec<Device> {

@@ -18,6 +18,7 @@ use crate::taskbar_dock::SOUND_SETTINGS;
 use crate::{app_icons, app_names};
 
 const APPS_EVERY: Duration = Duration::from_secs(1);
+const OPEN_AGAIN_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct SoundReading {
@@ -133,9 +134,7 @@ impl SoundMixer {
                         request: Request::Changed(change),
                     });
                 });
-                if let Some(worker) = Worker::new(on_sound_change, shared, on_change) {
-                    worker.run(&inbox);
-                }
+                Worker::new(on_sound_change, shared, on_change).run(&inbox);
                 if initialized {
                     // SAFETY: pairs with the successful CoInitializeEx above on this thread.
                     unsafe { CoUninitialize() };
@@ -242,7 +241,9 @@ struct KnownApp {
 }
 
 struct Worker<F> {
-    devices: AudioDevices,
+    devices: Option<AudioDevices>,
+    /// The sound service of Windows restarts at times, and what was open stops answering.
+    unanswered: bool,
     on_sound_change: OnSoundChange,
     in_use: Option<(String, MainVolume)>,
     outputs: Vec<Device>,
@@ -255,9 +256,10 @@ struct Worker<F> {
 }
 
 impl<F: Fn()> Worker<F> {
-    fn new(on_sound_change: OnSoundChange, shared: Shared, on_change: F) -> Option<Self> {
-        Some(Self {
-            devices: AudioDevices::new(Arc::clone(&on_sound_change)).ok()?,
+    fn new(on_sound_change: OnSoundChange, shared: Shared, on_change: F) -> Self {
+        Self {
+            devices: None,
+            unanswered: true,
             on_sound_change,
             in_use: None,
             outputs: Vec::new(),
@@ -267,16 +269,32 @@ impl<F: Fn()> Worker<F> {
             applied: 0,
             shared,
             on_change,
-        })
+        }
+    }
+
+    fn open(&mut self) {
+        self.in_use = None;
+        self.devices = AudioDevices::new(Arc::clone(&self.on_sound_change)).ok();
+        self.read_devices();
+        self.read_volume();
+    }
+
+    const fn read_every(&self) -> Option<Duration> {
+        if self.watching_apps {
+            Some(APPS_EVERY)
+        } else if self.unanswered {
+            Some(OPEN_AGAIN_EVERY)
+        } else {
+            None
+        }
     }
 
     fn run(mut self, inbox: &Receiver<Numbered>) {
-        self.read_devices();
-        self.read_volume();
+        self.open();
         self.publish(0);
         loop {
-            let first = if self.watching_apps {
-                match inbox.recv_timeout(APPS_EVERY) {
+            let first = if let Some(wait) = self.read_every() {
+                match inbox.recv_timeout(wait) {
                     Ok(request) => Some(request),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -298,7 +316,10 @@ impl<F: Fn()> Worker<F> {
             .iter()
             .map(|request| request.number)
             .fold(self.applied, u64::max);
-        let mut read_apps = batch.is_empty();
+        if self.unanswered && batch.is_empty() {
+            self.open();
+        }
+        let mut read_apps = batch.is_empty() && self.watching_apps;
         for request in without_repeated_levels(batch) {
             match request {
                 Request::SetLevel(Level::MainVolume, percent) => {
@@ -346,15 +367,25 @@ impl<F: Fn()> Worker<F> {
     }
 
     fn read_devices(&mut self) {
-        let used = self.devices.default_output();
+        let used = self.devices.as_ref().map(AudioDevices::default_output);
+        let answered = matches!(used, Some(Ok(_)));
+        let used = used.and_then(Result::ok).flatten();
         let used_id = used.as_ref().map(|device| device.id.clone());
-        if self.in_use.as_ref().map(|(id, _)| id) != used_id.as_ref() {
+        let still_open = self
+            .in_use
+            .as_ref()
+            .is_some_and(|(id, volume)| Some(id) == used_id.as_ref() && volume.read().is_some());
+        if !still_open {
             self.in_use = used.and_then(|device| {
                 let volume = device.main_volume(Arc::clone(&self.on_sound_change)).ok()?;
                 Some((device.id, volume))
             });
         }
-        self.outputs = self.devices.outputs();
+        self.unanswered = !answered || (used_id.is_some() && self.in_use.is_none());
+        self.outputs = self
+            .devices
+            .as_ref()
+            .map_or_else(Vec::new, AudioDevices::outputs);
         self.reading.outputs = self
             .outputs
             .iter()
@@ -371,6 +402,7 @@ impl<F: Fn()> Worker<F> {
 
     fn read_volume(&mut self) {
         self.reading.main = self.in_use.as_ref().and_then(|(_, volume)| volume.read());
+        self.unanswered |= self.in_use.is_some() && self.reading.main.is_none();
     }
 
     fn sessions(&self) -> impl Iterator<Item = AppSession> {
@@ -441,7 +473,7 @@ impl<F: Fn()> Worker<F> {
         let running: HashSet<&str> = apps.iter().map(|app| app.program.as_str()).collect();
         self.known_apps
             .retain(|key, _| running.contains(key.as_str()));
-        self.reading.apps = in_order(without_idle_twins(apps));
+        self.reading.apps = in_order(without_idle_twins(apps, &self.reading.apps));
         self.reading.apps_known = true;
     }
 
@@ -474,8 +506,10 @@ impl AppSession {
     }
 }
 
-/// Programs leave silent sessions behind in the outputs they used before.
-fn without_idle_twins(apps: Vec<AppVolume>) -> Vec<AppVolume> {
+/// Programs leave silent sessions behind in the outputs they used before. Of two silent ones the
+/// one on screen stays, so its slider never changes hands while it is held.
+fn without_idle_twins(apps: Vec<AppVolume>, shown: &[AppVolume]) -> Vec<AppVolume> {
+    let is_shown = |app: &AppVolume| shown.iter().any(|shown| shown.key == app.key);
     let mut kept: Vec<AppVolume> = Vec::new();
     for app in apps {
         let twin = kept.iter().position(|other| other.program == app.program);
@@ -483,7 +517,8 @@ fn without_idle_twins(apps: Vec<AppVolume>) -> Vec<AppVolume> {
             Some((_, other)) if other.is_playing && !app.is_playing => {}
             Some((place, other)) if app.is_playing && !other.is_playing => kept[place] = app,
             Some((_, other)) if app.is_playing && other.is_playing => kept.push(app),
-            Some((place, _)) if app.other_output.is_none() => kept[place] = app,
+            Some((_, other)) if is_shown(other) => {}
+            Some((place, _)) if is_shown(&app) || app.other_output.is_none() => kept[place] = app,
             Some(_) => {}
             None => kept.push(app),
         }
@@ -491,8 +526,13 @@ fn without_idle_twins(apps: Vec<AppVolume>) -> Vec<AppVolume> {
     kept
 }
 
+/// Apps from the store may share one program, so they go by their own name for Windows.
 fn program_of(source: &AppSource) -> Option<String> {
-    Some(source.executable.as_deref()?.to_str()?.to_lowercase())
+    let program = match &source.user_model_id {
+        Some(id) => id,
+        None => source.executable.as_deref()?.to_str()?,
+    };
+    Some(program.to_lowercase())
 }
 
 fn look_up(source: &AppSource) -> KnownApp {
@@ -650,7 +690,7 @@ pub(crate) mod tests {
             ..app("Music", 80)
         };
         let shown = |apps: Vec<AppVolume>| -> Vec<u8> {
-            without_idle_twins(apps)
+            without_idle_twins(apps, &[])
                 .iter()
                 .map(|app| app.volume.percent)
                 .collect()
@@ -661,6 +701,10 @@ pub(crate) mod tests {
         assert_eq!(shown(vec![on_screen(false), here(false)]), [80]);
         assert_eq!(shown(vec![here(false), on_screen(false)]), [80]);
         assert_eq!(shown(vec![on_screen(false)]), [30]);
+        let held = without_idle_twins(vec![on_screen(false), here(false)], &[on_screen(true)]);
+        assert_eq!(held[0].volume.percent, 30);
+        let held = without_idle_twins(vec![here(false), on_screen(false)], &[on_screen(true)]);
+        assert_eq!(held[0].volume.percent, 30);
     }
 
     #[test]
