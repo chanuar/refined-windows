@@ -6,9 +6,26 @@ use super::token::{Token, TokenError, TokenSource};
 use crate::child::{CaptureError, Captured, capture_output};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+const TOKEN_VARIABLES: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GhCli;
+
+impl GhCli {
+    /// The active account as `gh` has it written down, without asking GitHub. A token in the
+    /// environment takes the place of that account and does not say whose it is.
+    pub fn account(self) -> Option<String> {
+        if TOKEN_VARIABLES
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+        {
+            return None;
+        }
+        let mut command = Command::new("gh");
+        command.args(["config", "get", "user", "--host", "github.com"]);
+        account_printed_by(command, TIMEOUT)
+    }
+}
 
 impl TokenSource for GhCli {
     fn token(&self) -> Result<Token, TokenError> {
@@ -16,6 +33,13 @@ impl TokenSource for GhCli {
         command.args(["auth", "token", "--hostname", "github.com"]);
         token_printed_by(command, TIMEOUT)
     }
+}
+
+fn account_printed_by(command: Command, timeout: Duration) -> Option<String> {
+    let Captured { bytes, succeeded } = capture_output(command, timeout).ok()?;
+    let printed = String::from_utf8(bytes).ok()?;
+    let account = printed.trim();
+    (succeeded && !account.is_empty()).then(|| account.to_owned())
 }
 
 fn token_printed_by(command: Command, timeout: Duration) -> Result<Token, TokenError> {
@@ -73,6 +97,14 @@ mod tests {
     fn the_printed_line_is_the_token() {
         let token = token_printed_by(cmd("echo invented-token"), ENOUGH).expect("token");
         assert_eq!(token.secret(), "invented-token");
+    }
+
+    #[test]
+    fn the_account_is_known_only_when_it_is_printed() {
+        let account = |script| account_printed_by(cmd(script), ENOUGH);
+        assert_eq!(account("echo ana-sample").as_deref(), Some("ana-sample"));
+        assert_eq!(account("echo ana-sample& exit 1"), None);
+        assert_eq!(account("exit 0"), None);
     }
 
     #[test]

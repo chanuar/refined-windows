@@ -46,6 +46,7 @@ pub(crate) enum Update {
     CodexPlan(Option<String>),
     Claude(Reading<UsageLimits>),
     GitHub(Reading<GitHubSnapshot>),
+    GitHubAccountChanged,
     Failed(Source, Cause),
 }
 
@@ -53,6 +54,7 @@ pub(crate) enum Update {
 enum Job {
     Codex,
     GitHub,
+    GitHubAccount,
     Claude,
     ClaudeUsage,
 }
@@ -62,6 +64,7 @@ type Client = GitHubClient<WinHttpTransport, GhCli>;
 enum Answer {
     Codex(Result<SourcedLimits, CodexError>),
     GitHub(GitHubAnswer),
+    GitHubAccount(Option<String>),
     ClaudeUsage(Result<UsageReport, ClaudeError>),
 }
 
@@ -222,6 +225,9 @@ struct Worker {
     scheduler: Scheduler<Job>,
     queries: Queries,
     github: Option<Client>,
+    /// Whether the data in the cache belongs to the account in use, and so may be shown.
+    github_confirmed: bool,
+    github_failure: Option<Cause>,
     claude_read_at: Option<Timestamp>,
     claude_usage_read_at: Option<Timestamp>,
     sessions: Option<SessionWatch>,
@@ -272,6 +278,8 @@ impl Worker {
             scheduler: Scheduler::new(),
             queries,
             github: None,
+            github_confirmed: false,
+            github_failure: None,
             claude_usage_read_at: None,
             sessions: None,
             session_read_at: None,
@@ -284,6 +292,7 @@ impl Worker {
     fn run(mut self, stop: &OwnedHandle, timer: &OwnedHandle) {
         let now = SystemClock.now();
         self.send_cached();
+        self.check_github_account();
         self.schedule_first_runs(now);
         loop {
             for answer in self.queries.take_answers() {
@@ -370,8 +379,31 @@ impl Worker {
         if let Some(reading) = &self.cache.claude {
             self.outbox.send(Update::Claude(reading.clone()));
         }
-        if let Some(reading) = &self.cache.github {
+    }
+
+    fn check_github_account(&mut self) {
+        if self.cache.github.is_some() {
+            self.queries.start(Job::GitHubAccount, || {
+                Answer::GitHubAccount(GhCli.account())
+            });
+        }
+    }
+
+    fn github_account_answered(&mut self, account: Option<&str>) {
+        let (Some(account), Some(reading)) = (account, &self.cache.github) else {
+            return;
+        };
+        if !reading.value.login.eq_ignore_ascii_case(account) {
+            self.cache.github = None;
+            self.github_confirmed = false;
+            self.save_cache();
+            self.outbox.send(Update::GitHubAccountChanged);
+        } else if !self.github_confirmed {
+            self.github_confirmed = true;
             self.outbox.send(Update::GitHub(reading.clone()));
+            if let Some(cause) = self.github_failure {
+                self.fail(Source::GitHub, cause);
+            }
         }
     }
 
@@ -388,7 +420,7 @@ impl Worker {
     fn run_job(&mut self, job: Job) {
         let wanted = match job {
             Job::Codex | Job::Claude | Job::ClaudeUsage => self.demand.wants_limits(),
-            Job::GitHub => self.demand.wants_github(),
+            Job::GitHub | Job::GitHubAccount => self.demand.wants_github(),
         };
         if !wanted {
             return;
@@ -396,6 +428,7 @@ impl Worker {
         match job {
             Job::Codex => self.ask_codex(),
             Job::GitHub => self.ask_github(),
+            Job::GitHubAccount => self.check_github_account(),
             Job::Claude => self.refresh_claude(),
             Job::ClaudeUsage => self.ask_claude_usage(),
         }
@@ -405,6 +438,7 @@ impl Worker {
         match answer {
             Answer::Codex(outcome) => self.codex_answered(outcome),
             Answer::GitHub(answer) => self.github_answered(answer),
+            Answer::GitHubAccount(account) => self.github_account_answered(account.as_deref()),
             Answer::ClaudeUsage(outcome) => self.claude_usage_answered(outcome),
         }
     }
@@ -570,6 +604,8 @@ impl Worker {
                     .set_interval(Job::GitHub, GITHUB_EVERY, SystemClock.now());
                 let reading = Reading::new(snapshot, answer.asked_at);
                 self.cache.github = Some(reading.clone());
+                self.github_confirmed = true;
+                self.github_failure = None;
                 self.save_cache();
                 self.outbox.send(Update::GitHub(reading));
             }
@@ -584,7 +620,9 @@ impl Worker {
                 if cause == Cause::NotSignedIn && self.cache.github.take().is_some() {
                     self.save_cache();
                 }
+                self.github_failure = Some(cause);
                 self.fail(Source::GitHub, cause);
+                self.check_github_account();
             }
         }
     }
@@ -808,6 +846,44 @@ mod tests {
         assert_eq!(
             inbox.try_iter().collect::<Vec<_>>(),
             [Update::Failed(Source::GitHub, Cause::NotSignedIn)]
+        );
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn saved_github_data_waits_for_its_account() {
+        let (mut worker, inbox) = worker("same-account", &with_github());
+        let login = with_github().github.expect("seeded").value.login;
+        worker.send_cached();
+        worker.github_account_answered(None);
+        assert!(
+            !inbox
+                .try_iter()
+                .any(|sent| matches!(sent, Update::GitHub(_)))
+        );
+        worker.github_answered(github_failed(Cause::Offline));
+        let _before = inbox.try_iter().count();
+        worker.github_account_answered(Some(&login.to_uppercase()));
+        worker.github_account_answered(Some(&login));
+        let sent: Vec<Update> = inbox.try_iter().collect();
+        assert!(matches!(
+            sent[..],
+            [
+                Update::GitHub(_),
+                Update::Failed(Source::GitHub, Cause::Offline)
+            ]
+        ));
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn the_data_of_another_github_account_is_forgotten() {
+        let (mut worker, inbox) = worker("other-account", &with_github());
+        worker.github_account_answered(Some("someone-else"));
+        assert_eq!(stored(&worker).github, None);
+        assert_eq!(
+            inbox.try_iter().collect::<Vec<_>>(),
+            [Update::GitHubAccountChanged]
         );
         std::fs::remove_dir_all(&worker.folder).expect("cleanup");
     }
