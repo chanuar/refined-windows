@@ -63,6 +63,7 @@ impl State {
         for _ in 0..notches.unsigned_abs() {
             self.presenter.act(&action);
         }
+        self.turn_panel(&action);
         self.refresh_panel();
         self.hover_panel(sender, turned);
     }

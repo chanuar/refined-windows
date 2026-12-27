@@ -115,6 +115,8 @@ const BAND_FADE_TIMER: usize = 13;
 const BAND_FADE_FRAME_MS: u32 = 15;
 const TRAY_MENU_TIMER: usize = 14;
 const FLYOUT_TIMER: usize = 15;
+const PANEL_TURN_TIMER: usize = 16;
+const PANEL_TURN_MS: u32 = 260;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandMode {
@@ -1244,6 +1246,7 @@ impl State {
             }
             Action::Toggle(_) => {
                 self.presenter.act(action);
+                self.turn_panel(action);
                 self.refresh_views();
                 self.relayout();
                 self.refresh_dock();
@@ -1260,6 +1263,7 @@ impl State {
             Action::ShowConnections => self.toggle(PanelContent::Connections),
             Action::SetLevel(..) | Action::StepLevel(..) | Action::Sound(_) => {
                 self.presenter.act(action);
+                self.turn_panel(action);
                 self.refresh_status();
                 self.refresh_panel();
             }
@@ -1269,12 +1273,14 @@ impl State {
                     self.close_panel();
                 }
                 self.presenter.act(action);
+                self.turn_panel(action);
                 self.refresh_panel();
                 self.refresh_status();
             }
             Action::Dock(_) => self.act_on_dock(action),
             Action::Media(_) | Action::Connections(_) | Action::ClockPanel(_) => {
                 self.presenter.act(action);
+                self.turn_panel(action);
                 self.refresh_panel();
             }
             Action::Quit => {
@@ -1486,12 +1492,31 @@ impl State {
         if content == PanelContent::DockMenu {
             return;
         }
+        let updated = self
+            .panel
+            .as_mut()
+            .map(|panel| panel.update(&self.glass, scene, &anchor));
+        match updated {
+            Some(Ok(true)) => self.schedule(PANEL_TURN_TIMER, PANEL_TURN_MS),
+            Some(Err(_)) => self.close_panel(),
+            Some(Ok(false)) | None => {}
+        }
+        self.name_panel();
+    }
+
+    fn turn_panel(&mut self, action: &Action) {
+        if let Some(panel) = self.panel.as_mut() {
+            panel.turn_next(action.turn());
+        }
+    }
+
+    fn settle_panel(&mut self) {
+        self.cancel(PANEL_TURN_TIMER);
         if let Some(panel) = self.panel.as_mut()
-            && panel.update(&self.glass, scene, &anchor).is_err()
+            && panel.settle().is_err()
         {
             self.close_panel();
         }
-        self.name_panel();
     }
 
     fn close_panel(&mut self) {
@@ -2029,6 +2054,7 @@ fn timer_fired(control: HWND, timer: usize) {
         ISLANDS_TIMER => with_state(State::refresh_merge),
         PREVIEW_FADE_TIMER => with_state(State::step_preview_fade),
         PANEL_CLOSE_TIMER => with_state(|state| state.closing_panel = None),
+        PANEL_TURN_TIMER => with_state(State::settle_panel),
         CARD_TIMER => with_state(State::step_cards),
         BAND_FADE_TIMER => with_state(State::step_band_fades),
         TRAY_MENU_TIMER => with_state(State::follow_tray_menu),

@@ -16,6 +16,7 @@ mod launch;
 mod motion;
 mod notifier;
 mod paint;
+mod panel_turn;
 mod panel_visual;
 mod panel_window;
 mod pill_window;
