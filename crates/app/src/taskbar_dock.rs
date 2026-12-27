@@ -319,6 +319,14 @@ impl TaskbarDock {
             .map(|pinned| pinned.launch.clone())
     }
 
+    pub(crate) fn pinned_launches(&self, app: &AppId) -> Vec<String> {
+        self.pinned
+            .iter()
+            .filter(|pinned| pinned.app == *app)
+            .map(|pinned| pinned.launch.clone())
+            .collect()
+    }
+
     pub(crate) fn menu(
         &mut self,
         dock: usize,
@@ -373,7 +381,12 @@ impl TaskbarDock {
     fn pinned_app_for(&self, source: &AppSource) -> Option<AppId> {
         self.pinned
             .iter()
-            .find(|pinned| same_app(&pinned.source, source))
+            .find(|pinned| has_same_id(&pinned.source, source))
+            .or_else(|| {
+                self.pinned
+                    .iter()
+                    .find(|pinned| same_app(&pinned.source, source))
+            })
             .map(|pinned| pinned.app.clone())
     }
 }
@@ -384,6 +397,10 @@ fn system_target(command: &DockCommand) -> Option<&'static str> {
         DockCommand::OpenTaskbarSettings => Some(TASKBAR_SETTINGS),
         _ => None,
     }
+}
+
+fn has_same_id(pinned: &AppSource, window: &AppSource) -> bool {
+    pinned.user_model_id.is_some() && window.user_model_id.is_some() && same_app(pinned, window)
 }
 
 fn same_app(pinned: &AppSource, window: &AppSource) -> bool {
@@ -453,7 +470,7 @@ mod tests {
         }
     }
 
-    fn pinned_launches(dock: &TaskbarDock) -> Vec<String> {
+    fn all_launches(dock: &TaskbarDock) -> Vec<String> {
         dock.pinned.iter().map(|pin| pin.launch.clone()).collect()
     }
 
@@ -464,12 +481,47 @@ mod tests {
         dock
     }
 
+    fn pin(name: &str, source: AppSource) -> PinnedApp {
+        PinnedApp::for_tests(AppId::new(name), name, source)
+    }
+
+    #[test]
+    fn a_window_joins_the_pin_with_its_id_before_one_of_the_same_program() {
+        let browser = Some(r"C:\Apps\browser.exe");
+        let dock = TaskbarDock {
+            pinned: vec![
+                pin("browser", source(None, browser)),
+                pin("mail", source(Some("Mail.App"), browser)),
+            ],
+            ..TaskbarDock::default()
+        };
+        let mail = source(Some("Mail.App"), browser);
+        assert_eq!(dock.pinned_app_for(&mail), Some(AppId::new("mail")));
+        let other = source(Some("Other.App"), browser);
+        assert_eq!(dock.pinned_app_for(&other), Some(AppId::new("browser")));
+    }
+
+    #[test]
+    fn copies_of_a_pin_are_found_together() {
+        let editor = || source(None, Some(r"C:\Apps\editor.exe"));
+        let mut copy = pin("editor", editor());
+        copy.launch = "copy".to_owned();
+        let dock = TaskbarDock {
+            pinned: vec![pin("editor", editor()), copy],
+            ..TaskbarDock::default()
+        };
+        assert_eq!(
+            dock.pinned_launches(&AppId::new("editor")),
+            ["editor", "copy"]
+        );
+    }
+
     #[test]
     fn reordering_pins_keeps_the_ones_without_room() {
         let mut dock = dock_with(&["a", "b", "x", "c"], &["a", "b", "c"]);
         let saved = dock.reorder(1, &app("a"), &app("c")).expect("a new order");
         assert_eq!(saved, launches(&["b", "c", "a", "x"]));
-        assert_eq!(pinned_launches(&dock), saved);
+        assert_eq!(all_launches(&dock), saved);
     }
 
     #[test]
@@ -494,7 +546,7 @@ mod tests {
         let late = Loaded::Pins(dock.pinned.clone());
         dock.reorder(0, &app("c"), &app("a")).expect("a new order");
         dock.accept(late);
-        assert_eq!(pinned_launches(&dock), launches(&["c", "a", "b"]));
+        assert_eq!(all_launches(&dock), launches(&["c", "a", "b"]));
     }
 
     #[test]
@@ -505,7 +557,7 @@ mod tests {
             assert_eq!(dock.reorder(0, &app(moved), &app(onto)), None);
         }
         assert_eq!(dock.reorder(7, &app("a"), &app("b")), None);
-        assert_eq!(pinned_launches(&dock), launches(&["a", "b"]));
+        assert_eq!(all_launches(&dock), launches(&["a", "b"]));
     }
 
     #[test]
