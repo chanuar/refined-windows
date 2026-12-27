@@ -97,6 +97,11 @@ pub fn stacked_above_band(band: Rect, dpi: Dpi, sizes: &[(u32, u32)]) -> Vec<Rec
     placed
 }
 
+pub fn stack_height(sizes: &[(u32, u32)]) -> u32 {
+    let cards: u32 = sizes.iter().map(|&(_, height)| height + CARD_GAP).sum();
+    cards + EDGE_MARGIN * 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +170,21 @@ mod tests {
         let mut stack = stack_of(&[1]);
         stack.pointer_entered(CardId(9));
         assert_eq!(stack.next_end(), Some(LASTING));
+    }
+
+    #[test]
+    fn a_stack_shrunk_to_its_height_stays_on_the_screen() {
+        let band = Rect {
+            left: 0,
+            top: 1008,
+            right: 1920,
+            bottom: 1080,
+        };
+        let sizes = [(340, 103); MAX_CARDS];
+        let large = Dpi::new(144).enlarged(225);
+        assert!(stacked_above_band(band, large, &sizes)[0].top < 0);
+        let fitting = large.shrunk_to_fit(stack_height(&sizes), band.top);
+        assert!(stacked_above_band(band, fitting, &sizes)[0].top >= 0);
     }
 
     #[test]

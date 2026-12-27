@@ -1,5 +1,7 @@
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, RECT};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HBRUSH, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HBRUSH, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, ReleaseCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
@@ -119,6 +121,13 @@ pub(crate) fn monitor_rect(monitor: HMONITOR) -> Option<Rect> {
         .ok()
         .ok()?;
     Some(rect_from_win32(info.rcMonitor))
+}
+
+pub(crate) fn room_above(band: Rect) -> Option<i32> {
+    let area = rect_to_win32(band);
+    // SAFETY: MonitorFromRect only reads the rectangle and always returns a monitor here.
+    let monitor = unsafe { MonitorFromRect(&raw const area, MONITOR_DEFAULTTONEAREST) };
+    monitor_rect(monitor).map(|monitor| band.top - monitor.top)
 }
 
 pub(crate) const fn rect_from_win32(rect: RECT) -> Rect {

@@ -5,9 +5,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DWMWINDOWATTRIBUTE, DwmSetWindowAttribute,
 };
-use windows::Win32::Graphics::Gdi::{
-    CreateRectRgn, DeleteObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MonitorFromRect, SetWindowRgn,
-};
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, SetWindowRgn};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
@@ -32,9 +30,7 @@ use crate::control::{
 use crate::glass::Glass;
 use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, scale_of};
 use crate::shell::dips_to_whole;
-use crate::win32::{
-    WM_MOUSELEAVE, is_foreground, monitor_rect, rect_to_win32, register_class, track_leave,
-};
+use crate::win32::{WM_MOUSELEAVE, is_foreground, register_class, room_above, track_leave};
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
 const GAP_ABOVE_BAND_DIPS: f32 = 12.0;
@@ -379,17 +375,14 @@ pub(crate) enum Click {
 }
 
 fn fitting_dpi(glass: &Glass, size: Size, anchor: &Anchor) -> u32 {
-    let band = rect_to_win32(anchor.band);
-    // SAFETY: MonitorFromRect only reads the rectangle and always returns a monitor here.
-    let monitor = unsafe { MonitorFromRect(&raw const band, MONITOR_DEFAULTTONEAREST) };
-    let Some(monitor) = monitor_rect(monitor) else {
+    let Some(room) = room_above(anchor.band) else {
         return anchor.dpi;
     };
     let tall = dips_to_whole(size.height + GAP_ABOVE_BAND_DIPS + EDGE_DIPS);
     let wide = dips_to_whole(size.width + EDGE_DIPS * 2.0);
     glass
         .enlarged_for_reading(Dpi::new(anchor.dpi))
-        .shrunk_to_fit(tall, anchor.band.top - monitor.top)
+        .shrunk_to_fit(tall, room)
         .shrunk_to_fit(wide, anchor.band.width())
         .value()
 }

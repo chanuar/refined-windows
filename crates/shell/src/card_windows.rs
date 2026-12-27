@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HINSTANCE, HWND, WPARAM};
 use windows::core::Result;
 
-use refined_windows_core::cards::{CardId, CardStack, stacked_above_band};
+use refined_windows_core::cards::{CardId, CardStack, stack_height, stacked_above_band};
 use refined_windows_core::layout::{Dpi, Rect, popup_dpi};
 use refined_windows_core::scene::Action;
 
@@ -14,6 +14,7 @@ use crate::glass::{Glass, PillShape};
 use crate::pill_window::PillWindow;
 use crate::presenter::PillView;
 use crate::shell::dips_to_whole;
+use crate::win32::room_above;
 
 const LASTING: Duration = Duration::from_secs(8);
 const FRAME: Duration = Duration::from_millis(15);
@@ -105,6 +106,10 @@ impl CardWindows {
             .filter(|card| !card.is_leaving())
             .collect();
         let sizes: Vec<(u32, u32)> = staying.iter().map(|card| card.size).collect();
+        let dpi = match room_above(band) {
+            Some(room) => dpi.shrunk_to_fit(stack_height(&sizes), room),
+            None => dpi,
+        };
         for (card, rect) in staying
             .into_iter()
             .zip(stacked_above_band(band, dpi, &sizes))
