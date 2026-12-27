@@ -4,6 +4,7 @@ mod app_icons;
 mod app_names;
 mod audio;
 mod autostart;
+mod bluetooth_audio;
 mod brightness;
 mod cache;
 mod card_scenes;

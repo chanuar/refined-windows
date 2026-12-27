@@ -12,7 +12,7 @@ use crate::panel_rows::{
     draw_link, draw_slider, draw_switch, glyph_in, row_area,
 };
 use crate::panel_scenes::Column;
-use crate::radios::{DeviceKind, PairedDevice};
+use crate::radios::{DeviceKind, Link, PairedDevice, RadioProblem};
 use crate::theme::{Palette, style};
 use crate::wifi::{NearbyNetworks, WifiNetwork};
 
@@ -59,6 +59,9 @@ fn draw_main(column: &mut Column<'_>, reading: &ConnectionsReading, locale: Loca
     );
     column.gap(SECTION_GAP);
     draw_tiles(column, reading, locale);
+    if let Some((kind, problem)) = reading.problem {
+        draw_problem(column, problem_text(kind, problem, locale));
+    }
     if reading.wired {
         draw_tall_row(
             column,
@@ -215,7 +218,7 @@ fn draw_brightness(column: &mut Column<'_>, screen: &Screen, named: bool, locale
 }
 
 fn draw_wifi(column: &mut Column<'_>, reading: &ConnectionsReading, locale: Locale) {
-    draw_view_header(column, RadioKind::Wifi, reading.wifi_on, locale);
+    draw_view_header(column, RadioKind::Wifi, reading, locale);
     if reading.wifi_on == Some(true) {
         draw_networks(column, reading, locale);
     } else {
@@ -235,6 +238,21 @@ fn draw_networks(column: &mut Column<'_>, reading: &ConnectionsReading, locale: 
             draw_note(
                 column,
                 locale.pick("Buscando redes", "Looking for networks"),
+            );
+        }
+        NearbyNetworks::NoneInRange => {
+            draw_note(
+                column,
+                locale.pick("No hay redes al alcance", "No networks in range"),
+            );
+        }
+        NearbyNetworks::Unavailable => {
+            draw_note(
+                column,
+                locale.pick(
+                    "Windows no ha podido buscar redes",
+                    "Windows could not look for networks",
+                ),
             );
         }
         NearbyNetworks::NeedsLocation => {
@@ -269,7 +287,7 @@ fn draw_networks(column: &mut Column<'_>, reading: &ConnectionsReading, locale: 
 }
 
 fn draw_bluetooth(column: &mut Column<'_>, reading: &ConnectionsReading, locale: Locale) {
-    draw_view_header(column, RadioKind::Bluetooth, reading.bluetooth_on, locale);
+    draw_view_header(column, RadioKind::Bluetooth, reading, locale);
     if reading.bluetooth_on != Some(true) {
         draw_note(
             column,
@@ -282,12 +300,7 @@ fn draw_bluetooth(column: &mut Column<'_>, reading: &ConnectionsReading, locale:
         );
     } else {
         for device in reading.devices.iter().take(MOST_DEVICES) {
-            let state = if device.connected {
-                locale.pick("Conectado", "Connected")
-            } else {
-                locale.pick("Sin conectar", "Not connected")
-            };
-            draw_tall_row(column, device_glyph(device.kind), &device.name, state, None);
+            draw_device(column, device, locale);
         }
         draw_left_out(
             column,
@@ -299,14 +312,68 @@ fn draw_bluetooth(column: &mut Column<'_>, reading: &ConnectionsReading, locale:
     draw_link(
         column,
         locale.pick(
-            "Añadir o conectar un dispositivo en Windows",
-            "Add or connect a device in Windows",
+            "Añadir un dispositivo en Windows",
+            "Add a device in Windows",
         ),
         Action::Dock(DockCommand::OpenBluetoothSettings),
     );
 }
 
-fn draw_view_header(column: &mut Column<'_>, kind: RadioKind, on: Option<bool>, locale: Locale) {
+fn draw_device(column: &mut Column<'_>, device: &PairedDevice, locale: Locale) {
+    let state = match device.link {
+        Some(Link::Changing { connect: true }) => locale.pick("Conectando", "Connecting"),
+        Some(Link::Changing { connect: false }) => locale.pick("Desconectando", "Disconnecting"),
+        Some(Link::Failed { connect: true }) => {
+            locale.pick("No responde. ¿Está cerca?", "No answer. Is it nearby?")
+        }
+        Some(Link::Failed { connect: false }) => {
+            locale.pick("No se ha podido desconectar", "Could not disconnect")
+        }
+        Some(Link::Available) | None if device.connected => locale.pick("Conectado", "Connected"),
+        Some(Link::Available) | None => locale.pick("Sin conectar", "Not connected"),
+    };
+    let (action, does) = match device.link {
+        Some(Link::Changing { .. }) => (None, None),
+        Some(Link::Available | Link::Failed { .. }) => (
+            Some(Action::Connections(ConnectionsCommand::Link {
+                device: device.address,
+                connect: !device.connected,
+            })),
+            Some(if device.connected {
+                locale.pick("Desconectar", "Disconnect")
+            } else {
+                locale.pick("Conectar", "Connect")
+            }),
+        ),
+        None => (Some(Action::Dock(DockCommand::OpenBluetoothSettings)), None),
+    };
+    let palette = column.palette;
+    let top = column.y;
+    let right = column.right;
+    if let Some(does) = does {
+        let does_style = style(12.0, Weight::Semibold, palette.mint);
+        let size = column.measure(does, does_style);
+        column.y = top + (TALL_ROW_HEIGHT - size.height) / 2.0;
+        column.text_at(does, does_style, right - size.width, None);
+        column.right = right - size.width - GAP;
+    }
+    column.y = top;
+    draw_tall_row(column, device_glyph(device.kind), &device.name, state, None);
+    column.right = right;
+    if let Some(action) = action {
+        column.hits.push(HitArea {
+            area: row_area(column, top, TALL_ROW_HEIGHT),
+            action,
+        });
+    }
+}
+
+fn draw_view_header(
+    column: &mut Column<'_>,
+    kind: RadioKind,
+    reading: &ConnectionsReading,
+    locale: Locale,
+) {
     let palette = column.palette;
     let name = radio_name(kind, locale);
     let top = column.y - 6.0;
@@ -324,7 +391,8 @@ fn draw_view_header(column: &mut Column<'_>, kind: RadioKind, on: Option<bool>, 
     let title = style(16.0, Weight::Semibold, palette.text());
     column.y = top + (BUTTON_SIZE - column.measure(name, title).height) / 2.0;
     column.text_at(name, title, back.left + back.width + 4.0, None);
-    if let Some(on) = on {
+    column.y = top + BUTTON_SIZE + 8.0;
+    if let Some(on) = reading.radio(kind) {
         draw_switch(column, on, top, BUTTON_SIZE);
         let area = Area::new(
             column.right - SWITCH_WIDTH - ROW_INSET,
@@ -342,7 +410,44 @@ fn draw_view_header(column: &mut Column<'_>, kind: RadioKind, on: Option<bool>, 
             action: Action::Connections(ConnectionsCommand::Toggle(kind)),
         });
     }
-    column.y = top + BUTTON_SIZE + 8.0;
+    if let Some((_, problem)) = reading.problem.filter(|(failed, _)| *failed == kind) {
+        draw_problem(column, problem_text(kind, problem, locale));
+    }
+}
+
+fn draw_problem(column: &mut Column<'_>, text: &str) {
+    let color = column.palette.amber_text;
+    column.line(text, style(12.0, Weight::Regular, color));
+    column.gap(8.0);
+}
+
+const fn problem_text(kind: RadioKind, problem: RadioProblem, locale: Locale) -> &'static str {
+    match (kind, problem) {
+        (RadioKind::Wifi, RadioProblem::Denied) => locale.pick(
+            "Windows no deja cambiar el wifi desde aquí",
+            "Windows does not allow changing Wi-Fi here",
+        ),
+        (RadioKind::Wifi, RadioProblem::NoAdapter) => locale.pick(
+            "No se encuentra el adaptador de wifi",
+            "The Wi-Fi adapter was not found",
+        ),
+        (RadioKind::Wifi, RadioProblem::NoAnswer) => locale.pick(
+            "El wifi no ha respondido. Prueba otra vez",
+            "Wi-Fi did not respond. Try again",
+        ),
+        (RadioKind::Bluetooth, RadioProblem::Denied) => locale.pick(
+            "Windows no deja cambiar el Bluetooth desde aquí",
+            "Windows does not allow changing Bluetooth here",
+        ),
+        (RadioKind::Bluetooth, RadioProblem::NoAdapter) => locale.pick(
+            "No se encuentra el adaptador de Bluetooth",
+            "The Bluetooth adapter was not found",
+        ),
+        (RadioKind::Bluetooth, RadioProblem::NoAnswer) => locale.pick(
+            "El Bluetooth no ha respondido. Prueba otra vez",
+            "Bluetooth did not respond. Try again",
+        ),
+    }
 }
 
 fn draw_note(column: &mut Column<'_>, text: &str) {
@@ -478,6 +583,7 @@ mod tests {
             name: name.to_owned(),
             kind: DeviceKind::Headphones,
             connected,
+            link: Some(Link::Available),
         }
     }
 
@@ -498,6 +604,7 @@ mod tests {
             networks: NearbyNetworks::Found(vec![network("Home", 90), network("Cafe", 30)]),
             devices: vec![device("Buds", true), device("Speaker", false)],
             screens: vec![screen("One"), screen("Two")],
+            problem: None,
         }
     }
 
@@ -579,6 +686,69 @@ mod tests {
             &scene,
             &Action::Dock(DockCommand::OpenLocationSettings)
         ));
+    }
+
+    #[test]
+    fn a_refused_switch_says_why_in_every_view() {
+        for (kind, view) in [
+            (RadioKind::Wifi, ConnectionsView::Main),
+            (RadioKind::Wifi, ConnectionsView::Wifi),
+            (RadioKind::Bluetooth, ConnectionsView::Bluetooth),
+        ] {
+            let refused = ConnectionsReading {
+                problem: Some((kind, RadioProblem::Denied)),
+                ..full()
+            };
+            let text = problem_text(kind, RadioProblem::Denied, SPANISH);
+            assert!(texts(&panel(&refused, view, SPANISH)).contains(&text));
+        }
+    }
+
+    #[test]
+    fn no_networks_is_not_an_endless_search() {
+        for (networks, text) in [
+            (NearbyNetworks::Searching, "Buscando redes"),
+            (NearbyNetworks::NoneInRange, "No hay redes al alcance"),
+            (
+                NearbyNetworks::Unavailable,
+                "Windows no ha podido buscar redes",
+            ),
+        ] {
+            let reading = ConnectionsReading { networks, ..full() };
+            let scene = panel(&reading, ConnectionsView::Wifi, SPANISH);
+            assert!(texts(&scene).contains(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn headphones_connect_with_a_click_and_other_devices_open_windows() {
+        let clicks = |link, connected| {
+            let reading = ConnectionsReading {
+                devices: vec![PairedDevice {
+                    link,
+                    ..device("Buds", connected)
+                }],
+                ..full()
+            };
+            panel(&reading, ConnectionsView::Bluetooth, SPANISH)
+        };
+        let link = |connect| Action::Connections(ConnectionsCommand::Link { device: 1, connect });
+        assert!(does(&clicks(Some(Link::Available), false), &link(true)));
+        assert!(does(&clicks(Some(Link::Available), true), &link(false)));
+        let failed = clicks(Some(Link::Failed { connect: true }), false);
+        assert!(does(&failed, &link(true)));
+        let changing = clicks(Some(Link::Changing { connect: true }), false);
+        assert!(texts(&changing).contains(&"Conectando"));
+        assert!(!does(&changing, &link(true)));
+        let settings = Action::Dock(DockCommand::OpenBluetoothSettings);
+        let opening = |scene: &Scene| {
+            scene
+                .hits
+                .iter()
+                .filter(|hit| hit.action == settings)
+                .count()
+        };
+        assert_eq!(opening(&clicks(None, true)), 2);
     }
 
     #[test]

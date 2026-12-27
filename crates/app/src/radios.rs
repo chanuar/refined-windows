@@ -29,26 +29,73 @@ pub(crate) struct PairedDevice {
     pub(crate) name: String,
     pub(crate) kind: DeviceKind,
     pub(crate) connected: bool,
+    pub(crate) link: Option<Link>,
 }
 
-/// `None` when the PC has no such radio.
+/// What the panel can do or is doing with the connection of a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Link {
+    Available,
+    Changing { connect: bool },
+    Failed { connect: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RadioProblem {
+    Denied,
+    NoAdapter,
+    NoAnswer,
+}
+
+/// `None` when the PC has no such radio. With several adapters, one that is on is enough.
 pub(crate) fn is_on(kind: RadioKind) -> Option<bool> {
-    let radio = radio(kind).ok()??;
-    Some(radio.State().ok()? == RadioState::On)
+    let radios = radios(kind).ok()?;
+    (!radios.is_empty()).then(|| {
+        radios
+            .iter()
+            .any(|radio| radio.State() == Ok(RadioState::On))
+    })
 }
 
-pub(crate) fn turn(kind: RadioKind, on: bool) -> Result<bool> {
-    if Radio::RequestAccessAsync()?.join()? != RadioAccessStatus::Allowed {
-        return Ok(false);
-    }
-    let Some(radio) = radio(kind)? else {
-        return Ok(false);
-    };
+pub(crate) fn turn(kind: RadioKind, on: bool) -> std::result::Result<(), RadioProblem> {
+    let access = Radio::RequestAccessAsync().and_then(|request| request.join());
+    outcome(&access)?;
+    let radios = radios(kind).map_err(|_| RadioProblem::NoAnswer)?;
     let state = if on { RadioState::On } else { RadioState::Off };
-    Ok(radio.SetStateAsync(state)?.join()? == RadioAccessStatus::Allowed)
+    together(radios.iter().map(|radio| {
+        outcome(
+            &radio
+                .SetStateAsync(state)
+                .and_then(|request| request.join()),
+        )
+    }))
 }
 
-fn radio(kind: RadioKind) -> Result<Option<Radio>> {
+fn outcome(access: &Result<RadioAccessStatus>) -> std::result::Result<(), RadioProblem> {
+    match access {
+        Ok(RadioAccessStatus::Allowed) => Ok(()),
+        Ok(RadioAccessStatus::DeniedByUser | RadioAccessStatus::DeniedBySystem) => {
+            Err(RadioProblem::Denied)
+        }
+        _ => Err(RadioProblem::NoAnswer),
+    }
+}
+
+/// Every adapter is asked, and one that obeys is enough.
+fn together(
+    outcomes: impl Iterator<Item = std::result::Result<(), RadioProblem>>,
+) -> std::result::Result<(), RadioProblem> {
+    let outcomes: Vec<_> = outcomes.collect();
+    if outcomes.iter().any(std::result::Result::is_ok) {
+        return Ok(());
+    }
+    outcomes
+        .into_iter()
+        .next()
+        .unwrap_or(Err(RadioProblem::NoAdapter))
+}
+
+fn radios(kind: RadioKind) -> Result<Vec<Radio>> {
     let wanted = match kind {
         RadioKind::Wifi => WindowsKind::WiFi,
         RadioKind::Bluetooth => WindowsKind::Bluetooth,
@@ -56,7 +103,8 @@ fn radio(kind: RadioKind) -> Result<Option<Radio>> {
     Ok(Radio::GetRadiosAsync()?
         .join()?
         .into_iter()
-        .find(|radio| radio.Kind() == Ok(wanted)))
+        .filter(|radio| radio.Kind() == Ok(wanted))
+        .collect())
 }
 
 pub(crate) fn connected_wifi() -> Option<String> {
@@ -109,6 +157,7 @@ fn classic_device(found: &DeviceInformation) -> Result<PairedDevice> {
         name: device.Name()?.to_string_lossy(),
         kind: kind_of_class(device.ClassOfDevice()?.RawValue()?),
         connected: device.ConnectionStatus()? == BluetoothConnectionStatus::Connected,
+        link: None,
     })
 }
 
@@ -129,6 +178,7 @@ fn low_energy_device(found: &DeviceInformation) -> Result<PairedDevice> {
         name: device.Name()?.to_string_lossy(),
         kind: kind_of_appearance(appearance.Category()?, appearance.SubCategory()?),
         connected: device.ConnectionStatus()? == BluetoothConnectionStatus::Connected,
+        link: None,
     })
 }
 
@@ -175,5 +225,26 @@ mod tests {
         assert_eq!(kind_of_appearance(15, 2), DeviceKind::Mouse);
         assert_eq!(kind_of_appearance(37, 1), DeviceKind::Headphones);
         assert_eq!(kind_of_appearance(0, 0), DeviceKind::Other);
+    }
+
+    #[test]
+    fn one_adapter_that_obeys_is_enough() {
+        let denied = Err(RadioProblem::Denied);
+        assert_eq!(together([denied, Ok(())].into_iter()), Ok(()));
+        assert_eq!(together([denied].into_iter()), denied);
+        assert_eq!(together(std::iter::empty()), Err(RadioProblem::NoAdapter));
+    }
+
+    #[test]
+    fn a_refusal_is_not_a_missing_answer() {
+        assert_eq!(outcome(&Ok(RadioAccessStatus::Allowed)), Ok(()));
+        assert_eq!(
+            outcome(&Ok(RadioAccessStatus::DeniedBySystem)),
+            Err(RadioProblem::Denied)
+        );
+        assert_eq!(
+            outcome(&Ok(RadioAccessStatus::Unspecified)),
+            Err(RadioProblem::NoAnswer)
+        );
     }
 }
