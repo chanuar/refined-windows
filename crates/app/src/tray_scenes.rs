@@ -88,6 +88,7 @@ mod tests {
     fn item(name: &str, promoted: bool) -> TrayItem {
         TrayItem {
             key: TrayKey(name.to_lowercase()),
+            program: name.to_owned(),
             name: name.to_owned(),
             image: None,
             executable: PathBuf::new(),

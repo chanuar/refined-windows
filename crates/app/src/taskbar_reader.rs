@@ -177,7 +177,7 @@ impl<F: Fn()> Worker<F> {
             self.schedule.read_soon(Instant::now());
         }
         let unanswered = match &target {
-            Target::Icon(icon) => self.name_of(icon).map(Unanswered::Icon),
+            Target::Icon(icon) => self.program_of(icon).map(Unanswered::Icon),
             Target::Button(button) => Some(Unanswered::Button(*button)),
         };
         if self.failed.after(target, outcome)
@@ -188,14 +188,14 @@ impl<F: Fn()> Worker<F> {
         }
     }
 
-    fn name_of(&self, icon: &TrayKey) -> Option<String> {
+    fn program_of(&self, icon: &TrayKey) -> Option<String> {
         self.published
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .tray
             .iter()
             .find(|item| item.key == *icon)
-            .map(|item| item.name.clone())
+            .map(|item| item.program.clone())
     }
 
     fn act(&self, action: TrayGesture, icon: &TrayKey) -> ActionOutcome {

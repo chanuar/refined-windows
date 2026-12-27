@@ -49,6 +49,8 @@ impl ScreenArea {
 pub(crate) struct TrayItem {
     pub(crate) key: TrayKey,
     pub(crate) name: String,
+    /// Unlike `name`, it never holds what the icon says at the moment.
+    pub(crate) program: String,
     pub(crate) image: Option<Artwork>,
     pub(crate) executable: PathBuf,
     pub(crate) promoted: bool,
@@ -65,6 +67,7 @@ pub(crate) struct TrayScanner {
     settings: Option<IconSettings>,
     icons: Vec<RegisteredIcon>,
     shown: HashMap<TrayKey, IconHandle>,
+    places: HashMap<(TrayKey, u32), IconHandle>,
     windows: ProcessWindows,
     descriptions: HashMap<PathBuf, Option<String>>,
     images: HashMap<TrayKey, Picture>,
@@ -100,15 +103,16 @@ impl TrayScanner {
         self.windows.refresh();
         let mut items = Vec::new();
         let mut shown = HashMap::new();
+        let mut places = HashMap::new();
         for icon in &self.icons {
             let asked_at = Instant::now();
-            let found = find_icon(icon, self.shown.get(&icon.key).copied(), &self.windows);
+            let found = find_icons(icon, &self.places, &self.windows);
             if asked_at.elapsed() > SLOW_ANSWER {
                 return None;
             }
-            let Some((handle, area)) = found else {
+            if found.is_empty() {
                 continue;
-            };
+            }
             let description = self
                 .descriptions
                 .entry(icon.executable.clone())
@@ -120,20 +124,28 @@ impl TrayScanner {
             {
                 self.images.insert(icon.key.clone(), Picture::of(icon));
             }
-            shown.insert(icon.key.clone(), handle);
-            items.push(TrayItem {
-                key: icon.key.clone(),
-                name: name_of(icon, live_tooltip(buttons, area), description.as_deref()),
-                image: self
-                    .images
-                    .get(&icon.key)
-                    .and_then(|picture| picture.artwork.clone()),
-                executable: icon.executable.clone(),
-                promoted: icon.promoted,
-            });
+            let image = self
+                .images
+                .get(&icon.key)
+                .and_then(|picture| picture.artwork.clone());
+            for (index, place) in found.into_iter().enumerate() {
+                let key = key_of(icon, index, place.process);
+                shown.insert(key.clone(), place.handle);
+                places.insert((icon.key.clone(), place.process), place.handle);
+                let tooltip = live_tooltip(buttons, place.area);
+                items.push(TrayItem {
+                    key,
+                    name: name_of(icon, tooltip, description.as_deref()),
+                    program: program_name(icon, description.as_deref()),
+                    image: image.clone(),
+                    executable: icon.executable.clone(),
+                    promoted: icon.promoted,
+                });
+            }
         }
         self.images.retain(|key, _| shown.contains_key(key));
         self.shown = shown;
+        self.places = places;
         Some(items)
     }
 
@@ -146,7 +158,7 @@ impl TrayScanner {
         if !outdated {
             return;
         }
-        if self.settings.is_none() {
+        if !self.settings.as_ref().is_some_and(IconSettings::watch) {
             self.settings = IconSettings::open();
         }
         self.icons = self
@@ -161,22 +173,54 @@ fn is_in_the_status_group(icon: &RegisteredIcon) -> bool {
     matches!(icon.identity, IconIdentity::Guid(guid) if SHOWN_BY_THE_STATUS_GROUP.contains(&guid))
 }
 
-fn find_icon(
+struct IconPlace {
+    process: u32,
+    handle: IconHandle,
+    area: ScreenArea,
+}
+
+/// Windows registers a program once, however many copies of it are running with an icon each.
+fn find_icons(
     icon: &RegisteredIcon,
-    last_seen: Option<IconHandle>,
+    last_places: &HashMap<(TrayKey, u32), IconHandle>,
     windows: &ProcessWindows,
-) -> Option<(IconHandle, ScreenArea)> {
-    let located = |handle: IconHandle| Some((handle, area_of_icon(handle)?));
-    last_seen.and_then(located).or_else(|| {
-        let mut owners = windows.of(&icon.executable).peekable();
-        owners.peek()?;
-        match icon.identity {
-            IconIdentity::Guid(guid) => located(IconHandle::Guid(guid)),
-            IconIdentity::Number(number) => {
-                owners.find_map(|window| located(IconHandle::Window(window.0 as isize, number)))
-            }
-        }
-    })
+) -> Vec<IconPlace> {
+    let running = windows.running(&icon.executable);
+    let place = |process: u32, handle: IconHandle| {
+        Some(IconPlace {
+            process,
+            handle,
+            area: area_of_icon(handle)?,
+        })
+    };
+    match icon.identity {
+        IconIdentity::Guid(guid) => running
+            .first()
+            .and_then(|&process| place(process, IconHandle::Guid(guid)))
+            .into_iter()
+            .collect(),
+        IconIdentity::Number(number) => running
+            .into_iter()
+            .filter_map(|process| {
+                last_places
+                    .get(&(icon.key.clone(), process))
+                    .and_then(|&handle| place(process, handle))
+                    .or_else(|| {
+                        windows.of(process).find_map(|window| {
+                            place(process, IconHandle::Window(window.0 as isize, number))
+                        })
+                    })
+            })
+            .collect(),
+    }
+}
+
+fn key_of(icon: &RegisteredIcon, index: usize, process: u32) -> TrayKey {
+    if index == 0 {
+        icon.key.clone()
+    } else {
+        TrayKey(format!("{}:{process}", icon.key.0))
+    }
 }
 
 pub(crate) fn area_of_icon(handle: IconHandle) -> Option<ScreenArea> {
@@ -213,11 +257,19 @@ fn name_of(icon: &RegisteredIcon, tooltip: Option<&str>, description: Option<&st
         .flatten()
         .map(clean_tooltip)
         .find(|name| !name.is_empty())
-        .or_else(|| {
-            let stem = icon.executable.file_stem()?.to_str()?;
-            Some(stem.to_owned())
-        })
-        .unwrap_or_default()
+        .unwrap_or_else(|| file_name_of(icon))
+}
+
+fn program_name(icon: &RegisteredIcon, description: Option<&str>) -> String {
+    description
+        .map(clean_tooltip)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| file_name_of(icon))
+}
+
+fn file_name_of(icon: &RegisteredIcon) -> String {
+    let stem = icon.executable.file_stem();
+    stem.map_or_default(|stem| stem.to_string_lossy().into_owned())
 }
 
 fn describe(executable: &Path, windows: &ProcessWindows) -> Option<String> {
@@ -302,6 +354,23 @@ mod tests {
             "Example Chat - Connecting"
         );
         assert_eq!(name_of(&icon(""), None, Some("")), "Chat");
+    }
+
+    #[test]
+    fn the_name_of_the_program_never_holds_what_the_icon_said() {
+        let registered = icon("Example Chat: 2 messages");
+        assert_eq!(
+            program_name(&registered, Some("Example Chat")),
+            "Example Chat"
+        );
+        assert_eq!(program_name(&registered, None), "Chat");
+    }
+
+    #[test]
+    fn copies_of_a_program_get_a_key_each() {
+        let registered = icon("");
+        assert_eq!(key_of(&registered, 0, 700), registered.key);
+        assert_eq!(key_of(&registered, 1, 900), TrayKey("42:900".to_owned()));
     }
 
     #[test]
