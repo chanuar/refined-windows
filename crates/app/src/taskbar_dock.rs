@@ -17,7 +17,7 @@ use crate::dock_scenes::{
     preview_scene,
 };
 use crate::language::Locale;
-use crate::open_windows::{self, AppSource, OpenWindow, WindowState};
+use crate::open_windows::{self, AppSource, KnownPrograms, OpenWindow, WindowState};
 use crate::pinned_apps::{self, PinnedApp};
 use crate::system_flyouts;
 use crate::taskbar_automation::app_spread;
@@ -56,6 +56,7 @@ pub(crate) struct TaskbarDock {
     shown: Vec<ShownDock>,
     menu_dock: usize,
     seen: Vec<WindowState>,
+    programs: KnownPrograms,
     badges: Badges,
     loader: Option<DockLoader>,
 }
@@ -207,7 +208,7 @@ impl TaskbarDock {
         self.take_loaded();
         let foreground = open_windows::foreground();
         let mut monitor_of: HashMap<WindowId, Option<Rect>> = HashMap::new();
-        let open = open_windows::open_windows();
+        let open = open_windows::open_windows(&mut self.programs);
         self.seen = open.iter().map(OpenWindow::state).collect();
         open_windows::sort_states(&mut self.seen);
         let windows: Vec<DockWindow> = open

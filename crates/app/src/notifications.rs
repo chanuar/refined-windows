@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
 use windows::core::Result;
 
 use crate::app_icons;
-use crate::open_windows::{self, AppSource};
+use crate::open_windows::{self, AppSource, KnownPrograms};
 use crate::toast;
 use crate::tray_registry::known_folder;
 
@@ -354,7 +354,7 @@ pub(crate) fn open_app(user_model_id: &str) {
         return;
     }
     let app = AppId::new(user_model_id);
-    let open = open_windows::open_windows()
+    let open = open_windows::open_windows(&mut KnownPrograms::default())
         .into_iter()
         .find(|open| open.dock.app == app);
     if let Some(open) = open {
