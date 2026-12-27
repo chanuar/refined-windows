@@ -29,6 +29,8 @@ const GITHUB_EVERY: Duration = Duration::from_mins(15);
 const CLAUDE_EVERY: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY: Duration = Duration::from_mins(5);
 const CLAUDE_USAGE_EVERY_WITH_PANEL: Duration = Duration::from_mins(1);
+const CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS: Duration = Duration::from_mins(30);
+const MISSED_ANSWERS_ALLOWED: u32 = 3;
 const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
 const GITHUB_RETRY_OFFLINE: Duration = Duration::from_mins(2);
 const MISSING_TOOL_EVERY: Duration = Duration::from_hours(1);
@@ -236,6 +238,7 @@ struct Worker {
     github_failure: Option<Cause>,
     claude_read_at: Option<Timestamp>,
     claude_usage_read_at: Option<Timestamp>,
+    claude_usage_missed: u32,
     sessions: Option<SessionWatch>,
     session_read_at: Option<Instant>,
     demand: Arc<Demand>,
@@ -287,6 +290,7 @@ impl Worker {
             github_confirmed: false,
             github_failure: None,
             claude_usage_read_at: None,
+            claude_usage_missed: 0,
             sessions: None,
             session_read_at: None,
             limits_wanted: demand.wants_limits(),
@@ -580,8 +584,11 @@ impl Worker {
         }
     }
 
+    /// Without an answer there is no way to know whether asking spends any usage.
     fn claude_usage_every(&self) -> Duration {
-        if self.demand.is_limits_panel_open() {
+        if self.claude_usage_missed >= MISSED_ANSWERS_ALLOWED {
+            CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS
+        } else if self.demand.is_limits_panel_open() {
             CLAUDE_USAGE_EVERY_WITH_PANEL
         } else {
             CLAUDE_USAGE_EVERY
@@ -689,6 +696,7 @@ impl Worker {
         match outcome {
             Ok(report) => {
                 self.claude_usage_read_at = Some(now);
+                self.claude_usage_missed = 0;
                 self.scheduler
                     .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
                 let limits = claude_usage::usage_limits(&report, now);
@@ -706,11 +714,9 @@ impl Worker {
                             .reschedule(Job::ClaudeUsage, MISSING_TOOL_EVERY, now);
                     }
                     _ => {
-                        self.scheduler.set_interval(
-                            Job::ClaudeUsage,
-                            self.claude_usage_every(),
-                            now,
-                        );
+                        self.claude_usage_missed += 1;
+                        self.scheduler
+                            .reschedule(Job::ClaudeUsage, self.claude_usage_every(), now);
                     }
                 }
                 self.fail(Source::Claude, Cause::from(&error));
@@ -929,6 +935,86 @@ mod tests {
             inbox.try_iter().collect::<Vec<_>>(),
             [Update::GitHubAccountChanged]
         );
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_renamed_github_account_keeps_its_data() {
+        let renamed = Cache {
+            github_account: Some("old-name".to_owned()),
+            ..with_github()
+        };
+        let (mut worker, inbox) = worker("renamed-account", &renamed);
+        worker.github_account_answered(Some("Old-Name"));
+        assert!(stored(&worker).github.is_some());
+        assert!(matches!(
+            inbox.try_iter().collect::<Vec<_>>()[..],
+            [Update::GitHub(_)]
+        ));
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_claude_record_from_the_future_is_ignored() {
+        let (mut worker, inbox) = worker("future-record", &Cache::default());
+        let limits = UsageLimits {
+            short: Some(window(60.0)),
+            weekly: None,
+        };
+        let now = SystemClock.now();
+        worker.offer_claude_session(Reading::new(limits, now.plus(Duration::from_hours(1))));
+        assert_eq!(inbox.try_iter().count(), 0);
+        worker.offer_claude_session(Reading::new(limits, now));
+        assert_eq!(inbox.try_iter().count(), 1);
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn usage_that_is_not_local_is_never_asked_again() {
+        let (mut worker, inbox) = worker("not-local", &Cache::default());
+        worker
+            .scheduler
+            .add(Job::ClaudeUsage, CLAUDE_USAGE_EVERY, at(NOW));
+        worker.claude_usage_answered(Err(ClaudeError::UsageNotLocal));
+        assert_eq!(worker.scheduler.next_due(), None);
+        assert_eq!(
+            inbox.try_iter().collect::<Vec<_>>(),
+            [Update::Failed(Source::Claude, Cause::StoppedAsking)]
+        );
+        worker.demand.set_limits_panel_open(true);
+        worker.demand_changed();
+        assert_eq!(worker.scheduler.next_due(), None);
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn usage_without_answers_is_asked_less_often() {
+        let (mut worker, _inbox) = worker("no-answers", &Cache::default());
+        for _ in 0..MISSED_ANSWERS_ALLOWED {
+            assert_eq!(worker.claude_usage_every(), CLAUDE_USAGE_EVERY);
+            let timed_out = ClaudeError::CliTimedOut(claude::USAGE_TIMEOUT);
+            worker.claude_usage_answered(Err(timed_out));
+        }
+        assert_eq!(
+            worker.claude_usage_every(),
+            CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS
+        );
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn hidden_limits_stop_following_the_sessions() {
+        let (mut worker, _inbox) = worker("hidden-limits", &Cache::default());
+        worker.sessions = FolderWatch::tree(&worker.folder)
+            .ok()
+            .map(|changes| SessionWatch {
+                folder: worker.folder.clone(),
+                changes,
+            });
+        assert!(worker.sessions.is_some());
+        worker.demand.set_shown(false, false);
+        worker.demand_changed();
+        assert!(worker.sessions.is_none());
         std::fs::remove_dir_all(&worker.folder).expect("cleanup");
     }
 
