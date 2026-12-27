@@ -53,6 +53,7 @@ If a Claude Code version ever sends `/usage` to a model instead of answering it 
 1. If you ran `refined-windows statusline install`, run `refined-windows statusline uninstall`.
 2. Right click a pill, turn off **Iniciar con Windows** and choose **Salir de Refined Windows**.
 3. Delete the app folder and `%LOCALAPPDATA%\Refined Windows`.
+4. Optional: delete the copy of your old Claude Code settings, `%USERPROFILE%\.claude\settings.json.refined-windows-backup`, and the registry key that names the app in notifications, `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\chanuar.RefinedWindows`.
 
 If the Windows taskbar ever stays hidden after the app closes, run `refined-windows restore-taskbar`.
 
