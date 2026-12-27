@@ -13,9 +13,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND, LoadCursorW,
-    SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetWindowPos, SetWindowTextW, WA_INACTIVE,
-    WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetCursor, SetForegroundWindow, SetWindowPos, SetWindowTextW,
+    WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SYSKEYDOWN, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
@@ -24,7 +24,7 @@ use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene};
 
-use crate::accessibility::{self, Accessible, Kind, Press};
+use crate::accessibility::{self, Accessible, Focus, Kind, Press};
 use crate::appearance::Look;
 use crate::control::{
     self, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU,
@@ -32,7 +32,9 @@ use crate::control::{
 use crate::glass::Glass;
 use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, scale_of};
 use crate::shell::dips_to_whole;
-use crate::win32::{WM_MOUSELEAVE, monitor_rect, rect_to_win32, register_class, track_leave};
+use crate::win32::{
+    WM_MOUSELEAVE, is_foreground, monitor_rect, rect_to_win32, register_class, track_leave,
+};
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
 const GAP_ABOVE_BAND_DIPS: f32 = 12.0;
@@ -159,8 +161,8 @@ impl PanelWindow {
             content,
         };
         panel.place(anchor)?;
-        // SAFETY: the click that opened the panel was input to this process, so it may take the
-        // foreground; failing only means Esc will not reach the panel.
+        // SAFETY: this only acts on the handle. Windows may refuse when a screen reader opened the
+        // panel; then the next change of foreground closes it.
         let _focused = unsafe { SetForegroundWindow(hwnd) };
         panel.visual.animate_open(glass, dpi)?;
         Ok(panel)
@@ -178,7 +180,7 @@ impl PanelWindow {
             .and_then(|focused| focus::kept(&self.scene.hits, &scene.hits, focused));
         self.scene = scene;
         self.accessible.describe(Some(&self.scene));
-        self.accessible.set_focused(self.focused_action());
+        self.accessible.set_focused(self.spoken_focus());
         self.anchor = *anchor;
         self.dpi = dpi;
         if redraw {
@@ -222,16 +224,27 @@ impl PanelWindow {
     fn focus(&mut self, glass: &Glass, hit: Option<usize>) {
         if hit != self.focused {
             self.focused = hit;
-            self.accessible.set_focused(self.focused_action());
+            self.accessible.set_focused(self.spoken_focus());
             let _drawn = self.draw(glass);
         }
     }
 
     pub(crate) fn focus_wanted_by_screen_reader(&mut self, glass: &Glass) {
-        if let Some(action) = self.accessible.take_wanted_focus()
-            && let Some(hit) = self.position_of(&action)
-        {
-            self.focus(glass, Some(hit));
+        let Some(wanted) = self.accessible.take_wanted_focus() else {
+            return;
+        };
+        let is_there = self
+            .scene
+            .hits
+            .get(wanted.hit)
+            .is_some_and(|hit| hit.action == wanted.action);
+        let hit = if is_there {
+            Some(wanted.hit)
+        } else {
+            self.position_of(&wanted.action)
+        };
+        if hit.is_some() {
+            self.focus(glass, hit);
         }
     }
 
@@ -248,6 +261,17 @@ impl PanelWindow {
 
     pub(crate) fn focused_action(&self) -> Option<&Action> {
         Some(&self.scene.hits.get(self.focused?)?.action)
+    }
+
+    fn spoken_focus(&self) -> Option<Focus> {
+        Some(Focus {
+            hit: self.focused?,
+            action: self.focused_action()?.clone(),
+        })
+    }
+
+    pub(crate) fn is_in_front(&self) -> bool {
+        is_foreground(self.hwnd)
     }
 
     fn draw(&self, glass: &Glass) -> Result<()> {
@@ -320,7 +344,7 @@ impl PanelWindow {
                 rect.top,
                 rect.width(),
                 rect.height(),
-                SWP_SHOWWINDOW,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE,
             )
         }
     }

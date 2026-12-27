@@ -1,7 +1,7 @@
 mod providers;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -36,21 +36,27 @@ pub(crate) enum Press {
     Action(Action),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Focus {
+    pub(crate) hit: usize,
+    pub(crate) action: Action,
+}
+
 #[derive(Default)]
 struct Snapshot {
     name: String,
     elements: Vec<Element>,
     origin: (f32, f32),
     scale: f32,
-    focused: Option<Action>,
+    focused: Option<Focus>,
 }
 
 struct Described {
     hwnd: isize,
     kind: Kind,
     snapshot: Mutex<Snapshot>,
-    pressed: Mutex<Option<Press>>,
-    focus_wanted: Mutex<Option<Action>>,
+    pressed: Mutex<VecDeque<Press>>,
+    focus_wanted: Mutex<Option<Focus>>,
 }
 
 impl Described {
@@ -63,15 +69,18 @@ impl Described {
     }
 
     fn press(&self, press: Press) {
-        *self.pressed.lock().unwrap_or_else(PoisonError::into_inner) = Some(press);
+        self.pressed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(press);
         self.post(WM_ACCESSIBLE_PRESS);
     }
 
-    fn focus(&self, action: Action) {
+    fn focus(&self, wanted: Focus) {
         *self
             .focus_wanted
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(action);
+            .unwrap_or_else(PoisonError::into_inner) = Some(wanted);
         self.post(WM_ACCESSIBLE_FOCUS);
     }
 
@@ -119,8 +128,11 @@ impl Accessible {
         }
     }
 
-    pub(crate) fn set_focused(&self, action: Option<&Action>) {
-        self.0.snapshot().focused = action.cloned();
+    pub(crate) fn set_focused(&self, focused: Option<Focus>) {
+        if self.0.snapshot().focused == focused {
+            return;
+        }
+        self.0.snapshot().focused = focused;
         if let Some(provider) = ElementProvider::focused(&self.0)
             && is_someone_listening()
         {
@@ -135,10 +147,10 @@ impl Accessible {
             .pressed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
+            .pop_front()
     }
 
-    pub(crate) fn take_wanted_focus(&self) -> Option<Action> {
+    pub(crate) fn take_wanted_focus(&self) -> Option<Focus> {
         self.0
             .focus_wanted
             .lock()
@@ -151,7 +163,7 @@ impl Accessible {
             && before
                 .iter()
                 .zip(after)
-                .all(|(before, after)| before.action == after.action);
+                .all(|(before, after)| before.is_same_control(after));
         if !same_rows {
             let root = WindowProvider::simple(&self.0);
             // SAFETY: `root` is a live provider and a null id of length zero stands for itself.

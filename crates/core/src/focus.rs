@@ -24,9 +24,13 @@ pub fn moved(hits: &[HitArea], focused: Option<usize>, step: FocusStep) -> Optio
 
 pub fn kept(before: &[HitArea], after: &[HitArea], focused: usize) -> Option<usize> {
     let held = before.get(focused)?;
-    after
-        .iter()
-        .position(|hit| hit.action == held.action)
+    let same = |hit: &HitArea| hit.action == held.action;
+    let earlier_twins = before.iter().take(focused).filter(|hit| same(hit)).count();
+    let twins = after.iter().enumerate().filter(|(_, hit)| same(hit));
+    twins
+        .take(earlier_twins + 1)
+        .last()
+        .map(|(index, _)| index)
         .or_else(|| {
             let place = reading_order(before)
                 .iter()
@@ -94,6 +98,17 @@ mod tests {
         let mut after = rows();
         after.insert(0, hit(0.0, 20.0, Action::ShowTray));
         assert_eq!(kept(&before, &after, 2), Some(3));
+    }
+
+    #[test]
+    fn focus_tells_rows_with_the_same_action_apart() {
+        let twins = |count: u8| -> Vec<HitArea> {
+            (0..count)
+                .map(|row| hit(0.0, f32::from(row) * 20.0, Action::ShowTray))
+                .collect()
+        };
+        assert_eq!(kept(&twins(3), &twins(3), 1), Some(1));
+        assert_eq!(kept(&twins(3), &twins(2), 2), Some(1));
     }
 
     #[test]

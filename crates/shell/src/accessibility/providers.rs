@@ -23,10 +23,11 @@ use windows::Win32::UI::Accessibility::{
     ProviderOptions_ServerSideProvider, ToggleState, ToggleState_Off, ToggleState_On,
     UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId,
     UIA_E_ELEMENTNOTAVAILABLE, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
-    UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsKeyboardFocusablePropertyId,
-    UIA_IsOffscreenPropertyId, UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId, UIA_TextControlTypeId,
-    UIA_TogglePatternId, UiaAppendRuntimeId, UiaHostProviderFromHwnd, UiaRect,
+    UIA_HyperlinkControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
+    UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_PaneControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId, UiaAppendRuntimeId,
+    UiaHostProviderFromHwnd, UiaRect,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
 use windows::core::{Error, HRESULT, IUnknown, Interface, Result, implement};
@@ -34,7 +35,7 @@ use windows::core::{Error, HRESULT, IUnknown, Interface, Result, implement};
 use refined_windows_core::accessibility::{Element, Role};
 use refined_windows_core::scene::{Area, Point};
 
-use super::{Described, Kind, Press};
+use super::{Described, Focus, Kind, Press};
 
 const SWITCH_NAME: &str = "interruptor";
 
@@ -101,7 +102,7 @@ impl ElementProvider {
             .snapshot()
             .elements
             .get(self.index)
-            .filter(|element| element.action == self.element.action)
+            .filter(|element| element.is_same_control(&self.element))
             .cloned()
             .ok_or_else(gone)
     }
@@ -255,6 +256,7 @@ impl IRawElementProviderSimple_Impl for ElementProvider_Impl {
             UIA_HasKeyboardFocusPropertyId => {
                 (focused_index(&self.window) == Some(self.index)).into()
             }
+            UIA_IsEnabledPropertyId => true.into(),
             UIA_IsOffscreenPropertyId => (!is_visible(&self.window)).into(),
             _ => VARIANT::default(),
         })
@@ -293,10 +295,11 @@ impl IRawElementProviderFragment_Impl for ElementProvider_Impl {
     }
 
     fn SetFocus(&self) -> Result<()> {
-        if let Some(action) = self.current()?.action
+        let element = self.current()?;
+        if let (Some(hit), Some(action)) = (element.hit, element.action)
             && self.window.kind == Kind::Panel
         {
-            self.window.focus(action);
+            self.window.focus(Focus { hit, action });
         }
         Ok(())
     }
@@ -339,11 +342,11 @@ const fn control_type(role: Role) -> UIA_CONTROLTYPE_ID {
 
 fn focused_index(window: &Described) -> Option<usize> {
     let snapshot = window.snapshot();
-    let focused = snapshot.focused.as_ref()?;
+    let focused = snapshot.focused.as_ref()?.hit;
     snapshot
         .elements
         .iter()
-        .position(|element| element.action.as_ref() == Some(focused))
+        .position(|element| element.hit == Some(focused))
 }
 
 fn screen_rect(window: &Described, area: Area) -> Result<UiaRect> {

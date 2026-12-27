@@ -24,6 +24,15 @@ pub struct Element {
     pub role: Role,
     pub area: Area,
     pub action: Option<Action>,
+    pub hit: Option<usize>,
+    pub tile: Option<String>,
+}
+
+impl Element {
+    /// What a dock icon does changes with its windows, but it is still the same icon.
+    pub fn is_same_control(&self, other: &Self) -> bool {
+        self.tile == other.tile && (self.tile.is_some() || self.action == other.action)
+    }
 }
 
 pub fn elements(scene: &Scene) -> Vec<Element> {
@@ -31,7 +40,8 @@ pub fn elements(scene: &Scene) -> Vec<Element> {
     let mut elements: Vec<Element> = scene
         .hits
         .iter()
-        .map(|hit| {
+        .enumerate()
+        .map(|(index, hit)| {
             let label = scene.labels.iter().find(|label| label.area == hit.area);
             Element {
                 name: label.map_or_else(
@@ -41,6 +51,12 @@ pub fn elements(scene: &Scene) -> Vec<Element> {
                 role: role_of(&hit.action, label),
                 area: hit.area,
                 action: Some(hit.action.clone()),
+                hit: Some(index),
+                tile: scene
+                    .tiles
+                    .iter()
+                    .find(|tile| tile.area == hit.area)
+                    .map(|tile| tile.id.clone()),
             }
         })
         .collect();
@@ -53,6 +69,8 @@ pub fn elements(scene: &Scene) -> Vec<Element> {
                 role: Role::Text,
                 area,
                 action: None,
+                hit: None,
+                tile: None,
             }),
     );
     elements.sort_by(|first, second| in_reading_order(first.area, second.area));
@@ -204,6 +222,22 @@ mod tests {
                 ("Salir".to_owned(), Role::Button),
             ]
         );
+    }
+
+    #[test]
+    fn a_dock_icon_stays_the_same_control_when_its_action_changes() {
+        let icon = |tile: Option<&str>, action| Element {
+            name: String::new(),
+            role: Role::Button,
+            area: Area::new(0.0, 0.0, 44.0, 36.0),
+            action: Some(action),
+            hit: Some(0),
+            tile: tile.map(str::to_owned),
+        };
+        let editor = icon(Some("editor"), Action::ShowTray);
+        assert!(editor.is_same_control(&icon(Some("editor"), Action::Quit)));
+        assert!(!editor.is_same_control(&icon(Some("browser"), Action::ShowTray)));
+        assert!(!icon(None, Action::ShowTray).is_same_control(&icon(None, Action::Quit)));
     }
 
     #[test]
