@@ -22,6 +22,7 @@ mod panel_visual;
 mod panel_window;
 mod pill_window;
 mod pointer_light;
+mod power_events;
 mod presenter;
 mod preview_window;
 mod radial;

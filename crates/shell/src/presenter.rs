@@ -83,7 +83,7 @@ pub trait Presenter {
     fn shown_changed(&mut self, _shown: bool) {}
 
     /// A pill without anything to show yet counts as in sight when its bar is.
-    fn pills_in_sight(&mut self, _in_sight: &[bool]) {}
+    fn pills_in_sight(&mut self, _bar_in_sight: bool, _in_sight: &[bool]) {}
 
     fn clock_changed(&mut self) {}
 
