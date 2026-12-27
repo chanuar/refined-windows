@@ -1,5 +1,6 @@
 use crate::connections::ConnectionsCommand;
 use crate::scene::{Action, HitArea};
+use crate::sound::SoundCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusStep {
@@ -33,12 +34,9 @@ pub fn kept(before: &[HitArea], after: &[HitArea], focused: usize) -> Option<usi
         .last()
         .map(|(index, _)| index)
         .or_else(|| {
-            if !changes_view(held) {
-                return None;
-            }
             reading_order(after)
                 .into_iter()
-                .find(|index| changes_view(&after[*index]))
+                .find(|index| takes_over(&held.action, &after[*index].action))
         })
         .or_else(|| {
             let place = reading_order(before)
@@ -49,8 +47,17 @@ pub fn kept(before: &[HitArea], after: &[HitArea], focused: usize) -> Option<usi
         })
 }
 
-const fn changes_view(hit: &HitArea) -> bool {
-    matches!(hit.action, Action::Connections(ConnectionsCommand::Show(_)))
+const fn takes_over(gone: &Action, action: &Action) -> bool {
+    matches!(
+        (gone, action),
+        (
+            Action::Connections(ConnectionsCommand::Show(_)),
+            Action::Connections(ConnectionsCommand::Show(_))
+        ) | (
+            Action::Sound(SoundCommand::UseOutput(_)),
+            Action::Sound(SoundCommand::ToggleOutputs)
+        )
+    )
 }
 
 pub fn reading_order(hits: &[HitArea]) -> Vec<usize> {
@@ -93,6 +100,24 @@ mod tests {
         ];
         assert_eq!(kept(&main, &wifi, 1), Some(1));
         assert_eq!(kept(&wifi, &main, 1), Some(1));
+    }
+
+    #[test]
+    fn choosing_an_output_focuses_the_closed_list() {
+        let list = hit(0.0, 80.0, Action::Sound(SoundCommand::ToggleOutputs));
+        let output = |id: &str| Action::Sound(SoundCommand::UseOutput(id.to_owned()));
+        let open = vec![
+            hit(0.0, 0.0, output("one")),
+            hit(0.0, 40.0, output("two")),
+            list.clone(),
+        ];
+        let closed = vec![
+            hit(0.0, 0.0, Action::Quit),
+            list,
+            hit(0.0, 90.0, Action::Quit),
+        ];
+        assert_eq!(kept(&open, &closed, 0), Some(1));
+        assert_eq!(kept(&open, &closed, 1), Some(1));
     }
 
     fn rows() -> Vec<HitArea> {

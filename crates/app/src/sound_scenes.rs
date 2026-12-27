@@ -25,6 +25,11 @@ const APP_ICON_SIZE: f32 = 24.0;
 const APP_NAME_HEIGHT: f32 = 20.0;
 const PERCENT_WIDTH: f32 = 64.0;
 const MOST_APPS: usize = 6;
+const LIST_RADIUS: f32 = 6.0;
+const LIST_FILL_ALPHA: u8 = 20;
+const ARROW_SIZE: f32 = 16.0;
+const OPENS_UPWARDS: char = '\u{E70E}';
+const CLOSES: char = '\u{E70D}';
 const MUTED: char = '\u{E74F}';
 const LEVELS: [char; 4] = ['\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}'];
 const SPEAKERS: char = '\u{E7F5}';
@@ -55,6 +60,7 @@ pub(crate) fn volume_text(volume: Volume, locale: Locale) -> String {
 pub(crate) fn sound_panel(
     reading: &SoundReading,
     main: Volume,
+    outputs_open: bool,
     palette: &Palette,
     metrics: &dyn TextMetrics,
     locale: Locale,
@@ -66,10 +72,8 @@ pub(crate) fn sound_panel(
     );
     column.gap(SECTION_GAP);
     draw_main_volume(&mut column, main, locale);
-    start_section(&mut column, locale.pick("Salida", "Output"));
-    for output in &reading.outputs {
-        draw_output(&mut column, output, locale);
-    }
+    column.gap(6.0);
+    draw_outputs(&mut column, &reading.outputs, outputs_open, locale);
     start_section(&mut column, locale.pick("Aplicaciones", "Apps"));
     draw_apps(&mut column, &reading.apps, locale);
     column.gap(4.0);
@@ -116,28 +120,61 @@ fn draw_main_volume(column: &mut Column<'_>, main: Volume, locale: Locale) {
     column.y = top + BUTTON_SIZE;
 }
 
-fn draw_output(column: &mut Column<'_>, output: &Output, locale: Locale) {
+/// The list opens upwards, so its button stays under the pointer while the panel grows.
+fn draw_outputs(column: &mut Column<'_>, outputs: &[Output], open: bool, locale: Locale) {
+    let in_use = outputs.iter().find(|output| output.in_use);
+    if open {
+        for output in outputs.iter().filter(|output| !output.in_use) {
+            draw_output(column, output);
+        }
+    }
+    let label = locale.pick("Salida", "Output");
+    let name = in_use.map_or(label, |output| output.name.as_str());
+    let kind = in_use.map_or(OutputKind::Speakers, |output| output.kind);
+    let area = row_area(column, column.y, ROW_HEIGHT);
+    let can_choose = outputs.iter().any(|output| !output.in_use);
+    if can_choose {
+        let palette = column.palette;
+        column.fill(area, LIST_RADIUS, palette.ink(LIST_FILL_ALPHA));
+        let arrow = Area::new(column.right - ARROW_SIZE, column.y, ARROW_SIZE, ROW_HEIGHT);
+        let glyph = if open { CLOSES } else { OPENS_UPWARDS };
+        glyph_in(column, glyph, arrow, palette.secondary());
+        let does = if open {
+            locale.pick("ocultar las demás", "hide the others")
+        } else {
+            locale.pick("ver las demás", "show the others")
+        };
+        column.labels.push(Label {
+            area,
+            text: format!("{label}: {name}, {does}"),
+            checked: None,
+        });
+        column.hits.push(HitArea {
+            area,
+            action: Action::Sound(SoundCommand::ToggleOutputs),
+        });
+    }
+    let room = if can_choose { ARROW_SIZE + GAP } else { 0.0 };
+    draw_output_name(column, kind, name, room);
+}
+
+fn draw_output(column: &mut Column<'_>, output: &Output) {
+    column.hits.push(HitArea {
+        area: row_area(column, column.y, ROW_HEIGHT),
+        action: Action::Sound(SoundCommand::UseOutput(output.id.clone())),
+    });
+    draw_output_name(column, output.kind, &output.name, 0.0);
+}
+
+fn draw_output_name(column: &mut Column<'_>, kind: OutputKind, name: &str, taken: f32) {
     let palette = column.palette;
     let top = column.y;
     let icon = Area::new(column.left, top, GLYPH_SIZE, ROW_HEIGHT);
-    glyph_in(column, output_glyph(output.kind), icon, palette.text());
-    let mark_style = style(12.0, Weight::Semibold, palette.mint);
-    let mark = locale.pick("En uso", "In use");
-    let mark_width = if output.in_use {
-        let width = column.measure(mark, mark_style).width;
-        text_in_row(column, mark, mark_style, column.right - width, width, top);
-        width + GAP
-    } else {
-        0.0
-    };
+    glyph_in(column, output_glyph(kind), icon, palette.text());
     let left = column.left + GLYPH_SIZE + GAP;
-    let room = column.right - left - mark_width;
+    let room = column.right - left - taken;
     let name_style = style(13.0, Weight::Regular, palette.label());
-    text_in_row(column, &output.name, name_style, left, room, top);
-    column.hits.push(HitArea {
-        area: row_area(column, top, ROW_HEIGHT),
-        action: Action::Sound(SoundCommand::UseOutput(output.id.clone())),
-    });
+    text_in_row(column, name, name_style, left, room, top);
     column.y = top + ROW_HEIGHT;
 }
 
@@ -268,7 +305,25 @@ mod tests {
     }
 
     fn panel(reading: &SoundReading, main: Volume, locale: Locale) -> Scene {
-        sound_panel(reading, main, &Palette::dark(), &FixedWidthText, locale)
+        sound_panel(
+            reading,
+            main,
+            false,
+            &Palette::dark(),
+            &FixedWidthText,
+            locale,
+        )
+    }
+
+    fn with_outputs_open(reading: &SoundReading, locale: Locale) -> Scene {
+        sound_panel(
+            reading,
+            HALF,
+            true,
+            &Palette::dark(),
+            &FixedWidthText,
+            locale,
+        )
     }
 
     fn texts(scene: &Scene) -> Vec<&str> {
@@ -327,20 +382,49 @@ mod tests {
     }
 
     #[test]
-    fn the_output_in_use_is_marked_and_any_of_them_can_be_chosen() {
+    fn the_closed_list_only_shows_the_output_in_use() {
         let scene = panel(&reading(Vec::new()), HALF, SPANISH);
-        assert_eq!(
-            texts(&scene)
-                .iter()
-                .filter(|text| **text == "En uso")
-                .count(),
-            1
-        );
-        for id in ["speakers", "screen"] {
-            let choose = Action::Sound(SoundCommand::UseOutput(id.to_owned()));
-            assert!(scene.hits.iter().any(|hit| hit.action == choose));
-        }
+        assert!(texts(&scene).contains(&"Speakers"));
+        assert!(!texts(&scene).contains(&"Screen"));
         assert!(texts(&scene).contains(&"Ninguna aplicación está usando el sonido"));
+        assert!(
+            elements(&scene)
+                .iter()
+                .any(|element| element.name == "Salida: Speakers, ver las demás")
+        );
+    }
+
+    #[test]
+    fn the_open_list_offers_the_others_above_a_button_that_does_not_move() {
+        let from_bottom = |scene: &Scene| {
+            let list = Action::Sound(SoundCommand::ToggleOutputs);
+            let hit = scene.hits.iter().find(|hit| hit.action == list);
+            hit.map(|hit| scene.size.height - hit.area.top)
+        };
+        let closed = panel(&reading(Vec::new()), HALF, SPANISH);
+        let open = with_outputs_open(&reading(Vec::new()), SPANISH);
+        assert!(from_bottom(&open).is_some());
+        assert_eq!(from_bottom(&open), from_bottom(&closed));
+        let chosen: Vec<&Action> = open
+            .hits
+            .iter()
+            .map(|hit| &hit.action)
+            .filter(|action| matches!(action, Action::Sound(SoundCommand::UseOutput(_))))
+            .collect();
+        assert_eq!(
+            chosen,
+            [&Action::Sound(SoundCommand::UseOutput("screen".to_owned()))]
+        );
+    }
+
+    #[test]
+    fn a_single_output_has_no_list() {
+        let mut only = reading(Vec::new());
+        only.outputs.truncate(1);
+        let scene = panel(&only, HALF, ENGLISH);
+        assert!(texts(&scene).contains(&"Speakers"));
+        let list = Action::Sound(SoundCommand::ToggleOutputs);
+        assert!(!scene.hits.iter().any(|hit| hit.action == list));
     }
 
     #[test]
