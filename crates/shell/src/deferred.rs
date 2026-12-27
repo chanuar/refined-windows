@@ -2,8 +2,10 @@ use std::cell::RefCell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_USER,
+    PostMessageW, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_TIMECHANGE, WM_USER,
 };
+
+use crate::control::WM_CLOCK_CHANGED;
 
 struct Message {
     window: HWND,
@@ -24,6 +26,12 @@ pub(crate) fn keep(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -
         WM_DISPLAYCHANGE | WM_DPICHANGED => Message {
             window,
             id: WM_DISPLAYCHANGE,
+            wparam: WPARAM(0),
+            lparam: LPARAM(0),
+        },
+        WM_TIMECHANGE => Message {
+            window,
+            id: WM_CLOCK_CHANGED,
             wparam: WPARAM(0),
             lparam: LPARAM(0),
         },
@@ -70,11 +78,13 @@ mod tests {
         assert!(keep(THREAD_QUEUE, REGISTERED, WPARAM(1), LPARAM(2)));
         assert!(keep(THREAD_QUEUE, WM_DPICHANGED, WPARAM(96), LPARAM(3)));
         assert!(keep(THREAD_QUEUE, WM_USER + 5, WPARAM(4), LPARAM(5)));
+        assert!(keep(THREAD_QUEUE, WM_TIMECHANGE, WPARAM(0), LPARAM(0)));
         post_again();
         post_again();
         assert_eq!(next_message(), Some((REGISTERED, 1, 2)));
         assert_eq!(next_message(), Some((WM_DISPLAYCHANGE, 0, 0)));
         assert_eq!(next_message(), Some((WM_USER + 5, 4, 5)));
+        assert_eq!(next_message(), Some((WM_CLOCK_CHANGED, 0, 0)));
         assert_eq!(next_message(), None);
     }
 
