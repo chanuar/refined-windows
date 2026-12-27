@@ -11,6 +11,7 @@ use crate::accessibility::Kind;
 use crate::appearance::Look;
 use crate::fade::Fade;
 use crate::glass::{Glass, PillShape};
+use crate::panel_visual::animations_enabled;
 use crate::pill_window::PillWindow;
 use crate::presenter::PillView;
 use crate::shell::dips_to_whole;
@@ -189,7 +190,7 @@ impl CardWindows {
             .replace(now)
             .map_or(Duration::ZERO, |before| now.duration_since(before));
         for expired in self.stack.advance(elapsed) {
-            self.leave(expired, true);
+            self.leave(expired, animations_enabled());
         }
     }
 

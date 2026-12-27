@@ -19,6 +19,7 @@ pub struct WindowNames {
     pub connections: &'static str,
     pub dock_menu: &'static str,
     pub band_menu: &'static str,
+    pub preview: &'static str,
     pub switch: &'static str,
 }
 

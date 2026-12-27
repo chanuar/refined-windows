@@ -239,6 +239,7 @@ impl TileVisual {
         if resized {
             self.resize(tile, scale)?;
         }
+        self.center_icon(tile);
         self.draw(glass, tile)?;
         self.pose(glass, hovered)?;
         self.show_mark(glass, tile, resized)
@@ -267,10 +268,6 @@ impl TileVisual {
         self.scale = scale;
         self.drawn = None;
         self.pose = None;
-        self.icon_home = Vector2::new(
-            ((tile.icon.left - tile.area.left) * scale).round(),
-            ((tile.icon.top - tile.area.top) * scale).round(),
-        );
         let size = Vector2::new(
             (tile.icon.width * scale).round(),
             (tile.icon.height * scale).round(),
@@ -282,6 +279,18 @@ impl TileVisual {
             Width: surface_side(size.x),
             Height: surface_side(size.y),
         })
+    }
+
+    /// The slots get narrower as apps open, so the icon moves inside its slot.
+    fn center_icon(&mut self, tile: &Tile) {
+        let home = Vector2::new(
+            ((tile.icon.left - tile.area.left) * self.scale).round(),
+            ((tile.icon.top - tile.area.top) * self.scale).round(),
+        );
+        if self.icon_home != home {
+            self.icon_home = home;
+            self.pose = None;
+        }
     }
 
     fn draw(&mut self, glass: &Glass, tile: &Tile) -> Result<()> {

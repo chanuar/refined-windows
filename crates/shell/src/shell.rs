@@ -796,7 +796,8 @@ impl State {
         let Some(window) = self.preview.as_mut() else {
             return;
         };
-        window.show(&self.glass, preview, rect, dpi, animate);
+        let name = self.presenter.window_names().preview;
+        window.show(&self.glass, preview, name, (rect, dpi), animate);
         if window.is_fading() {
             self.schedule(PREVIEW_FADE_TIMER, PREVIEW_FADE_FRAME_MS);
         }
