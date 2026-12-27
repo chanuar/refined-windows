@@ -899,8 +899,11 @@ impl State {
             SHELL_REDRAW => {
                 let title = window_title(handle);
                 let unchanged = self.titles.insert(window, title.clone()) == Some(title);
-                if unchanged && !is_foreground(handle) {
+                let flashes = unchanged && !is_foreground(handle);
+                if flashes {
                     self.mark_flashing(window);
+                } else if self.preview.is_none() {
+                    return;
                 }
             }
             SHELL_WINDOW_CREATED | SHELL_WINDOW_ACTIVATED | SHELL_RUDE_APP_ACTIVATED => {
@@ -1469,6 +1472,7 @@ impl State {
             self.presenter
                 .start_menu_shown(content == PanelContent::Start);
             self.panel = Some(panel);
+            self.schedule_tick();
             self.focus_search();
             self.name_panel();
             self.focus_panel_over_flyout();
@@ -1544,6 +1548,7 @@ impl State {
             self.presenter.connections_panel_shown(false);
             self.presenter.start_menu_shown(false);
             self.panel_closed = Some((panel.content, Instant::now()));
+            self.schedule_tick();
             self.arm_hide_check();
             self.let_panel_fade(panel);
             self.schedule(SPARE_MEMORY_TIMER, SPARE_MEMORY_MS);

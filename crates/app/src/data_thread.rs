@@ -30,12 +30,14 @@ const CLAUDE_EVERY: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY: Duration = Duration::from_mins(5);
 const CLAUDE_USAGE_EVERY_WITH_PANEL: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS: Duration = Duration::from_mins(30);
+const CLAUDE_USAGE_ANYWAY_AFTER: Duration = Duration::from_mins(15);
 const LIMITS_EVERY_UNSEEN: Duration = Duration::from_mins(20);
 const MISSED_ANSWERS_ALLOWED: u32 = 3;
 const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
 const GITHUB_RETRY_OFFLINE: Duration = Duration::from_mins(2);
 const MISSING_TOOL_EVERY: Duration = Duration::from_hours(1);
-const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(2);
+const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(10);
+const SESSION_READ_DEBOUNCE_WITH_PANEL: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
 const WOKEN_BY_TIMER: usize = 1;
@@ -363,8 +365,13 @@ impl Worker {
             .as_ref()
             .is_some_and(|watch| watch.changes.rearm().is_ok())
         {
+            let debounce = if self.demand.is_limits_panel_open() {
+                SESSION_READ_DEBOUNCE_WITH_PANEL
+            } else {
+                SESSION_READ_DEBOUNCE
+            };
             self.session_read_at
-                .get_or_insert_with(|| Instant::now() + SESSION_READ_DEBOUNCE);
+                .get_or_insert_with(|| Instant::now() + debounce);
         } else {
             self.sessions = None;
             self.session_read_at = None;
@@ -474,6 +481,7 @@ impl Worker {
             Job::GitHub => self.ask_github(),
             Job::GitHubAccount => self.check_github_account(),
             Job::Claude => self.refresh_claude(),
+            Job::ClaudeUsage if self.sessions_keep_claude_fresh(SystemClock.now()) => {}
             Job::ClaudeUsage => self.ask_claude_usage(),
         }
     }
@@ -724,6 +732,21 @@ impl Worker {
         {
             self.offer_claude(reading);
         }
+    }
+
+    /// Asking starts a program of 150 MB. An idle session repeats what it knew, so it is asked
+    /// now and then anyway.
+    fn sessions_keep_claude_fresh(&self, now: Timestamp) -> bool {
+        let asked_lately = self
+            .claude_usage_read_at
+            .is_some_and(|at| now.elapsed_since(at) < CLAUDE_USAGE_ANYWAY_AFTER);
+        let told_since = self
+            .cache
+            .claude
+            .as_ref()
+            .filter(|reading| Some(reading.read_at) > self.claude_usage_read_at)
+            .is_some_and(|reading| reading.age(now) < CLAUDE_USAGE_EVERY);
+        asked_lately && told_since && !self.demand.is_limits_panel_open()
     }
 
     fn ask_claude_usage(&mut self) {
@@ -1070,6 +1093,26 @@ mod tests {
             worker.scheduler.take_due(SystemClock.now()),
             [Job::ClaudeUsage]
         );
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn claude_is_not_asked_while_its_sessions_tell_the_limits() {
+        let (mut worker, _inbox) = worker("sessions-tell", &Cache::default());
+        let now = SystemClock.now();
+        let ago = |seconds| Timestamp::from_unix_seconds(now.unix_seconds() - seconds);
+        worker.cache.claude = Some(Reading::new(UsageLimits::default(), ago(60)));
+        assert!(!worker.sessions_keep_claude_fresh(now));
+        worker.claude_usage_read_at = Some(ago(400));
+        assert!(worker.sessions_keep_claude_fresh(now));
+        worker.demand.set_limits_panel_open(true);
+        assert!(!worker.sessions_keep_claude_fresh(now));
+        worker.demand.set_limits_panel_open(false);
+        worker.claude_usage_read_at = Some(ago(901));
+        assert!(!worker.sessions_keep_claude_fresh(now));
+        worker.claude_usage_read_at = Some(ago(400));
+        worker.cache.claude = Some(Reading::new(UsageLimits::default(), ago(400)));
+        assert!(!worker.sessions_keep_claude_fresh(now));
         std::fs::remove_dir_all(&worker.folder).expect("cleanup");
     }
 

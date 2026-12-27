@@ -77,6 +77,7 @@ const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
 const PLAYBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 const IMPORT_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+const NETWORK_EVERY: std::time::Duration = std::time::Duration::from_secs(6);
 const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const MINI_GRID_WEEKS: usize = 8;
 const MIN_WEEKS_FOR_FIRST_MONTH: usize = 3;
@@ -172,6 +173,9 @@ pub(crate) struct AppPresenter<C> {
     pins_loaded: bool,
     import_pins_at: Option<Instant>,
     settings_file_broken: bool,
+    open_pill: Option<usize>,
+    network: Network,
+    network_read_at: Option<Instant>,
     save_report: SaveReport,
     save_reports: Option<Receiver<SaveReport>>,
     startup_is_blocked: fn() -> bool,
@@ -222,6 +226,9 @@ impl<C: Clock> AppPresenter<C> {
             pins_loaded: false,
             import_pins_at: None,
             settings_file_broken: false,
+            open_pill: None,
+            network: Network::Offline,
+            network_read_at: None,
             save_report: SaveReport {
                 saved: true,
                 startup_applied: true,
@@ -548,6 +555,17 @@ impl<C: Clock> AppPresenter<C> {
         self
     }
 
+    fn network(&mut self) -> Network {
+        if self
+            .network_read_at
+            .is_none_or(|at| at.elapsed() >= NETWORK_EVERY)
+        {
+            self.network = Network::current();
+            self.network_read_at = Some(Instant::now());
+        }
+        self.network
+    }
+
     fn now_playing(&self) -> Option<NowPlaying> {
         self.media.as_ref().and_then(MediaWatcher::now_playing)
     }
@@ -848,12 +866,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn tick(&self) -> Option<std::time::Duration> {
-        if self.now_playing().is_some_and(|playing| playing.playing) {
-            return Some(PLAYBACK_EVERY);
-        }
+        let progress = self.open_pill == Some(MEDIA_PILL)
+            && self.now_playing().is_some_and(|playing| playing.playing);
+        let progress = progress.then_some(PLAYBACK_EVERY);
         let system = self.shows(SYSTEM_PILL).then_some(SYSTEM_EVERY);
         let status = self.settings.own_taskbar.then_some(STATUS_EVERY);
-        system.into_iter().chain(status).min()
+        progress.into_iter().chain(system).chain(status).min()
     }
 
     fn space_action(&self, pill: usize) -> Option<Action> {
@@ -921,7 +939,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
         let reading = StatusReading {
             now: to_local(self.clock.now())?,
-            network: Network::current(),
+            network: self.network(),
             volume: self.sound.as_mut().and_then(SoundMixer::main_volume),
             notifications: self.count_notifications(),
             has_tray: self
@@ -1287,12 +1305,14 @@ impl<C: Clock> Presenter for AppPresenter<C> {
 
     fn panel_closed(&mut self) {
         self.clock_panel = ClockPanelState::default();
+        self.open_pill = None;
         if let Some(demand) = &self.demand {
             demand.set_limits_panel_open(false);
         }
     }
 
     fn panel_opened(&mut self, pill: Option<usize>, elapsed: std::time::Duration) {
+        self.open_pill = pill;
         if let Some(demand) = &self.demand {
             demand.set_limits_panel_open(pill == Some(LIMITS_PILL));
         }
