@@ -166,7 +166,7 @@ pub(crate) fn updated_text(
                 format!("Sin datos nuevos desde {} ({ago})", the_time(&time))
             }
             (false, Some(day)) => {
-                format!("Sin datos nuevos desde {day} {} ({ago})", at_time(&time))
+                format!("Sin datos nuevos desde {day} {}", at_time(&time))
             }
         },
         Language::English => match (fresh, day) {
@@ -588,7 +588,7 @@ mod tests {
         let read_at = at(2026, 12, 25, 17, 2);
         assert_eq!(
             updated_text(now, read_at, hours_and_minutes(20, 3), false, SPANISH),
-            "Sin datos nuevos desde ayer a las 17:02 (hace 20 h 3 min)"
+            "Sin datos nuevos desde ayer a las 17:02"
         );
         assert_eq!(
             updated_text(now, read_at, hours_and_minutes(20, 3), true, SPANISH),
@@ -612,7 +612,7 @@ mod tests {
         let read_at = at(2027, 1, 3, 17, 2);
         assert_eq!(
             updated_text(now, read_at, hours_and_minutes(96, 58), false, SPANISH),
-            "Sin datos nuevos desde el 3 de enero a las 17:02 (hace 4 días)"
+            "Sin datos nuevos desde el 3 de enero a las 17:02"
         );
         assert_eq!(
             updated_text(now, read_at, hours_and_minutes(96, 58), true, SPANISH),

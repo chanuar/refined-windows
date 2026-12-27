@@ -32,6 +32,7 @@ const FIELD_INSET: f32 = 16.0;
 const FIELD_GLYPH: f32 = 15.0;
 const FIELD_TEXT: f32 = 14.0;
 const FIELD_GAP: f32 = 6.0;
+const HINT_GAP: f32 = 4.0;
 const CARET_WIDTH: f32 = 1.5;
 const CARET_RISE: f32 = 1.0;
 const SELECTION_ALPHA: u8 = 90;
@@ -175,17 +176,18 @@ fn draw_field(column: &mut Column<'_>, panel: &StartPanel<'_>) {
             fill: palette.mint.with_alpha(SELECTION_ALPHA),
         });
     }
-    let (text, text_style) = if field.text().is_empty() {
+    let (text, text_style, gap) = if field.text().is_empty() {
         (
             hint,
             style(FIELD_TEXT, Weight::Regular, palette.secondary()),
+            HINT_GAP,
         )
     } else {
-        (field.text(), text_style)
+        (field.text(), text_style, 0.0)
     };
     shapes.push(Shape::Text {
         origin: Point {
-            x: text_left,
+            x: text_left + gap,
             y: inner.top,
         },
         text: text.to_owned(),
@@ -624,7 +626,7 @@ fn draw_footer(column: &mut Column<'_>, panel: &StartPanel<'_>) {
         ),
         (
             POWER,
-            locale.pick("Apagar", "Power"),
+            locale.pick("Opciones de apagado", "Power"),
             StartCommand::ShowMenu(StartMenu::Power),
         ),
     ];
@@ -674,7 +676,7 @@ fn app_items(panel: &StartPanel<'_>, id: &str) -> Vec<MenuItem> {
         Some(pin),
         (!panel.is_in_taskbar).then(|| {
             (
-                locale.pick("Anclar a la barra", "Pin to taskbar"),
+                locale.pick("Anclar a la barra", "Pin to the taskbar"),
                 StartCommand::PinToTaskbar(id()),
             )
         }),
@@ -927,7 +929,7 @@ mod tests {
             [
                 "Open",
                 "Unpin from Start",
-                "Pin to taskbar",
+                "Pin to the taskbar",
                 "Open its folder",
                 "Uninstall in Windows"
             ]

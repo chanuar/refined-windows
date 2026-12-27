@@ -7,8 +7,8 @@ use crate::theme::{Palette, style};
 use crate::tray_items::TrayItem;
 
 const PANEL_WIDTH: f32 = 280.0;
-const PADDING_X: f32 = 20.0;
-const PADDING_TOP: f32 = 18.0;
+const PADDING_X: f32 = 22.0;
+const PADDING_TOP: f32 = 20.0;
 const PADDING_BOTTOM: f32 = 14.0;
 const ROW_HEIGHT: f32 = 34.0;
 const ROW_INSET: f32 = 8.0;
@@ -24,7 +24,7 @@ pub(crate) fn tray_panel(
     let mut column = Column::new(metrics, palette, PANEL_WIDTH, PADDING_X, PADDING_TOP);
     column.line(
         locale.pick("Iconos de la bandeja", "Tray icons"),
-        style(15.0, Weight::Semibold, palette.text()),
+        style(16.0, Weight::Semibold, palette.text()),
     );
     column.gap(8.0);
     let (promoted, hidden): (Vec<&TrayItem>, Vec<&TrayItem>) =
