@@ -105,6 +105,8 @@ const PREVIEW_FADE_FRAME_MS: u32 = 15;
 const PANEL_CLOSE_TIMER: usize = 11;
 const PANEL_CLOSE_MS: u32 = 120;
 const CARD_TIMER: usize = 12;
+const BAND_FADE_TIMER: usize = 13;
+const BAND_FADE_FRAME_MS: u32 = 15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BandMode {
@@ -516,8 +518,9 @@ impl State {
         self.band_mode = BandMode::from_merged(merged);
         if let Some(band_window) = &mut self.band_window {
             band_window.aim_light(&self.glass, None);
-            let _faded = band_window.fade(&self.glass, merged, animations_enabled());
+            band_window.fade(merged, animations_enabled());
         }
+        self.step_band_fades();
         let shape = self.band_shape();
         for pill in self
             .pills
@@ -541,6 +544,17 @@ impl State {
         for secondary in &mut self.secondaries {
             let merged = !islands || any_window_touches(secondary.rect());
             secondary.set_merged(&self.glass, merged, self.look, animate);
+        }
+        self.step_band_fades();
+    }
+
+    fn step_band_fades(&mut self) {
+        let mut running = self.band_window.as_mut().is_some_and(BandWindow::step_fade);
+        for secondary in &mut self.secondaries {
+            running |= secondary.step_fade();
+        }
+        if running {
+            self.schedule(BAND_FADE_TIMER, BAND_FADE_FRAME_MS);
         }
     }
 
@@ -1535,12 +1549,12 @@ impl State {
     }
 
     fn take_over(&mut self, taskbar: HWND) -> HWND {
-        let Ok(band_window) = BandWindow::create(self.instance, &self.glass) else {
+        let Ok(mut band_window) = BandWindow::create(self.instance, &self.glass) else {
             return taskbar;
         };
         let pill_owner = band_window.hwnd();
         self.band_mode = BandMode::from_merged(self.wants_merged());
-        let _faded = band_window.fade(&self.glass, self.band_mode.merged(), false);
+        band_window.fade(self.band_mode.merged(), false);
         self.band_window = Some(band_window);
         mark_taskbar_replaced(self.control, true);
         let hidden = HiddenTaskbar::hide(taskbar);
@@ -1899,6 +1913,7 @@ fn timer_fired(control: HWND, timer: usize) {
         PREVIEW_FADE_TIMER => with_state(State::step_preview_fade),
         PANEL_CLOSE_TIMER => with_state(|state| state.closing_panel = None),
         CARD_TIMER => with_state(State::step_cards),
+        BAND_FADE_TIMER => with_state(State::step_band_fades),
         _ => {}
     }
 }

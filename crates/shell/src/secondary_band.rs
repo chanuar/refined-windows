@@ -286,6 +286,10 @@ impl SecondaryBand {
         self.place_status(glass);
     }
 
+    pub(crate) fn step_fade(&mut self) -> bool {
+        self.window.step_fade()
+    }
+
     pub(crate) fn set_merged(
         &mut self,
         glass: &Glass,
@@ -298,7 +302,7 @@ impl SecondaryBand {
         }
         self.merged = merged;
         self.window.aim_light(glass, None);
-        let _faded = self.window.fade(glass, merged, animate);
+        self.window.fade(merged, animate);
         let shape = if merged {
             PillShape::Flat
         } else {
