@@ -25,6 +25,11 @@ const STARTUP_BLOCKED_NOTE: [&str; 2] = [
     "Configuración > Aplicaciones > Inicio.",
 ];
 
+const NOTIFICATIONS_DENIED_NOTE: [&str; 2] = [
+    "Windows no deja leerlas. Actívalo en Configuración >",
+    "Privacidad y seguridad > Notificaciones.",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -37,6 +42,7 @@ pub(crate) struct SettingsPanel {
     pub(crate) own_taskbar: bool,
     pub(crate) taskbar_islands: bool,
     pub(crate) count_notifications: bool,
+    pub(crate) notifications_denied: bool,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) hotkey: String,
     pub(crate) hotkey_state: HotkeyState,
@@ -82,9 +88,7 @@ pub(crate) fn settings_panel(
         Preference::StartWithWindows,
     );
     if panel.startup_blocked {
-        for line in STARTUP_BLOCKED_NOTE {
-            column.line(line, style(11.0, Weight::Regular, palette.amber_text));
-        }
+        warn(&mut column, &STARTUP_BLOCKED_NOTE, palette);
     }
     switch_row(
         &mut column,
@@ -111,6 +115,9 @@ pub(crate) fn settings_panel(
             panel.count_notifications,
             Preference::CountNotifications,
         );
+        if panel.notifications_denied {
+            warn(&mut column, &NOTIFICATIONS_DENIED_NOTE, palette);
+        }
     }
     hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state);
     column.gap(SECTION_GAP);
@@ -137,6 +144,12 @@ pub(crate) fn settings_panel(
     column.gap(4.0);
     action_row(&mut column, "Salir de Refined Windows", Action::Quit);
     column.into_scene(SETTINGS_PANEL_WIDTH, PADDING_BOTTOM)
+}
+
+fn warn(column: &mut Column<'_>, lines: &[&str], palette: &Palette) {
+    for line in lines {
+        column.line(line, style(11.0, Weight::Regular, palette.amber_text));
+    }
 }
 
 fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Preference) {
@@ -276,6 +289,7 @@ mod tests {
             own_taskbar: false,
             taskbar_islands: false,
             count_notifications: false,
+            notifications_denied: false,
             pills: vec![
                 PillSwitch {
                     pill: 0,
@@ -372,6 +386,22 @@ mod tests {
             tracks,
             vec![dark.track(), MINT, dark.track(), MINT, dark.track()]
         );
+    }
+
+    #[test]
+    fn denied_notifications_are_explained_under_their_switch() {
+        let explained = |own_taskbar, notifications_denied| {
+            let panel = SettingsPanel {
+                own_taskbar,
+                notifications_denied,
+                ..panel(HotkeyState::Idle)
+            };
+            texts(&settings_panel(&panel, &Palette::dark(), &FixedWidthText))
+                .contains(&NOTIFICATIONS_DENIED_NOTE[0])
+        };
+        assert!(explained(true, true));
+        assert!(!explained(true, false));
+        assert!(!explained(false, true));
     }
 
     #[test]

@@ -93,6 +93,7 @@ pub(crate) struct NotificationWatcher {
     requests: Sender<Request>,
     answers: Receiver<Answer>,
     list: Option<NotificationList>,
+    denied: bool,
     asked_at: Option<Instant>,
     waiting: bool,
 }
@@ -118,6 +119,7 @@ impl NotificationWatcher {
             requests,
             answers,
             list: None,
+            denied: false,
             asked_at: None,
             waiting: false,
         })
@@ -128,11 +130,21 @@ impl NotificationWatcher {
             self.waiting = false;
             match answer {
                 Answer::NothingNew => {}
-                Answer::Denied => self.list = None,
-                Answer::List(list) => self.list = Some(list),
+                Answer::Denied => {
+                    self.list = None;
+                    self.denied = true;
+                }
+                Answer::List(list) => {
+                    self.list = Some(list);
+                    self.denied = false;
+                }
             }
         }
         self.list.as_ref()
+    }
+
+    pub(crate) const fn is_denied(&self) -> bool {
+        self.denied
     }
 
     pub(crate) fn read_if_due(&mut self) {
@@ -168,6 +180,7 @@ impl NotificationWatcher {
 
 fn serve(inbox: &Receiver<Request>, outbox: &Sender<Answer>, on_change: impl Fn()) {
     let mut previous = None;
+    let mut was_denied = false;
     let mut icons = HashMap::new();
     let mut watch = ChangeWatch::default();
     let log_path = known_folder(&FOLDERID_LocalAppData).map(|folder| folder.join(WINDOWS_LOG));
@@ -194,7 +207,10 @@ fn serve(inbox: &Receiver<Request>, outbox: &Sender<Answer>, on_change: impl Fn(
                     icons: icons.clone(),
                 })
             }
-            Err(error) if error.code() == E_ACCESSDENIED => None,
+            Err(error) if error.code() == E_ACCESSDENIED => {
+                watch.read_failed();
+                None
+            }
             Err(_) => {
                 watch.read_failed();
                 if outbox.send(Answer::NothingNew).is_err() {
@@ -203,7 +219,9 @@ fn serve(inbox: &Receiver<Request>, outbox: &Sender<Answer>, on_change: impl Fn(
                 continue;
             }
         };
-        let changed = list != previous;
+        let denied = list.is_none();
+        let changed = list != previous || denied != was_denied;
+        was_denied = denied;
         previous.clone_from(&list);
         if outbox
             .send(list.map_or(Answer::Denied, Answer::List))
