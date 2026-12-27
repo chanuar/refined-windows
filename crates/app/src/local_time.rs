@@ -106,6 +106,10 @@ impl LocalDateTime {
         later.day_number() - self.day_number()
     }
 
+    pub(crate) fn next_date(self) -> (i32, u8, u8) {
+        civil_from_day_number(self.day_number() + 1)
+    }
+
     fn day_number(self) -> i64 {
         day_number_from_civil(i64::from(self.year), self.month, self.day)
     }
