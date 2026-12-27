@@ -36,7 +36,7 @@ fn age_order(offered: UsageWindow, known: UsageWindow, now: Timestamp) -> Option
         (Some(offered_reset), Some(known_reset)) if !same_reset(offered_reset, known_reset) => {
             Some(offered_reset.cmp(&known_reset))
         }
-        (Some(_), None) => Some(Ordering::Greater),
+        (Some(offered_reset), None) => (offered_reset > now).then_some(Ordering::Greater),
         (None, Some(known_reset)) => (known_reset > now).then_some(Ordering::Less),
         _ => Some(usage_order(offered, known)),
     }
@@ -158,6 +158,21 @@ mod tests {
         let kept = newer_session_reading(Some(&known), offered).expect("accepted");
         assert_eq!(kept.value.short, Some(ended));
         assert_eq!(kept.read_at, Timestamp::from_unix_seconds(NOW));
+    }
+
+    #[test]
+    fn an_ended_window_does_not_bring_back_older_limits() {
+        let known = reading(
+            Some(window(0.0, None)),
+            Some(window(45.0, Some(WEEKLY_RESET))),
+            NOW - 60,
+        );
+        let offered = reading(
+            Some(window(80.0, Some(NOW - 30))),
+            Some(window(40.0, Some(WEEKLY_RESET))),
+            NOW,
+        );
+        assert_eq!(newer_session_reading(Some(&known), offered), None);
     }
 
     #[test]
