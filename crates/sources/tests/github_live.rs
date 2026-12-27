@@ -6,8 +6,8 @@ use std::{
 
 use refined_windows_core::time::{Clock, SystemClock};
 use refined_windows_sources::github::{
-    GhCli, GitHubClient, HttpResponse, QueryWindow, Token, TokenSource, Transport, TransportError,
-    request_body,
+    CalendarDate, GhCli, GitHubClient, HttpResponse, QueryWindow, Token, TokenSource, Transport,
+    TransportError, request_body,
 };
 
 struct GhApiTransport;
@@ -69,9 +69,10 @@ fn parse_included_response(raw: &[u8]) -> Result<HttpResponse, TransportError> {
 #[test]
 #[ignore = "needs gh login and network"]
 fn fetches_and_parses_the_real_snapshot() {
+    let now = SystemClock.now();
     let started = Instant::now();
     let fetched = GitHubClient::new(GhApiTransport, GhCli)
-        .fetch(SystemClock.now())
+        .fetch(now, CalendarDate::containing_utc(now))
         .expect("fetch should succeed");
     let snapshot = &fetched.snapshot;
     println!(
@@ -116,7 +117,9 @@ fn fetches_and_parses_the_real_snapshot() {
 #[ignore = "needs gh login and network"]
 fn reports_the_query_cost() {
     let token = GhCli.token().expect("gh token");
-    let body = request_body(QueryWindow::ending_at(SystemClock.now()));
+    let now = SystemClock.now();
+    let today = CalendarDate::containing_utc(now);
+    let body = request_body(QueryWindow::until_the_end_of(today, now));
     let response = GhApiTransport
         .post_graphql(&body, &token)
         .expect("request should succeed");

@@ -3,16 +3,17 @@ use std::time::Instant;
 use refined_windows_core::time::{Clock, SystemClock};
 use refined_windows_net::WinHttpTransport;
 use refined_windows_sources::github::{
-    GhCli, GitHubClient, QueryWindow, Token, Transport, request_body,
+    CalendarDate, GhCli, GitHubClient, QueryWindow, Token, Transport, request_body,
 };
 
 #[test]
 #[ignore = "needs gh login and network"]
 fn fetches_and_parses_the_real_snapshot_over_winhttp() {
+    let now = SystemClock.now();
     let started = Instant::now();
     let transport = WinHttpTransport::new().expect("WinHTTP session should open");
     let fetched = GitHubClient::new(transport, GhCli)
-        .fetch(SystemClock.now())
+        .fetch(now, CalendarDate::containing_utc(now))
         .expect("fetch should succeed");
     let elapsed = started.elapsed();
     let snapshot = &fetched.snapshot;
@@ -36,7 +37,9 @@ fn fetches_and_parses_the_real_snapshot_over_winhttp() {
 fn an_invented_token_is_refused_with_401() {
     let transport = WinHttpTransport::new().expect("WinHTTP session should open");
     let token = Token::new("invented-not-a-real-token").unwrap();
-    let body = request_body(QueryWindow::ending_at(SystemClock.now()));
+    let now = SystemClock.now();
+    let today = CalendarDate::containing_utc(now);
+    let body = request_body(QueryWindow::until_the_end_of(today, now));
     let started = Instant::now();
     let response = transport
         .post_graphql(&body, &token)

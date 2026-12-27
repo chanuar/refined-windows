@@ -1,4 +1,5 @@
 use refined_windows_core::time::Timestamp;
+use refined_windows_sources::github::CalendarDate;
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::Time::{
     DYNAMIC_TIME_ZONE_INFORMATION, FileTimeToSystemTime, GetDynamicTimeZoneInformation,
@@ -116,6 +117,12 @@ pub(crate) fn to_local(at: Timestamp) -> Option<LocalDateTime> {
     let offset_seconds = seconds_since_epoch(&local) - at.unix_seconds();
     let offset_minutes = i32::try_from(offset_seconds.div_euclid(SECONDS_PER_MINUTE)).ok()?;
     Some(LocalDateTime::from_offset(at, offset_minutes))
+}
+
+pub(crate) fn calendar_date(at: Timestamp) -> CalendarDate {
+    to_local(at)
+        .and_then(|local| CalendarDate::new(i64::from(local.year), local.month, local.day))
+        .unwrap_or_else(|| CalendarDate::containing_utc(at))
 }
 
 fn system_time_from_timestamp(at: Timestamp) -> Option<SYSTEMTIME> {
@@ -359,6 +366,16 @@ mod tests {
         assert_eq!(far_past.year(), i32::MIN);
         assert_eq!(to_local(Timestamp::from_unix_seconds(i64::MAX)), None);
         assert_eq!(to_local(Timestamp::from_unix_seconds(i64::MIN)), None);
+    }
+
+    #[test]
+    fn the_calendar_date_is_the_local_day() {
+        let noon = local_to_utc(2027, 1, 1, 12, 0).unwrap();
+        for hours in [11, 23] {
+            let date = calendar_date(noon.plus(std::time::Duration::from_hours(hours)));
+            let day = if hours == 11 { 1 } else { 2 };
+            assert_eq!(CalendarDate::new(2027, 1, day), Some(date));
+        }
     }
 
     #[test]
