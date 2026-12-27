@@ -157,10 +157,14 @@ impl BandWindow {
 
     pub(crate) fn fade(&mut self, shown: bool, animate: bool) {
         if animate {
-            self.fade = Some(if shown {
+            let fade = if shown {
                 Fade::entering()
             } else {
                 Fade::leaving()
+            };
+            self.fade = Some(match self.fade {
+                Some(current) => fade.starting_at(current.opacity_now().0),
+                None => fade,
             });
             return;
         }
