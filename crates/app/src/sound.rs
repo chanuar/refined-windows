@@ -89,6 +89,7 @@ impl Asked {
                     .iter_mut()
                     .find(|app| app.key == *key)
                     .map(|app| &mut app.volume),
+                Level::Brightness(_) => None,
             };
             if let Some(volume) = volume {
                 volume.percent = percent;
@@ -174,6 +175,7 @@ impl SoundMixer {
                 .iter()
                 .find(|app| app.key == *key)
                 .map(|app| app.volume),
+            Level::Brightness(_) => None,
         };
         if let Some(volume) = volume {
             self.set_level(level, stepped(volume.percent, step));
@@ -309,7 +311,7 @@ impl<F: Fn()> Worker<F> {
                     self.read_devices();
                     read_apps |= self.watching_apps;
                 }
-                Request::Changed(Change::Volume) => {}
+                Request::Changed(Change::Volume) | Request::SetLevel(Level::Brightness(_), _) => {}
                 Request::Stop => return false,
             }
         }

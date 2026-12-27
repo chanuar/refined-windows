@@ -67,6 +67,7 @@ pub(crate) enum PanelContent {
     Notifications,
     Tray,
     Sound,
+    Connections,
 }
 
 impl PanelContent {
@@ -76,7 +77,8 @@ impl PanelContent {
             | Self::Settings { .. }
             | Self::Notifications
             | Self::Tray
-            | Self::Sound => PANEL_CORNER_DIPS,
+            | Self::Sound
+            | Self::Connections => PANEL_CORNER_DIPS,
             Self::DockMenu | Self::BandMenu => MENU_CORNER_DIPS,
         }
     }

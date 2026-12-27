@@ -4,11 +4,14 @@ mod app_icons;
 mod app_names;
 mod audio;
 mod autostart;
+mod brightness;
 mod cache;
 mod card_scenes;
 mod claude_setup;
 mod claude_usage;
 mod close_button;
+mod connection_scenes;
+mod connections;
 mod data_thread;
 mod default_output;
 mod dock_loader;
@@ -34,6 +37,7 @@ mod pill_scenes;
 mod pinned_apps;
 mod process_tree;
 mod process_windows;
+mod radios;
 mod settings;
 mod settings_panel;
 mod settings_store;
@@ -58,6 +62,7 @@ mod tray_scenes;
 mod unread_badges;
 mod usage_alerts;
 mod view;
+mod wifi;
 
 use std::error::Error;
 use std::process::ExitCode;
@@ -69,6 +74,7 @@ use refined_windows_shell::{Material, Notifier, Shell};
 
 use refined_windows_core::time::SystemClock;
 
+use crate::connections::Connections;
 use crate::data_thread::{DataThread, Demand};
 use crate::dock_loader::DockLoader;
 use crate::language::{Language, Locale};
@@ -222,6 +228,10 @@ fn start() -> Result<(), Box<dyn Error>> {
         let wake = wakes(&wake_when_ready);
         move || SoundMixer::start(wake.clone())
     };
+    let start_connections = {
+        let wake = wakes(&wake_when_ready);
+        move || Connections::start(wake.clone())
+    };
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);
     let shell = Shell::create(
@@ -234,6 +244,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_notifications(start_notifications)
                 .with_taskbar_reader(start_taskbar_reader)
                 .with_sound(start_sound)
+                .with_connections(start_connections)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),
                     AlertSender::start(alerts_path, wakes(&wake_when_ready)).ok(),

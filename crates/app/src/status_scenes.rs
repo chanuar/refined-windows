@@ -49,7 +49,7 @@ fn icon_parts(reading: &StatusReading, locale: Locale) -> Vec<IconPart> {
     let network = IconPart {
         glyph: network_glyph(reading.network),
         spoken_name: network_name(reading.network, locale).to_owned(),
-        action: Action::Dock(DockCommand::OpenQuickSettings),
+        action: Action::ShowConnections,
     };
     let volume = reading.volume.map(|volume| IconPart {
         glyph: volume_glyph(volume),
@@ -332,7 +332,7 @@ mod tests {
                 })
                 .map(|hit| hit.action.clone())
         };
-        assert_eq!(at(12.0), Some(Action::Dock(DockCommand::OpenQuickSettings)));
+        assert_eq!(at(12.0), Some(Action::ShowConnections));
         assert_eq!(
             at(scene.size.width - 12.0),
             Some(Action::Dock(DockCommand::OpenNotifications))
@@ -402,7 +402,7 @@ mod tests {
                 .map(|hit| hit.action.clone())
         };
         assert_eq!(at(16.0), Some(Action::ShowTray));
-        assert_eq!(at(44.0), Some(Action::Dock(DockCommand::OpenQuickSettings)));
+        assert_eq!(at(44.0), Some(Action::ShowConnections));
     }
 
     fn every_state() -> Vec<StatusReading> {
@@ -532,9 +532,6 @@ mod tests {
             Some(label.text.as_str())
         };
         assert_eq!(name_of(&Action::ShowSound), Some("Volumen: 42%"));
-        assert_eq!(
-            name_of(&Action::Dock(DockCommand::OpenQuickSettings)),
-            Some("Red: por cable")
-        );
+        assert_eq!(name_of(&Action::ShowConnections), Some("Red: por cable"));
     }
 }

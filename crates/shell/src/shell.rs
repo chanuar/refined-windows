@@ -1202,6 +1202,7 @@ impl State {
             Action::ShowNotifications => self.toggle(PanelContent::Notifications),
             Action::ShowTray => self.toggle(PanelContent::Tray),
             Action::ShowSound => self.toggle(PanelContent::Sound),
+            Action::ShowConnections => self.toggle(PanelContent::Connections),
             Action::SetLevel(..) | Action::StepLevel(..) | Action::Sound(_) => {
                 self.presenter.act(action);
                 self.refresh_status();
@@ -1217,7 +1218,7 @@ impl State {
                 self.refresh_status();
             }
             Action::Dock(_) => self.act_on_dock(action),
-            Action::Media(_) => {
+            Action::Media(_) | Action::Connections(_) => {
                 self.presenter.act(action);
                 self.refresh_panel();
             }
@@ -1313,6 +1314,10 @@ impl State {
                 self.status_anchor()?,
                 self.presenter.sound(self.glass.text())?,
             )),
+            PanelContent::Connections => Some((
+                self.status_anchor()?,
+                self.presenter.connections(self.glass.text())?,
+            )),
             PanelContent::BandMenu => Some((
                 self.band_click?.anchor(),
                 self.presenter.band_menu(self.glass.text())?,
@@ -1378,11 +1383,14 @@ impl State {
                 | PanelContent::BandMenu
                 | PanelContent::Notifications
                 | PanelContent::Tray
-                | PanelContent::Sound => None,
+                | PanelContent::Sound
+                | PanelContent::Connections => None,
             };
             self.presenter.panel_opened(opened, started.elapsed());
             self.presenter
                 .sound_panel_shown(content == PanelContent::Sound);
+            self.presenter
+                .connections_panel_shown(content == PanelContent::Connections);
             self.panel = Some(panel);
             self.name_panel();
             self.focus_panel_over_flyout();
@@ -1405,6 +1413,7 @@ impl State {
             PanelContent::Notifications => names.notifications,
             PanelContent::Tray => names.tray,
             PanelContent::Sound => names.sound,
+            PanelContent::Connections => names.connections,
         };
         panel.set_switch_name(names.switch);
         panel.set_accessible_name(name);
@@ -1433,6 +1442,7 @@ impl State {
         if let Some(panel) = self.panel.take() {
             self.presenter.panel_closed();
             self.presenter.sound_panel_shown(false);
+            self.presenter.connections_panel_shown(false);
             self.panel_closed = Some((panel.content, Instant::now()));
             self.arm_hide_check();
             self.let_panel_fade(panel);

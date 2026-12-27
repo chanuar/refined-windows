@@ -28,6 +28,10 @@ use crate::unread_badges::{Badge, Badges};
 const TASK_MANAGER: &str = "taskmgr.exe";
 const TASKBAR_SETTINGS: &str = "ms-settings:taskbar";
 pub(crate) const SOUND_SETTINGS: &str = "ms-settings:sound";
+const WIFI_SETTINGS: &str = "ms-settings:network-wifi";
+const WIFI_NETWORKS: &str = "ms-availablenetworks:";
+const BLUETOOTH_SETTINGS: &str = "ms-settings:bluetooth";
+const LOCATION_SETTINGS: &str = "ms-settings:privacy-location";
 
 struct ShownDock {
     items: Vec<DockItem>,
@@ -294,7 +298,11 @@ impl TaskbarDock {
             DockCommand::OpenNotifications => system_flyouts::open_notifications(),
             DockCommand::OpenTaskManager
             | DockCommand::OpenTaskbarSettings
-            | DockCommand::OpenSoundSettings => {
+            | DockCommand::OpenSoundSettings
+            | DockCommand::OpenWifiSettings
+            | DockCommand::OpenWifiNetworks
+            | DockCommand::OpenBluetoothSettings
+            | DockCommand::OpenLocationSettings => {
                 if let Some(target) = system_target(command) {
                     refined_windows_shell::launch(move || Some(target.to_owned()));
                 }
@@ -411,6 +419,10 @@ fn system_target(command: &DockCommand) -> Option<&'static str> {
         DockCommand::OpenTaskManager => Some(TASK_MANAGER),
         DockCommand::OpenTaskbarSettings => Some(TASKBAR_SETTINGS),
         DockCommand::OpenSoundSettings => Some(SOUND_SETTINGS),
+        DockCommand::OpenWifiSettings => Some(WIFI_SETTINGS),
+        DockCommand::OpenWifiNetworks => Some(WIFI_NETWORKS),
+        DockCommand::OpenBluetoothSettings => Some(BLUETOOTH_SETTINGS),
+        DockCommand::OpenLocationSettings => Some(LOCATION_SETTINGS),
         _ => None,
     }
 }

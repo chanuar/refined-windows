@@ -1,4 +1,5 @@
 use crate::accessibility::Label;
+use crate::connections::ConnectionsCommand;
 use crate::dock::DockCommand;
 use crate::media::{Artwork, MediaCommand};
 use crate::notifications::NotificationCommand;
@@ -192,6 +193,8 @@ pub enum Action {
     Notifications(NotificationCommand),
     ShowTray,
     ShowSound,
+    ShowConnections,
+    Connections(ConnectionsCommand),
     Slide(Level),
     SetLevel(Level, u8),
     StepLevel(Level, i8),

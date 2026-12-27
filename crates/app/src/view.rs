@@ -6,6 +6,7 @@ use std::time::Instant;
 use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
 use refined_windows_core::dock::{AppId, DockCommand, DockMenu, DockPreview, DockSpace};
 use refined_windows_core::media::{MediaCommand, NowPlaying};
+use refined_windows_core::slider::Level;
 use refined_windows_core::system::SystemUsage;
 
 use refined_windows_core::freshness::{Freshness, Reading, Source};
@@ -22,6 +23,8 @@ use refined_windows_sources::github::{
 };
 
 use crate::card_scenes::{accessible_name, card_scene};
+use crate::connection_scenes::connections_panel;
+use crate::connections::Connections;
 use crate::data_thread::{Demand, Update};
 use crate::dock_loader::DockLoader;
 use crate::dock_scenes::band_menu_scene;
@@ -114,6 +117,7 @@ struct PillText {
 
 type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
 type StartTaskbarReader = Box<dyn Fn() -> Option<TaskbarReader>>;
+type StartConnections = Box<dyn Fn() -> Option<Connections>>;
 type StartSound = Box<dyn Fn() -> Option<SoundMixer>>;
 type StartNotifications = Box<dyn Fn() -> Option<NotificationWatcher>>;
 
@@ -141,6 +145,8 @@ pub(crate) struct AppPresenter<C> {
     start_taskbar_reader: Option<StartTaskbarReader>,
     sound: Option<SoundMixer>,
     start_sound: Option<StartSound>,
+    connections: Option<Connections>,
+    start_connections: Option<StartConnections>,
     own_taskbar: OwnTaskbar,
     flashing: Vec<u64>,
     alerts: AlertMemory,
@@ -185,6 +191,8 @@ impl<C: Clock> AppPresenter<C> {
             start_taskbar_reader: None,
             sound: None,
             start_sound: None,
+            connections: None,
+            start_connections: None,
             own_taskbar: OwnTaskbar::default(),
             flashing: Vec::new(),
             alerts: AlertMemory::default(),
@@ -327,6 +335,43 @@ impl<C: Clock> AppPresenter<C> {
             self.sound = None;
         } else if self.sound.is_none() {
             self.sound = self.start_sound.as_ref().and_then(|start| start());
+        }
+    }
+
+    pub(crate) fn with_connections(
+        mut self,
+        start: impl Fn() -> Option<Connections> + 'static,
+    ) -> Self {
+        self.start_connections = Some(Box::new(start));
+        self.follow_connections_if_replaced();
+        self
+    }
+
+    fn follow_connections_if_replaced(&mut self) {
+        if !self.settings.own_taskbar {
+            self.connections = None;
+        } else if self.connections.is_none() {
+            self.connections = self.start_connections.as_ref().and_then(|start| start());
+        }
+    }
+
+    fn set_level(&mut self, level: &Level, percent: u8) {
+        if let Level::Brightness(screen) = level {
+            if let Some(connections) = self.connections.as_mut() {
+                connections.set_brightness(screen, percent);
+            }
+        } else if let Some(sound) = self.sound.as_mut() {
+            sound.set_level(level, percent);
+        }
+    }
+
+    fn step_level(&mut self, level: &Level, step: i8) {
+        if let Level::Brightness(screen) = level {
+            if let Some(connections) = self.connections.as_mut() {
+                connections.step_brightness(screen, step);
+            }
+        } else if let Some(sound) = self.sound.as_mut() {
+            sound.step_level(level, step);
         }
     }
 
@@ -783,6 +828,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             notifications: locale.pick("Notificaciones", "Notifications"),
             tray: locale.pick("Iconos de la bandeja", "Tray icons"),
             sound: locale.pick("Sonido", "Sound"),
+            connections: locale.pick("Conexiones", "Connections"),
             dock_menu: locale.pick("Opciones de la app", "App options"),
             band_menu: locale.pick("Opciones de la barra de tareas", "Taskbar options"),
             switch: locale.pick("interruptor", "switch"),
@@ -813,6 +859,25 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     fn sound_panel_shown(&mut self, shown: bool) {
         if let Some(sound) = self.sound.as_mut() {
             sound.watch_apps(shown);
+        }
+    }
+
+    fn connections(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
+        let locale = self.locale();
+        let connections = self.connections.as_mut()?;
+        let reading = connections.reading();
+        Some(connections_panel(
+            &reading,
+            connections.view(),
+            &self.palette,
+            metrics,
+            locale,
+        ))
+    }
+
+    fn connections_panel_shown(&mut self, shown: bool) {
+        if let Some(connections) = self.connections.as_mut() {
+            connections.watch(shown);
         }
     }
 
@@ -865,14 +930,16 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let preference = match action {
             Action::Toggle(preference) => preference,
             Action::SetLevel(level, percent) => {
-                if let Some(sound) = self.sound.as_mut() {
-                    sound.set_level(level, *percent);
-                }
+                self.set_level(level, *percent);
                 return;
             }
             Action::StepLevel(level, step) => {
-                if let Some(sound) = self.sound.as_mut() {
-                    sound.step_level(level, *step);
+                self.step_level(level, *step);
+                return;
+            }
+            Action::Connections(command) => {
+                if let Some(connections) = self.connections.as_mut() {
+                    connections.run(*command);
                 }
                 return;
             }
@@ -898,6 +965,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.watch_notifications_if_counted();
                 self.read_taskbar_if_replaced();
                 self.follow_sound_if_replaced();
+                self.follow_connections_if_replaced();
             }
             Preference::TaskbarIslands => {
                 self.settings.taskbar_islands = !self.settings.taskbar_islands;
