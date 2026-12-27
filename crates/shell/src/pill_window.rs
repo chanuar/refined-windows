@@ -9,8 +9,9 @@ use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, MA_NOACTIVATE, SWP_HIDEWINDOW,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, SetWindowTextW, WM_CAPTURECHANGED,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONUP, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
@@ -24,14 +25,14 @@ use crate::accessibility::{self, Accessible, Kind, Press};
 use crate::appearance::Look;
 use crate::control::{
     self, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
-    WM_PILL_PRESS,
+    WM_PILL_PRESS, WM_PILL_WHEEL,
 };
 use crate::glass::{Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, centered, to_f32};
 use crate::presenter::PillView;
 use crate::shell::whole_pixels;
 use crate::slide::Slide;
 use crate::stacking;
-use crate::win32::{WM_MOUSELEAVE, register_class, release_capture, track_leave};
+use crate::win32::{WM_MOUSELEAVE, packed_wheel, register_class, release_capture, track_leave};
 
 fn scale_of(dpi: Dpi) -> f32 {
     f32::from(u16::try_from(dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI
@@ -402,6 +403,11 @@ extern "system" fn pill_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     }
     if message == WM_MBUTTONUP {
         control::post(WM_PILL_MIDDLE, WPARAM(hwnd.0 as usize), lparam);
+        return LRESULT(0);
+    }
+    if message == WM_MOUSEWHEEL {
+        let packed = packed_wheel(hwnd, wparam, lparam);
+        control::post(WM_PILL_WHEEL, WPARAM(hwnd.0 as usize), packed);
         return LRESULT(0);
     }
     if message == WM_RBUTTONUP {

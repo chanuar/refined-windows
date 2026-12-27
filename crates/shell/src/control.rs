@@ -25,6 +25,10 @@ pub(crate) const WM_PILL_CAPTURE_LOST: u32 = WM_APP + 21;
 pub(crate) const WM_PANEL_MENU: u32 = WM_APP + 22;
 pub(crate) const WM_ACCESSIBLE_PRESS: u32 = WM_APP + 23;
 pub(crate) const WM_ACCESSIBLE_FOCUS: u32 = WM_APP + 24;
+pub(crate) const WM_PANEL_PRESS: u32 = WM_APP + 25;
+pub(crate) const WM_PANEL_CAPTURE_LOST: u32 = WM_APP + 26;
+pub(crate) const WM_PANEL_WHEEL: u32 = WM_APP + 27;
+pub(crate) const WM_PILL_WHEEL: u32 = WM_APP + 28;
 
 thread_local! {
     static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };

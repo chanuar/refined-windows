@@ -1,12 +1,13 @@
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_APPS, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_RETURN,
-    VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    VIRTUAL_KEY, VK_APPS, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 
 use refined_windows_core::focus::FocusStep;
 use refined_windows_core::hotkey::{Hotkey, Modifiers};
 use refined_windows_core::scene::Action;
+use refined_windows_core::slider::{LARGE_STEP, SMALL_STEP};
 
 use super::{BandClick, State};
 
@@ -39,6 +40,10 @@ impl State {
             VK_SPACE => self.press_space(),
             VK_APPS => self.open_focused_menu(),
             VK_F10 if shift => self.open_focused_menu(),
+            VK_LEFT if self.step_slider(-SMALL_STEP) => {}
+            VK_RIGHT if self.step_slider(SMALL_STEP) => {}
+            VK_NEXT if self.step_slider(-LARGE_STEP) => {}
+            VK_PRIOR if self.step_slider(LARGE_STEP) => {}
             VK_LEFT => self.show_neighbor_panel(-1),
             VK_RIGHT => self.show_neighbor_panel(1),
             _ => {}
@@ -63,6 +68,16 @@ impl State {
         if let Some(panel) = self.panel.as_mut() {
             panel.move_focus(&self.glass, step);
         }
+    }
+
+    fn step_slider(&mut self, step: i8) -> bool {
+        let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
+        let Some(Action::Slide(level)) = focused else {
+            return false;
+        };
+        let action = Action::StepLevel(level.clone(), step);
+        self.perform(&action);
+        true
     }
 
     fn has_focus(&self) -> bool {
@@ -130,6 +145,9 @@ impl State {
         if self.status_anchor().is_some() {
             if self.presenter.tray(self.glass.text()).is_some() {
                 stops.push(PanelContent::Tray);
+            }
+            if self.presenter.sound(self.glass.text()).is_some() {
+                stops.push(PanelContent::Sound);
             }
             if self.presenter.notifications(self.glass.text()).is_some() {
                 stops.push(PanelContent::Notifications);

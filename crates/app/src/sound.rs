@@ -1,0 +1,582 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use refined_windows_core::media::Artwork;
+use refined_windows_core::slider::{Level, stepped};
+use refined_windows_core::sound::SoundCommand;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+
+use crate::audio::{
+    AudioDevices, Change, Device, MainVolume, OnSoundChange, OutputKind, Session, Volume,
+};
+use crate::default_output;
+use crate::open_windows::{AppSource, window_process};
+use crate::taskbar_dock::SOUND_SETTINGS;
+use crate::{app_icons, app_names};
+
+const APPS_EVERY: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct SoundReading {
+    pub(crate) main: Option<Volume>,
+    pub(crate) outputs: Vec<Output>,
+    pub(crate) apps: Vec<AppVolume>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Output {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) kind: OutputKind,
+    pub(crate) in_use: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AppVolume {
+    pub(crate) key: String,
+    pub(crate) name: String,
+    pub(crate) icon: Option<Artwork>,
+    pub(crate) volume: Volume,
+    pub(crate) is_playing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Request {
+    SetLevel(Level, u8),
+    SetMuted(bool),
+    UseOutput(String),
+    WatchApps(bool),
+    Changed(Change),
+    Stop,
+}
+
+struct Numbered {
+    number: u64,
+    request: Request,
+}
+
+#[derive(Default)]
+struct Published {
+    /// The last request that the reading already includes.
+    applied: u64,
+    reading: Arc<SoundReading>,
+}
+
+type Shared = Arc<Mutex<Published>>;
+
+/// What the user just asked for, shown at once and until Windows confirms it.
+#[derive(Default)]
+struct Asked {
+    levels: HashMap<Level, (u64, u8)>,
+    muted: Option<(u64, bool)>,
+}
+
+impl Asked {
+    fn forget_applied(&mut self, applied: u64) {
+        self.levels.retain(|_, (number, _)| *number > applied);
+        self.muted = self.muted.filter(|(number, _)| *number > applied);
+    }
+
+    fn put_on(&self, reading: &mut SoundReading) {
+        for (level, &(_, percent)) in &self.levels {
+            let volume = match level {
+                Level::MainVolume => reading.main.as_mut(),
+                Level::AppVolume(key) => reading
+                    .apps
+                    .iter_mut()
+                    .find(|app| app.key == *key)
+                    .map(|app| &mut app.volume),
+            };
+            if let Some(volume) = volume {
+                volume.percent = percent;
+                volume.muted &= percent == 0;
+            }
+        }
+        if let (Some(main), Some((_, muted))) = (reading.main.as_mut(), self.muted) {
+            main.muted = muted;
+        }
+    }
+}
+
+pub(crate) struct SoundMixer {
+    requests: Sender<Numbered>,
+    published: Shared,
+    asked: Asked,
+    sent: u64,
+}
+
+impl SoundMixer {
+    pub(crate) fn start(on_change: impl Fn() + Send + 'static) -> Option<Self> {
+        let (requests, inbox) = mpsc::channel();
+        let published = Shared::default();
+        let shared = Arc::clone(&published);
+        let changes = requests.clone();
+        thread::Builder::new()
+            .name("sound".to_owned())
+            .spawn(move || {
+                // SAFETY: COM is initialized once for this thread and uninitialized below, after
+                // every COM object used here has been dropped.
+                let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+                let on_sound_change: OnSoundChange = Arc::new(move |change| {
+                    let _sent = changes.send(Numbered {
+                        number: 0,
+                        request: Request::Changed(change),
+                    });
+                });
+                if let Some(worker) = Worker::new(on_sound_change, shared, on_change) {
+                    worker.run(&inbox);
+                }
+                if initialized {
+                    // SAFETY: pairs with the successful CoInitializeEx above on this thread.
+                    unsafe { CoUninitialize() };
+                }
+            })
+            .ok()?;
+        Some(Self {
+            requests,
+            published,
+            asked: Asked::default(),
+            sent: 0,
+        })
+    }
+
+    pub(crate) fn reading(&mut self) -> SoundReading {
+        let mut reading = {
+            let published = lock(&self.published);
+            self.asked.forget_applied(published.applied);
+            SoundReading::clone(&published.reading)
+        };
+        self.asked.put_on(&mut reading);
+        reading
+    }
+
+    pub(crate) fn main_volume(&mut self) -> Option<Volume> {
+        self.reading().main
+    }
+
+    pub(crate) fn set_level(&mut self, level: &Level, percent: u8) {
+        let number = self.send(Request::SetLevel(level.clone(), percent));
+        self.asked.levels.insert(level.clone(), (number, percent));
+        if *level == Level::MainVolume && percent > 0 {
+            self.asked.muted = None;
+        }
+    }
+
+    pub(crate) fn step_level(&mut self, level: &Level, step: i8) {
+        let reading = self.reading();
+        let volume = match level {
+            Level::MainVolume => reading.main,
+            Level::AppVolume(key) => reading
+                .apps
+                .iter()
+                .find(|app| app.key == *key)
+                .map(|app| app.volume),
+        };
+        if let Some(volume) = volume {
+            self.set_level(level, stepped(volume.percent, step));
+        }
+    }
+
+    pub(crate) fn run(&mut self, command: &SoundCommand) {
+        match command {
+            SoundCommand::ToggleMute => {
+                if let Some(volume) = self.main_volume() {
+                    let muted = !volume.muted;
+                    let number = self.send(Request::SetMuted(muted));
+                    self.asked.muted = Some((number, muted));
+                }
+            }
+            SoundCommand::UseOutput(id) => {
+                self.send(Request::UseOutput(id.clone()));
+            }
+        }
+    }
+
+    pub(crate) fn watch_apps(&mut self, watch: bool) {
+        self.send(Request::WatchApps(watch));
+    }
+
+    fn send(&mut self, request: Request) -> u64 {
+        self.sent += 1;
+        let _sent = self.requests.send(Numbered {
+            number: self.sent,
+            request,
+        });
+        self.sent
+    }
+}
+
+/// The worker holds a sender for what Windows reports, so its inbox never closes by itself.
+impl Drop for SoundMixer {
+    fn drop(&mut self) {
+        self.send(Request::Stop);
+    }
+}
+
+fn lock(published: &Mutex<Published>) -> std::sync::MutexGuard<'_, Published> {
+    published.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct KnownApp {
+    name: String,
+    icon: Option<Artwork>,
+}
+
+struct Worker<F> {
+    devices: AudioDevices,
+    on_sound_change: OnSoundChange,
+    in_use: Option<(String, MainVolume)>,
+    outputs: Vec<Device>,
+    known_apps: HashMap<String, KnownApp>,
+    watching_apps: bool,
+    reading: SoundReading,
+    applied: u64,
+    shared: Shared,
+    on_change: F,
+}
+
+impl<F: Fn()> Worker<F> {
+    fn new(on_sound_change: OnSoundChange, shared: Shared, on_change: F) -> Option<Self> {
+        Some(Self {
+            devices: AudioDevices::new(Arc::clone(&on_sound_change)).ok()?,
+            on_sound_change,
+            in_use: None,
+            outputs: Vec::new(),
+            known_apps: HashMap::new(),
+            watching_apps: false,
+            reading: SoundReading::default(),
+            applied: 0,
+            shared,
+            on_change,
+        })
+    }
+
+    fn run(mut self, inbox: &Receiver<Numbered>) {
+        self.read_devices();
+        self.read_volume();
+        self.read_apps();
+        self.publish(0);
+        loop {
+            let first = if self.watching_apps {
+                match inbox.recv_timeout(APPS_EVERY) {
+                    Ok(request) => Some(request),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match inbox.recv() {
+                    Ok(request) => Some(request),
+                    Err(_) => return,
+                }
+            };
+            if !self.answer(first.into_iter().chain(inbox.try_iter()).collect()) {
+                return;
+            }
+        }
+    }
+
+    fn answer(&mut self, batch: Vec<Numbered>) -> bool {
+        let applied = batch
+            .iter()
+            .map(|request| request.number)
+            .fold(self.applied, u64::max);
+        let mut read_apps = batch.is_empty();
+        for request in without_repeated_levels(batch) {
+            match request {
+                Request::SetLevel(Level::MainVolume, percent) => {
+                    if let Some((_, volume)) = &self.in_use {
+                        volume.set_percent(percent);
+                    }
+                }
+                Request::SetLevel(Level::AppVolume(key), percent) => {
+                    self.set_app_percent(&key, percent);
+                    read_apps = true;
+                }
+                Request::SetMuted(muted) => {
+                    if let Some((_, volume)) = &self.in_use {
+                        volume.set_muted(muted);
+                    }
+                }
+                Request::UseOutput(id) => self.use_output(&id),
+                Request::WatchApps(watch) => {
+                    self.watching_apps = watch;
+                    read_apps |= watch;
+                }
+                Request::Changed(Change::Devices) => {
+                    self.read_devices();
+                    read_apps |= self.watching_apps;
+                }
+                Request::Changed(Change::Volume) => {}
+                Request::Stop => return false,
+            }
+        }
+        self.read_volume();
+        if read_apps {
+            self.read_apps();
+        }
+        self.publish(applied);
+        true
+    }
+
+    fn use_output(&mut self, id: &str) {
+        let chosen = default_output::choose_in_own_process(id);
+        self.read_devices();
+        let in_use = self.in_use.as_ref().is_some_and(|(used, _)| used == id);
+        if !(chosen && in_use) {
+            refined_windows_shell::launch(|| Some(SOUND_SETTINGS.to_owned()));
+        }
+    }
+
+    fn read_devices(&mut self) {
+        let used = self.devices.default_output();
+        let used_id = used.as_ref().map(|device| device.id.clone());
+        if self.in_use.as_ref().map(|(id, _)| id) != used_id.as_ref() {
+            self.in_use = used.and_then(|device| {
+                let volume = device.main_volume(Arc::clone(&self.on_sound_change)).ok()?;
+                Some((device.id, volume))
+            });
+        }
+        self.outputs = self.devices.outputs();
+        self.reading.outputs = self
+            .outputs
+            .iter()
+            .filter_map(|device| {
+                Some(Output {
+                    name: device.name()?,
+                    kind: device.kind(),
+                    in_use: used_id.as_ref() == Some(&device.id),
+                    id: device.id.clone(),
+                })
+            })
+            .collect();
+    }
+
+    fn read_volume(&mut self) {
+        self.reading.main = self.in_use.as_ref().and_then(|(_, volume)| volume.read());
+    }
+
+    fn sessions(&self) -> impl Iterator<Item = (AppSource, Session)> {
+        self.outputs
+            .iter()
+            .flat_map(Device::sessions)
+            .filter_map(|session| {
+                let process = window_process(session.process);
+                let source = AppSource {
+                    user_model_id: process.package_app,
+                    executable: Some(process.executable?),
+                };
+                Some((source, session))
+            })
+    }
+
+    fn set_app_percent(&self, key: &str, percent: u8) {
+        for (source, session) in self.sessions() {
+            if key_of(&source).as_deref() == Some(key) {
+                session.set_percent(percent);
+            }
+        }
+    }
+
+    fn read_apps(&mut self) {
+        let found: Vec<(AppSource, Session)> = self.sessions().collect();
+        let mut apps: Vec<AppVolume> = Vec::new();
+        for (source, session) in found {
+            let (Some(key), Some(volume)) = (key_of(&source), session.volume()) else {
+                continue;
+            };
+            if let Some(app) = apps.iter_mut().find(|app| app.key == key) {
+                if session.is_playing && !app.is_playing {
+                    app.is_playing = true;
+                    app.volume = volume;
+                }
+                continue;
+            }
+            let known = self
+                .known_apps
+                .entry(key.clone())
+                .or_insert_with(|| look_up(&source));
+            apps.push(AppVolume {
+                key,
+                name: known.name.clone(),
+                icon: known.icon.clone(),
+                volume,
+                is_playing: session.is_playing,
+            });
+        }
+        let running: HashSet<&str> = apps.iter().map(|app| app.key.as_str()).collect();
+        self.known_apps
+            .retain(|key, _| running.contains(key.as_str()));
+        self.reading.apps = in_order(apps);
+    }
+
+    fn publish(&mut self, applied: u64) {
+        let mut published = lock(&self.shared);
+        let changed = *published.reading != self.reading;
+        if !changed && published.applied == applied {
+            return;
+        }
+        if changed {
+            published.reading = Arc::new(self.reading.clone());
+        }
+        published.applied = applied;
+        drop(published);
+        self.applied = applied;
+        (self.on_change)();
+    }
+}
+
+fn key_of(source: &AppSource) -> Option<String> {
+    Some(source.executable.as_deref()?.to_str()?.to_lowercase())
+}
+
+fn look_up(source: &AppSource) -> KnownApp {
+    let file_name = || {
+        let stem = source.executable.as_deref()?.file_stem()?;
+        Some(stem.to_string_lossy().into_owned())
+    };
+    KnownApp {
+        name: app_names::load(source)
+            .or_else(file_name)
+            .unwrap_or_default(),
+        icon: app_icons::load(source),
+    }
+}
+
+/// By name, so that rows stay in place while an app starts and stops playing.
+fn in_order(mut apps: Vec<AppVolume>) -> Vec<AppVolume> {
+    apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.key.clone()));
+    apps
+}
+
+fn without_repeated_levels(batch: Vec<Numbered>) -> Vec<Request> {
+    let mut requests: Vec<Request> = Vec::new();
+    for Numbered { request, .. } in batch {
+        if let Request::SetLevel(level, percent) = &request
+            && let Some(Request::SetLevel(last, waiting)) = requests.last_mut()
+            && last == level
+        {
+            *waiting = *percent;
+            continue;
+        }
+        if !matches!(request, Request::Changed(_)) || !requests.contains(&request) {
+            requests.push(request);
+        }
+    }
+    requests
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn app(name: &str, percent: u8) -> AppVolume {
+        AppVolume {
+            key: format!(r"c:\apps\{}.exe", name.to_lowercase()),
+            name: name.to_owned(),
+            icon: None,
+            volume: Volume {
+                percent,
+                muted: false,
+            },
+            is_playing: true,
+        }
+    }
+
+    fn mixer(reading: SoundReading) -> (SoundMixer, Receiver<Numbered>) {
+        let (requests, inbox) = mpsc::channel();
+        let mixer = SoundMixer {
+            requests,
+            published: Arc::new(Mutex::new(Published {
+                applied: 0,
+                reading: Arc::new(reading),
+            })),
+            asked: Asked::default(),
+            sent: 0,
+        };
+        (mixer, inbox)
+    }
+
+    fn at(percent: u8, muted: bool) -> SoundReading {
+        SoundReading {
+            main: Some(Volume { percent, muted }),
+            apps: vec![app("Music", 80)],
+            ..SoundReading::default()
+        }
+    }
+
+    #[test]
+    fn a_new_level_shows_at_once_and_windows_has_the_last_word() {
+        let (mut mixer, _inbox) = mixer(at(40, false));
+        mixer.set_level(&Level::MainVolume, 70);
+        assert_eq!(mixer.main_volume().map(|main| main.percent), Some(70));
+        *lock(&mixer.published) = Published {
+            applied: 0,
+            reading: Arc::new(at(55, false)),
+        };
+        assert_eq!(mixer.main_volume().map(|main| main.percent), Some(70));
+        lock(&mixer.published).applied = 1;
+        assert_eq!(mixer.main_volume().map(|main| main.percent), Some(55));
+    }
+
+    #[test]
+    fn quick_steps_add_up_before_windows_answers() {
+        let (mut mixer, inbox) = mixer(at(40, false));
+        for _ in 0..3 {
+            mixer.step_level(&Level::MainVolume, 2);
+        }
+        assert_eq!(mixer.main_volume().map(|main| main.percent), Some(46));
+        let requests = without_repeated_levels(inbox.try_iter().collect());
+        assert_eq!(requests, [Request::SetLevel(Level::MainVolume, 46)]);
+    }
+
+    #[test]
+    fn raising_the_volume_brings_the_sound_back() {
+        let (mut mixer, _inbox) = mixer(at(40, false));
+        mixer.run(&SoundCommand::ToggleMute);
+        assert!(mixer.main_volume().is_some_and(|main| main.muted));
+        mixer.step_level(&Level::MainVolume, 2);
+        assert_eq!(
+            mixer.main_volume(),
+            Some(Volume {
+                percent: 42,
+                muted: false
+            })
+        );
+    }
+
+    #[test]
+    fn each_app_has_its_own_level() {
+        let (mut mixer, _inbox) = mixer(at(40, false));
+        let music = Level::AppVolume(app("Music", 0).key);
+        mixer.step_level(&music, -10);
+        let reading = mixer.reading();
+        assert_eq!(reading.apps[0].volume.percent, 70);
+        assert_eq!(reading.main.map(|main| main.percent), Some(40));
+        mixer.step_level(&Level::AppVolume("gone".to_owned()), -10);
+        assert_eq!(mixer.sent, 1);
+    }
+
+    #[test]
+    fn apps_keep_their_place_when_they_stop_playing() {
+        let names = |apps: Vec<AppVolume>| -> Vec<String> {
+            in_order(apps).into_iter().map(|app| app.name).collect()
+        };
+        let quiet = AppVolume {
+            is_playing: false,
+            ..app("browser", 50)
+        };
+        assert_eq!(names(vec![app("Music", 1), quiet]), ["browser", "Music"]);
+    }
+
+    #[test]
+    fn many_changes_are_read_once() {
+        let change = || Numbered {
+            number: 0,
+            request: Request::Changed(Change::Volume),
+        };
+        assert_eq!(without_repeated_levels(vec![change(), change()]).len(), 1);
+    }
+}

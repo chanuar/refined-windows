@@ -1,6 +1,7 @@
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HBRUSH, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -48,6 +49,29 @@ pub(crate) fn packed_point((x, y): (i32, i32)) -> LPARAM {
     let [y0, y1, ..] = y.to_le_bytes();
     let packed = i32::from_le_bytes([x0, x1, y0, y1]);
     LPARAM(isize::try_from(packed).unwrap_or_default())
+}
+
+/// The wheel reports a point of the screen; this carries the point of the window and the turn.
+pub(crate) fn packed_wheel(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LPARAM {
+    let (x, y) = client_point(lparam);
+    let mut point = POINT { x, y };
+    // SAFETY: `point` is a valid in/out pointer and `hwnd` is this thread's window.
+    let _converted = unsafe { ScreenToClient(hwnd, &raw mut point) };
+    let [x0, x1, y0, y1, ..] = packed_point((point.x, point.y)).0.to_le_bytes();
+    let [_, _, turn0, turn1, ..] = wparam.0.to_le_bytes();
+    LPARAM(isize::from_le_bytes([x0, x1, y0, y1, turn0, turn1, 0, 0]))
+}
+
+pub(crate) fn wheel_turn(packed: LPARAM) -> i32 {
+    let [_, _, _, _, turn0, turn1, ..] = packed.0.to_le_bytes();
+    i32::from(i16::from_le_bytes([turn0, turn1]))
+}
+
+pub(crate) fn client_point(lparam: LPARAM) -> (i32, i32) {
+    let packed = lparam.0.to_le_bytes();
+    let x = i16::from_le_bytes([packed[0], packed[1]]);
+    let y = i16::from_le_bytes([packed[2], packed[3]]);
+    (i32::from(x), i32::from(y))
 }
 
 pub(crate) fn run_message_loop() -> Result<()> {
@@ -145,5 +169,18 @@ pub(crate) const fn rect_to_win32(rect: Rect) -> RECT {
         top: rect.top,
         right: rect.right,
         bottom: rect.bottom,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packed_wheel_keeps_the_point_and_the_direction_of_the_turn() {
+        let turned_down = WPARAM(usize::from((-120i16).cast_unsigned()) << 16);
+        let packed = packed_wheel(HWND::default(), turned_down, packed_point((-300, 40)));
+        assert_eq!(client_point(packed), (-300, 40));
+        assert_eq!(wheel_turn(packed), -120);
     }
 }

@@ -5,10 +5,12 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, StructureChangeType_ChildrenInvalidated,
-    UIA_AutomationFocusChangedEventId, UIA_ToggleToggleStatePropertyId, UiaClientsAreListening,
-    UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent, UiaRaiseStructureChangedEvent,
+    UIA_AutomationFocusChangedEventId, UIA_PROPERTY_ID, UIA_RangeValueValuePropertyId,
+    UIA_ToggleToggleStatePropertyId, UiaClientsAreListening, UiaRaiseAutomationEvent,
+    UiaRaiseAutomationPropertyChangedEvent, UiaRaiseStructureChangedEvent,
     UiaReturnRawElementProvider, UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_GETOBJECT};
@@ -183,21 +185,32 @@ impl Accessible {
             return;
         }
         for (index, (before, after)) in before.iter().zip(after).enumerate() {
-            if let (Role::Switch { on: was_on }, Role::Switch { on }) = (before.role, after.role)
-                && was_on != on
-                && let Some(element) = ElementProvider::at(&self.0, index)
-            {
+            let Some((property, old, new)) = changed_value(before.role, after.role) else {
+                continue;
+            };
+            if let Some(element) = ElementProvider::at(&self.0, index) {
                 // SAFETY: `element` is a live provider and the values outlive the call.
                 let _raised = unsafe {
-                    UiaRaiseAutomationPropertyChangedEvent(
-                        &element,
-                        UIA_ToggleToggleStatePropertyId,
-                        &toggle_state(was_on).0.into(),
-                        &toggle_state(on).0.into(),
-                    )
+                    UiaRaiseAutomationPropertyChangedEvent(&element, property, &old, &new)
                 };
             }
         }
+    }
+}
+
+fn changed_value(before: Role, after: Role) -> Option<(UIA_PROPERTY_ID, VARIANT, VARIANT)> {
+    match (before, after) {
+        (Role::Switch { on: was_on }, Role::Switch { on }) if was_on != on => Some((
+            UIA_ToggleToggleStatePropertyId,
+            toggle_state(was_on).0.into(),
+            toggle_state(on).0.into(),
+        )),
+        (Role::Slider { percent: old }, Role::Slider { percent: new }) if old != new => Some((
+            UIA_RangeValueValuePropertyId,
+            f64::from(old).into(),
+            f64::from(new).into(),
+        )),
+        _ => None,
     }
 }
 

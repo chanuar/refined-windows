@@ -109,6 +109,7 @@ pub enum DockCommand {
     OpenNotifications,
     OpenTaskManager,
     OpenTaskbarSettings,
+    OpenSoundSettings,
     CloseWindow(WindowId),
     CloseWindows(AppId),
     Pin(AppId),

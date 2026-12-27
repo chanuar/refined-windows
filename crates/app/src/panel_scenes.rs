@@ -2,6 +2,7 @@ use refined_windows_core::accessibility::Label;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
+use refined_windows_core::slider::Slider;
 
 use crate::language::Locale;
 use crate::theme::{Palette, style};
@@ -48,6 +49,7 @@ pub(crate) struct Column<'a> {
     pub(crate) shapes: Vec<Shape>,
     pub(crate) hits: Vec<HitArea>,
     pub(crate) labels: Vec<Label>,
+    pub(crate) sliders: Vec<Slider>,
     pub(crate) metrics: &'a dyn TextMetrics,
     pub(crate) palette: Palette,
     pub(crate) left: f32,
@@ -67,6 +69,7 @@ impl<'a> Column<'a> {
             shapes: Vec::new(),
             hits: Vec::new(),
             labels: Vec::new(),
+            sliders: Vec::new(),
             metrics,
             palette: *palette,
             left: padding_x,
@@ -83,6 +86,7 @@ impl<'a> Column<'a> {
         scene.shapes = self.shapes;
         scene.hits = self.hits;
         scene.labels = self.labels;
+        scene.sliders = self.sliders;
         scene
     }
 

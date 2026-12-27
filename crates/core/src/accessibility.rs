@@ -15,6 +15,7 @@ pub enum Role {
     Button,
     Link,
     Switch { on: bool },
+    Slider { percent: u8 },
     Text,
 }
 
@@ -48,7 +49,7 @@ pub fn elements(scene: &Scene) -> Vec<Element> {
                     || joined_texts_in(hit.area, &texts),
                     |label| label.text.clone(),
                 ),
-                role: role_of(&hit.action, label),
+                role: role_of(scene, &hit.action, label),
                 area: hit.area,
                 action: Some(hit.action.clone()),
                 hit: Some(index),
@@ -77,7 +78,14 @@ pub fn elements(scene: &Scene) -> Vec<Element> {
     elements
 }
 
-fn role_of(action: &Action, label: Option<&Label>) -> Role {
+fn role_of(scene: &Scene, action: &Action, label: Option<&Label>) -> Role {
+    if let Action::Slide(level) = action
+        && let Some(slider) = scene.slider(level)
+    {
+        return Role::Slider {
+            percent: slider.percent,
+        };
+    }
     match (action, label.and_then(|label| label.checked)) {
         (_, Some(on)) => Role::Switch { on },
         (Action::OpenUrl(_), None) => Role::Link,
