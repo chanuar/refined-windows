@@ -33,6 +33,7 @@ const OVERLAY_ID: &str = "OverlayIcon";
 const SYSTEM_BUTTON_ID: &str = "SystemTrayIcon";
 const START_ID: &str = "StartButton";
 const MINUTES_PER_DAY: u32 = 24 * 60;
+const NUMBERS_IN_A_DATED_CLOCK: usize = 4;
 const TOOK_TOO_LONG: HRESULT = HRESULT(UIA_E_TIMEOUT.cast_signed());
 const STATUS_CLASS_PREFIX: &str = "SystemTray.OmniButton";
 const CONNECTION_TIMEOUT_MS: u32 = 500;
@@ -329,6 +330,7 @@ fn automation_id(element: &IUIAutomationElement) -> String {
     text_of(unsafe { element.CachedAutomationId() })
 }
 
+/// The day may come from another calendar, so a whole date next to the time is enough.
 fn tells_the_time(name: &str, now: LocalDateTime) -> bool {
     let numbers: Vec<u32> = name
         .split(|character: char| !character.is_ascii_digit())
@@ -343,7 +345,8 @@ fn tells_the_time(name: &str, now: LocalDateTime) -> bool {
             .windows(2)
             .any(|pair| pair[1] == minute && (pair[0] == hour || pair[0] == hour_of_twelve))
     });
-    has_time && numbers.contains(&u32::from(now.day()))
+    has_time
+        && (numbers.contains(&u32::from(now.day())) || numbers.len() >= NUMBERS_IN_A_DATED_CLOCK)
 }
 
 fn class_name(element: &IUIAutomationElement) -> String {
@@ -515,6 +518,8 @@ mod tests {
             "Clock 10:05:31 PM 12/27/2026",
             "Reloj 22:04 27/12/2026",
             "Uhr 22.05 27.12.2026",
+            "Clock 10:05 PM 18/07/1448",
+            "Clock 10:05 PM 18 Rajab 1448",
         ] {
             assert!(tells_the_time(name, now()), "{name}");
         }

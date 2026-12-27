@@ -65,14 +65,15 @@ impl IconSettings {
             return None;
         };
         let settings = Self { key, changed };
-        settings.watch();
+        let _watched = settings.watch();
         Some(settings)
     }
 
-    fn watch(&self) {
+    /// Fails once Windows has deleted the key, even if it made it again.
+    pub(crate) fn watch(&self) -> bool {
         // SAFETY: the key and the event stay open for as long as `self`; closing the key ends
         // the notification.
-        let _armed = unsafe {
+        let armed = unsafe {
             RegNotifyChangeKeyValue(
                 self.key,
                 true,
@@ -81,15 +82,12 @@ impl IconSettings {
                 true,
             )
         };
+        armed == ERROR_SUCCESS
     }
 
     pub(crate) fn take_change(&self) -> bool {
         // SAFETY: the event is open and a zero timeout never blocks.
-        let changed = unsafe { WaitForSingleObject(self.changed, 0) } == WAIT_OBJECT_0;
-        if changed {
-            self.watch();
-        }
-        changed
+        unsafe { WaitForSingleObject(self.changed, 0) == WAIT_OBJECT_0 }
     }
 
     pub(crate) fn icons(&self) -> Vec<RegisteredIcon> {

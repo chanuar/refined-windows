@@ -31,14 +31,22 @@ impl ProcessWindows {
         }
     }
 
-    pub(crate) fn of(&self, executable: &Path) -> impl Iterator<Item = HWND> {
+    /// Oldest numbers first, so the order does not follow the windows as they come to the front.
+    pub(crate) fn running(&self, executable: &Path) -> Vec<u32> {
+        let mut found: Vec<u32> = self
+            .processes
+            .iter()
+            .filter(|(_, process)| runs(process, executable))
+            .map(|(&id, _)| id)
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    pub(crate) fn of(&self, process: u32) -> impl Iterator<Item = HWND> {
         self.windows
             .iter()
-            .filter(move |(_, process)| {
-                self.processes
-                    .get(process)
-                    .is_some_and(|process| runs(process, executable))
-            })
+            .filter(move |&&(_, owner)| owner == process)
             .map(|&(window, _)| window)
     }
 
@@ -99,17 +107,20 @@ mod tests {
                 ),
                 (20, process(r"C:\Apps\Mail.exe", None)),
                 (30, WindowProcess::default()),
+                (5, process(r"C:\Apps\Chat.exe", None)),
             ]),
             windows: vec![
                 (window(1), 10),
                 (window(2), 20),
                 (window(3), 30),
                 (window(4), 10),
+                (window(5), 5),
             ],
         };
-        let found: Vec<HWND> = processes.of(Path::new(r"c:\apps\CHAT.EXE")).collect();
+        assert_eq!(processes.running(Path::new(r"c:\apps\CHAT.EXE")), [5, 10]);
+        assert_eq!(processes.running(Path::new(r"C:\Apps\Other.exe")).len(), 0);
+        let found: Vec<HWND> = processes.of(10).collect();
         assert_eq!(found, [window(1), window(4)]);
-        assert_eq!(processes.of(Path::new(r"C:\Apps\Other.exe")).count(), 0);
         assert_eq!(
             processes.package_app(Path::new(r"C:\Apps\chat.exe")),
             Some("Example.Chat_abc!App")
