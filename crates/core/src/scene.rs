@@ -179,6 +179,10 @@ pub enum Shape {
         radius: f32,
         artwork: Artwork,
     },
+    Clipped {
+        area: Area,
+        shapes: Vec<Shape>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
