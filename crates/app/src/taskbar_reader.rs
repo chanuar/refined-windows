@@ -13,6 +13,8 @@ use crate::unread_badges::{BadgeReader, Badges};
 
 const BADGES_EVERY: Duration = Duration::from_secs(5);
 const TRAY_EVERY: Duration = Duration::from_secs(10);
+const BADGES_EVERY_UNSEEN: Duration = Duration::from_secs(20);
+const TRAY_EVERY_UNSEEN: Duration = Duration::from_mins(1);
 const SETTLE: Duration = Duration::from_millis(300);
 const SHORTEST_GAP: Duration = Duration::from_secs(1);
 
@@ -54,6 +56,7 @@ impl FailedTwice {
 
 enum Request {
     SetVisible(bool),
+    SetMainBarSeen(bool),
     ReadSoon,
     Act(TrayGesture, TrayKey),
     Press(SystemButton),
@@ -95,6 +98,11 @@ impl TaskbarReader {
 
     pub(crate) fn set_visible(&self, visible: bool) {
         self.send(Request::SetVisible(visible));
+    }
+
+    /// Under a game only the bars of the other screens are left, which can wait longer.
+    pub(crate) fn set_main_bar_seen(&self, seen: bool) {
+        self.send(Request::SetMainBarSeen(seen));
     }
 
     pub(crate) fn read_soon(&self) {
@@ -157,6 +165,9 @@ impl<F: Fn()> Worker<F> {
             match request {
                 Some(Request::SetVisible(visible)) => {
                     self.schedule.set_visible(visible, Instant::now());
+                }
+                Some(Request::SetMainBarSeen(seen)) => {
+                    self.schedule.set_main_bar_seen(seen, Instant::now());
                 }
                 Some(Request::ReadSoon) => self.schedule.read_soon(Instant::now()),
                 Some(Request::Act(action, icon)) => {
@@ -269,6 +280,7 @@ enum Due {
 #[derive(Debug, Default)]
 struct Schedule {
     visible: bool,
+    main_bar_unseen: bool,
     next_read: Option<Instant>,
     last_read: Option<Instant>,
     last_tray: Option<Instant>,
@@ -288,6 +300,21 @@ impl Schedule {
         self.visible = visible;
     }
 
+    fn set_main_bar_seen(&mut self, seen: bool, now: Instant) {
+        let was_unseen = std::mem::replace(&mut self.main_bar_unseen, !seen);
+        if seen && was_unseen {
+            self.read_soon(now);
+        }
+    }
+
+    const fn paces(&self) -> (Duration, Duration) {
+        if self.main_bar_unseen {
+            (BADGES_EVERY_UNSEEN, TRAY_EVERY_UNSEEN)
+        } else {
+            (BADGES_EVERY, TRAY_EVERY)
+        }
+    }
+
     fn read_soon(&mut self, now: Instant) {
         let settled = now + SETTLE;
         let earliest = self
@@ -298,11 +325,12 @@ impl Schedule {
     }
 
     fn start_reading(&mut self, now: Instant) -> Due {
+        let (badges_every, tray_every) = self.paces();
         self.last_read = Some(now);
-        self.next_read = Some(now + BADGES_EVERY);
+        self.next_read = Some(now + badges_every);
         let tray_is_fresh = self
             .last_tray
-            .is_some_and(|last| now.duration_since(last) < TRAY_EVERY);
+            .is_some_and(|last| now.duration_since(last) < tray_every);
         if tray_is_fresh {
             return Due::Badges;
         }
@@ -351,6 +379,35 @@ mod tests {
         assert_eq!(schedule.wait(now), Some(BADGES_EVERY));
         assert_eq!(schedule.start_reading(now + BADGES_EVERY), Due::Badges);
         assert_eq!(schedule.start_reading(now + TRAY_EVERY), Due::BadgesAndTray);
+    }
+
+    #[test]
+    fn a_covered_main_bar_is_read_less_often_until_it_is_back() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.set_visible(true, now);
+        schedule.set_main_bar_seen(false, now);
+        assert_eq!(schedule.start_reading(now), Due::BadgesAndTray);
+        assert_eq!(schedule.wait(now), Some(BADGES_EVERY_UNSEEN));
+        assert_eq!(
+            schedule.start_reading(now + BADGES_EVERY_UNSEEN),
+            Due::Badges
+        );
+        let back = now + BADGES_EVERY_UNSEEN + 2 * SECOND;
+        schedule.set_main_bar_seen(true, back);
+        assert_eq!(schedule.wait(back), Some(SETTLE));
+        assert_eq!(schedule.start_reading(back + SETTLE), Due::BadgesAndTray);
+        assert_eq!(schedule.wait(back + SETTLE), Some(BADGES_EVERY));
+    }
+
+    #[test]
+    fn seeing_the_main_bar_as_before_reads_nothing_extra() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.set_visible(true, now);
+        schedule.start_reading(now);
+        schedule.set_main_bar_seen(true, now);
+        assert_eq!(schedule.wait(now), Some(BADGES_EVERY));
     }
 
     #[test]

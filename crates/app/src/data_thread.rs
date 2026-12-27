@@ -30,6 +30,7 @@ const CLAUDE_EVERY: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY: Duration = Duration::from_mins(5);
 const CLAUDE_USAGE_EVERY_WITH_PANEL: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS: Duration = Duration::from_mins(30);
+const LIMITS_EVERY_UNSEEN: Duration = Duration::from_mins(20);
 const MISSED_ANSWERS_ALLOWED: u32 = 3;
 const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
 const GITHUB_RETRY_OFFLINE: Duration = Duration::from_mins(2);
@@ -128,6 +129,7 @@ pub(crate) struct Demand {
     limits_panel_open: AtomicBool,
     limits_shown: AtomicBool,
     github_shown: AtomicBool,
+    main_bar_seen: AtomicBool,
     changed: OwnedHandle,
 }
 
@@ -137,6 +139,7 @@ impl Demand {
             limits_panel_open: AtomicBool::new(false),
             limits_shown: AtomicBool::new(true),
             github_shown: AtomicBool::new(true),
+            main_bar_seen: AtomicBool::new(true),
             changed: kernel::auto_reset_event()?,
         })
     }
@@ -148,6 +151,11 @@ impl Demand {
     pub(crate) fn set_shown(&self, limits: bool, github: bool) {
         self.store(&self.limits_shown, limits);
         self.store(&self.github_shown, github);
+    }
+
+    /// Each reading starts a program, which is felt in the game that covers the bar.
+    pub(crate) fn set_main_bar_seen(&self, seen: bool) {
+        self.store(&self.main_bar_seen, seen);
     }
 
     /// The next readings were planned with the old time of the clock.
@@ -165,6 +173,18 @@ impl Demand {
         self.limits_panel_open.load(Ordering::Relaxed)
     }
 
+    fn seen(&self) -> Seen {
+        Seen {
+            limits: self.wants_limits(),
+            github: self.wants_github(),
+            main_bar: self.is_main_bar_seen(),
+        }
+    }
+
+    fn is_main_bar_seen(&self) -> bool {
+        self.main_bar_seen.load(Ordering::Relaxed)
+    }
+
     fn wants_limits(&self) -> bool {
         self.limits_shown.load(Ordering::Relaxed)
     }
@@ -172,6 +192,13 @@ impl Demand {
     fn wants_github(&self) -> bool {
         self.github_shown.load(Ordering::Relaxed)
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    limits: bool,
+    github: bool,
+    main_bar: bool,
 }
 
 pub(crate) struct DataThread {
@@ -242,8 +269,7 @@ struct Worker {
     sessions: Option<SessionWatch>,
     session_read_at: Option<Instant>,
     demand: Arc<Demand>,
-    limits_wanted: bool,
-    github_wanted: bool,
+    seen: Seen,
 }
 
 struct SessionWatch {
@@ -293,8 +319,7 @@ impl Worker {
             claude_usage_missed: 0,
             sessions: None,
             session_read_at: None,
-            limits_wanted: demand.wants_limits(),
-            github_wanted: demand.wants_github(),
+            seen: demand.seen(),
             demand,
         }
     }
@@ -536,26 +561,42 @@ impl Worker {
 
     fn demand_changed(&mut self) {
         let now = SystemClock.now();
-        let limits = self.demand.wants_limits();
-        let github = self.demand.wants_github();
-        if limits && !self.limits_wanted {
+        let seen = self.demand.seen();
+        let before = std::mem::replace(&mut self.seen, seen);
+        if seen.limits && !before.limits {
             for job in [Job::Codex, Job::Claude, Job::ClaudeUsage] {
                 self.scheduler.run_soon(job, now);
             }
         }
-        if github && !self.github_wanted {
+        if seen.github && !before.github {
             self.scheduler.run_soon(Job::GitHub, now);
             if !self.github_confirmed {
                 self.check_github_account();
             }
         }
-        if !limits {
+        if !seen.limits {
             self.sessions = None;
             self.session_read_at = None;
         }
-        self.limits_wanted = limits;
-        self.github_wanted = github;
         self.limits_panel_changed();
+        if seen.main_bar && !before.main_bar {
+            self.catch_up_with_limits(now);
+        }
+    }
+
+    fn catch_up_with_limits(&mut self, now: Timestamp) {
+        let codex_every = self.codex_every(self.is_codex_high(now));
+        let codex = self.cache.codex.as_ref();
+        if codex.is_some_and(|cached| cached.age(now) >= codex_every) {
+            self.scheduler.run_soon(Job::Codex, now);
+        }
+        let claude_every = self.claude_usage_every();
+        if self
+            .claude_usage_read_at
+            .is_some_and(|read_at| now.elapsed_since(read_at) >= claude_every)
+        {
+            self.scheduler.run_soon(Job::ClaudeUsage, now);
+        }
     }
 
     fn limits_panel_changed(&mut self) {
@@ -590,13 +631,19 @@ impl Worker {
             CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS
         } else if self.demand.is_limits_panel_open() {
             CLAUDE_USAGE_EVERY_WITH_PANEL
-        } else {
+        } else if self.demand.is_main_bar_seen() {
             CLAUDE_USAGE_EVERY
+        } else {
+            LIMITS_EVERY_UNSEEN
         }
     }
 
     fn codex_every(&self, high: bool) -> Duration {
-        if high || self.demand.is_limits_panel_open() {
+        if self.demand.is_limits_panel_open() {
+            CODEX_EVERY_WHEN_HIGH
+        } else if !self.demand.is_main_bar_seen() {
+            LIMITS_EVERY_UNSEEN
+        } else if high {
             CODEX_EVERY_WHEN_HIGH
         } else {
             CODEX_EVERY
@@ -999,6 +1046,58 @@ mod tests {
             worker.claude_usage_every(),
             CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS
         );
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_covered_bar_reads_the_limits_less_often_and_catches_up_when_it_is_back() {
+        let (mut worker, _inbox) = worker("covered-bar", &Cache::default());
+        let now = SystemClock.now();
+        let later = now.plus(Duration::from_hours(1));
+        worker
+            .scheduler
+            .add(Job::ClaudeUsage, LIMITS_EVERY_UNSEEN, later);
+        worker.demand.set_main_bar_seen(false);
+        worker.demand_changed();
+        assert_eq!(worker.claude_usage_every(), LIMITS_EVERY_UNSEEN);
+        assert_eq!(worker.codex_every(true), LIMITS_EVERY_UNSEEN);
+        let old = Timestamp::from_unix_seconds(now.unix_seconds() - 600);
+        worker.claude_usage_read_at = Some(old);
+        worker.demand.set_main_bar_seen(true);
+        worker.demand_changed();
+        assert_eq!(worker.claude_usage_every(), CLAUDE_USAGE_EVERY);
+        assert_eq!(
+            worker.scheduler.take_due(SystemClock.now()),
+            [Job::ClaudeUsage]
+        );
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_bar_covered_for_a_moment_starts_no_extra_reading() {
+        let (mut worker, _inbox) = worker("covered-briefly", &Cache::default());
+        let now = SystemClock.now();
+        worker.scheduler.add(
+            Job::ClaudeUsage,
+            CLAUDE_USAGE_EVERY,
+            now.plus(CLAUDE_USAGE_EVERY),
+        );
+        worker.claude_usage_read_at = Some(now);
+        for seen in [false, true] {
+            worker.demand.set_main_bar_seen(seen);
+            worker.demand_changed();
+        }
+        assert_eq!(worker.scheduler.take_due(SystemClock.now()), [] as [Job; 0]);
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn an_open_limits_panel_is_kept_up_to_date_over_a_game() {
+        let (worker, _inbox) = worker("panel-over-game", &Cache::default());
+        worker.demand.set_main_bar_seen(false);
+        worker.demand.set_limits_panel_open(true);
+        assert_eq!(worker.claude_usage_every(), CLAUDE_USAGE_EVERY_WITH_PANEL);
+        assert_eq!(worker.codex_every(false), CODEX_EVERY_WHEN_HIGH);
         std::fs::remove_dir_all(&worker.folder).expect("cleanup");
     }
 

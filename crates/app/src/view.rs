@@ -127,6 +127,7 @@ type StartNotifications = Box<dyn Fn() -> Option<NotificationWatcher>>;
 struct OwnTaskbar {
     shown: bool,
     in_place: bool,
+    main_bar_unseen: bool,
 }
 
 pub(crate) struct AppPresenter<C> {
@@ -402,6 +403,7 @@ impl<C: Clock> AppPresenter<C> {
     fn tell_taskbar_reader(&self) {
         if let Some(reader) = &self.taskbar_reader {
             reader.set_visible(self.own_taskbar.shown && self.own_taskbar.in_place);
+            reader.set_main_bar_seen(!self.own_taskbar.main_bar_unseen);
         }
     }
 
@@ -899,6 +901,14 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn pills_in_sight(&mut self, in_sight: &[bool]) {
+        let main_bar_unseen = !in_sight.contains(&true);
+        if self.own_taskbar.main_bar_unseen != main_bar_unseen {
+            self.own_taskbar.main_bar_unseen = main_bar_unseen;
+            self.tell_taskbar_reader();
+            if let Some(demand) = &self.demand {
+                demand.set_main_bar_seen(!main_bar_unseen);
+            }
+        }
         let in_sight = in_sight.get(SYSTEM_PILL).copied().unwrap_or_default();
         if in_sight && !self.system_in_sight && self.usage.is_some() {
             self.system.start_over();

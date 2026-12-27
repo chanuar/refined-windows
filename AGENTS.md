@@ -40,6 +40,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - Wi-Fi, Bluetooth and brightness are read on their own thread, once at start and then only while the connections panel is open. Nearby networks need the location permission of Windows, so they are only asked for while the Wi-Fi view is open, and their names are never written or logged. Brightness goes over the cable of the monitor (DDC/CI) and takes tens of milliseconds, so never call it from the UI thread. Paired headphones and speakers connect and disconnect through the documented `KSPROPSETID_BtAudio` properties; Windows offers nothing for other Bluetooth devices, so those open its settings.
 - The dock keeps its own copies of the shortcuts of pinned apps in the data folder, because Windows deletes its own when an app is unpinned there or updated. A pin to a version that is no longer installed opens the installed one.
 - `statusline install` keeps one previous status line per folder of Claude Code, and the previous command runs with `REFINED_WINDOWS_STATUSLINE` set so ours can never call itself.
+- While the main bar is out of sight (a fullscreen window or autohide), what starts a program or asks another process waits longer: the limits, the tray icons and the unread counts. They catch up as soon as the bar is back.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
 
 ## Hard rule: test before pushing
