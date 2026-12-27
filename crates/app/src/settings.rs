@@ -27,6 +27,7 @@ pub(crate) struct Settings {
     pub(crate) hidden_pills: Vec<String>,
     pub(crate) pinned_apps: Option<Vec<String>>,
     pub(crate) windows_pins_pending: bool,
+    pub(crate) start_pins_pending: bool,
     /// The apps of the Start menu. `None` until those of Windows have been read.
     pub(crate) start_pins: Option<Vec<String>>,
 }
@@ -46,6 +47,7 @@ impl Default for Settings {
             hidden_pills: Vec::new(),
             pinned_apps: None,
             windows_pins_pending: true,
+            start_pins_pending: true,
             start_pins: None,
         }
     }
@@ -114,7 +116,12 @@ impl Settings {
             });
         let start_pins = self.start_pins.as_ref().map_or_else(String::new, |pins| {
             let pins: Vec<String> = pins.iter().map(|id| quoted(id)).collect();
-            format!("start_pins = [{}]\n", pins.join(", "))
+            let pending = if self.start_pins_pending {
+                "start_pins_pending = true\n"
+            } else {
+                ""
+            };
+            format!("start_pins = [{}]\n{pending}", pins.join(", "))
         });
         format!(
             "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nshow_recent_files = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}",
@@ -171,7 +178,15 @@ impl Settings {
         );
         read_flag(table, "show_calendar", &mut settings.show_calendar);
         read_flag(table, "show_recent_files", &mut settings.show_recent_files);
-        settings.start_pins = text_list(table, "start_pins");
+        if let Some(pins) = text_list(table, "start_pins") {
+            settings.start_pins = Some(pins);
+            settings.start_pins_pending = false;
+            read_flag(
+                table,
+                "start_pins_pending",
+                &mut settings.start_pins_pending,
+            );
+        }
         if let Some(language) = table.get("language").and_then(language_choice) {
             settings.language = language;
         }
@@ -242,6 +257,7 @@ fn has_unusable_values(table: &Table) -> bool {
         "show_calendar",
         "show_recent_files",
         "windows_pins_pending",
+        "start_pins_pending",
     ];
     let lists = ["hidden_pills", "pinned_apps", "start_pins"];
     let unusable =
@@ -354,6 +370,7 @@ mod tests {
                 "shell:AppsFolder\\Example!App".to_owned(),
             ]),
             windows_pins_pending: true,
+            start_pins_pending: true,
             start_pins: Some(vec!["Example.App_abc!Main".to_owned()]),
         };
         settings.set_pill_shown("github", false);
@@ -369,6 +386,9 @@ mod tests {
         assert!(!parsed("pinned_apps = []").windows_pins_pending);
         assert!(parsed("pinned_apps = []\nwindows_pins_pending = true").windows_pins_pending);
         assert!(parsed("").windows_pins_pending);
+        assert!(!parsed("start_pins = []").start_pins_pending);
+        assert!(parsed("start_pins = []\nstart_pins_pending = true").start_pins_pending);
+        assert!(parsed("").start_pins_pending);
     }
 
     #[test]

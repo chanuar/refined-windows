@@ -27,6 +27,7 @@ pub(crate) enum StartRequest {
     Apps,
     ImportPins,
     Recent,
+    ForgetRecent,
     Icons(Vec<(IconKey, AppSource)>),
 }
 
@@ -140,6 +141,10 @@ fn load(request: StartRequest, recent: &mut RecentFiles) -> Option<StartLoaded> 
             start_pins::import(&installed_apps::list()?).map(StartLoaded::ImportedPins)
         }
         StartRequest::Recent => Some(StartLoaded::Recent(recent.newest(MOST_RECENT))),
+        StartRequest::ForgetRecent => {
+            *recent = RecentFiles::default();
+            None
+        }
         StartRequest::Icons(wanted) => Some(StartLoaded::Icons(
             wanted
                 .into_iter()

@@ -1,8 +1,11 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use refined_windows_core::time::Timestamp;
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
+use windows::core::HSTRING;
 
 use crate::pinned_apps;
 
@@ -95,7 +98,19 @@ fn seconds(at: SystemTime) -> Option<Timestamp> {
 
 /// A computer that is off would hold the list for many seconds.
 fn is_on_this_computer(path: &Path) -> bool {
-    !path.to_string_lossy().starts_with(r"\\")
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => !is_network_drive(letter),
+        _ => false,
+    }
+}
+
+fn is_network_drive(letter: u8) -> bool {
+    let root = HSTRING::from(format!("{}:\\", char::from(letter)));
+    // SAFETY: `root` is a null-terminated string that outlives the call.
+    unsafe { GetDriveTypeW(&root) == DRIVE_REMOTE }
 }
 
 #[cfg(test)]
