@@ -333,19 +333,16 @@ fn draw_device(column: &mut Column<'_>, device: &PairedDevice, locale: Locale) {
         Some(Link::Available) | None => locale.pick("Sin conectar", "Not connected"),
     };
     let (action, does) = match device.link {
-        Some(Link::Changing { .. }) => (None, None),
+        Some(Link::Changing { connect }) => (link_action(device, connect), None),
         Some(Link::Available | Link::Failed { .. }) => (
-            Some(Action::Connections(ConnectionsCommand::Link {
-                device: device.address,
-                connect: !device.connected,
-            })),
+            link_action(device, !device.connected),
             Some(if device.connected {
                 locale.pick("Desconectar", "Disconnect")
             } else {
                 locale.pick("Conectar", "Connect")
             }),
         ),
-        None => (Some(Action::Dock(DockCommand::OpenBluetoothSettings)), None),
+        None => (Action::Dock(DockCommand::OpenBluetoothSettings), None),
     };
     let palette = column.palette;
     let top = column.y;
@@ -363,12 +360,17 @@ fn draw_device(column: &mut Column<'_>, device: &PairedDevice, locale: Locale) {
         column.text_at(does, does_style, right - size.width, None);
         column.y = below;
     }
-    if let Some(action) = action {
-        column.hits.push(HitArea {
-            area: row_area(column, top, TALL_ROW_HEIGHT),
-            action,
-        });
-    }
+    column.hits.push(HitArea {
+        area: row_area(column, top, TALL_ROW_HEIGHT),
+        action,
+    });
+}
+
+const fn link_action(device: &PairedDevice, connect: bool) -> Action {
+    Action::Connections(ConnectionsCommand::Link {
+        device: device.address,
+        connect,
+    })
 }
 
 fn draw_view_header(
@@ -742,7 +744,8 @@ mod tests {
         assert!(does(&failed, &link(true)));
         let changing = clicks(Some(Link::Changing { connect: true }), false);
         assert!(texts(&changing).contains(&"Conectando"));
-        assert!(!does(&changing, &link(true)));
+        assert!(does(&changing, &link(true)));
+        assert!(!texts(&changing).contains(&"Conectar"));
         let settings = Action::Dock(DockCommand::OpenBluetoothSettings);
         let opening = |scene: &Scene| {
             scene

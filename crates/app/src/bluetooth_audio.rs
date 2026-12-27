@@ -2,8 +2,8 @@ use std::ptr;
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_ContainerId;
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE_DISABLED, DEVICE_STATEMASK_ALL, IDeviceTopology, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator, eAll,
+    DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATEMASK_ALL, IDeviceTopology, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, eAll,
 };
 use windows::Win32::Media::KernelStreaming::{
     IKsControl, KSIDENTIFIER, KSIDENTIFIER_0, KSIDENTIFIER_0_0, KSPROPERTY_ONESHOT_DISCONNECT,
@@ -26,6 +26,7 @@ pub(crate) struct BluetoothAudio {
 struct Service {
     driver: String,
     container: GUID,
+    in_use: bool,
 }
 
 impl BluetoothAudio {
@@ -51,8 +52,15 @@ impl BluetoothAudio {
         Ok(Self { devices, services })
     }
 
-    pub(crate) fn has(&self, address: u64) -> bool {
-        self.container_of(address).is_some()
+    /// Whether Windows can play through the device now, or `None` when it has no sound service.
+    /// A device may keep its radio link without giving any sound.
+    pub(crate) fn is_playable(&self, address: u64) -> Option<bool> {
+        let container = self.container_of(address)?;
+        Some(
+            self.services
+                .iter()
+                .any(|service| service.container == container && service.in_use),
+        )
     }
 
     /// Windows only takes note: the device connects some seconds later, or never.
@@ -122,6 +130,8 @@ impl Service {
         Ok(Some(Self {
             container: container_of(device)?,
             driver,
+            // SAFETY: the device is live.
+            in_use: unsafe { device.GetState() }? == DEVICE_STATE_ACTIVE,
         }))
     }
 }

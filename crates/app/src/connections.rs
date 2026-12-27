@@ -169,11 +169,18 @@ impl Connections {
         match command {
             ConnectionsCommand::Toggle(kind) => self.toggle(kind),
             ConnectionsCommand::Show(view) => self.follow(Some(view)),
+            ConnectionsCommand::Link { device, .. } if self.is_changing(device) => {}
             ConnectionsCommand::Link { device, connect } => {
                 let number = self.send(Request::Link { device, connect });
                 self.asked.links.insert(device, (number, connect));
             }
         }
+    }
+
+    fn is_changing(&mut self, address: u64) -> bool {
+        self.reading().devices.iter().any(|device| {
+            device.address == address && matches!(device.link, Some(Link::Changing { .. }))
+        })
     }
 
     fn toggle(&mut self, kind: RadioKind) {
@@ -351,6 +358,7 @@ impl<F: Fn()> Worker<F> {
         self.reading.wifi_name = radios::connected_wifi();
         self.reading.devices = radios::paired_devices();
         self.read_links();
+        radios::sort_devices(&mut self.reading.devices);
         self.read_networks();
     }
 
@@ -366,17 +374,15 @@ impl<F: Fn()> Worker<F> {
     }
 
     fn read_links(&mut self) {
-        if self.watching != Some(ConnectionsView::Bluetooth) {
-            return;
-        }
         let Ok(audio) = BluetoothAudio::find() else {
             return;
         };
         let now = Instant::now();
         for device in &mut self.reading.devices {
-            if !audio.has(device.address) {
+            let Some(playable) = audio.is_playable(device.address) else {
                 continue;
-            }
+            };
+            device.connected = playable;
             let attempt = self
                 .links
                 .get(&device.address)
@@ -576,6 +582,11 @@ mod tests {
                 connect: true
             })
         );
+        connections.run(ConnectionsCommand::Link {
+            device: 7,
+            connect: true,
+        });
+        assert!(inbox.try_recv().is_err());
         lock(&connections.published).applied = 1;
         assert_eq!(connections.reading().devices[0].link, Some(Link::Available));
     }

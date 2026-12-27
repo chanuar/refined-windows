@@ -47,7 +47,14 @@ pub fn kept(before: &[HitArea], after: &[HitArea], focused: usize) -> Option<usi
         })
 }
 
-const fn takes_over(gone: &Action, action: &Action) -> bool {
+fn takes_over(gone: &Action, action: &Action) -> bool {
+    if let (
+        Action::Connections(ConnectionsCommand::Link { device: gone, .. }),
+        Action::Connections(ConnectionsCommand::Link { device, .. }),
+    ) = (gone, action)
+    {
+        return gone == device;
+    }
     matches!(
         (gone, action),
         (
@@ -100,6 +107,18 @@ mod tests {
         ];
         assert_eq!(kept(&main, &wifi, 1), Some(1));
         assert_eq!(kept(&wifi, &main, 1), Some(1));
+    }
+
+    #[test]
+    fn a_device_keeps_the_focus_when_its_row_moves() {
+        let link =
+            |device, connect| Action::Connections(ConnectionsCommand::Link { device, connect });
+        let before = vec![hit(0.0, 0.0, link(1, false)), hit(0.0, 40.0, link(2, true))];
+        let after = vec![
+            hit(0.0, 0.0, link(2, false)),
+            hit(0.0, 40.0, link(1, false)),
+        ];
+        assert_eq!(kept(&before, &after, 1), Some(0));
     }
 
     #[test]
