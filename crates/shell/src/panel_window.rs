@@ -23,6 +23,7 @@ use refined_windows_core::focus::{self, FocusStep};
 use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene, Size};
+use refined_windows_core::scene_change::{Turn, common_ends};
 use refined_windows_core::slider::Level;
 
 use crate::accessibility::{self, Accessible, Focus, Kind, Press};
@@ -32,7 +33,7 @@ use crate::control::{
     WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL,
 };
 use crate::glass::Glass;
-use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, scale_of};
+use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, animations_enabled, scale_of};
 use crate::shell::dips_to_whole;
 use crate::stacking;
 use crate::win32::{
@@ -100,6 +101,8 @@ pub(crate) struct PanelWindow {
     held: Option<Level>,
     pub(crate) anchor: Anchor,
     dpi: u32,
+    window_height: i32,
+    turn: Option<Turn>,
     pub(crate) content: PanelContent,
 }
 
@@ -153,13 +156,14 @@ impl PanelWindow {
     ) -> Result<Self> {
         set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
         set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
-        let visual = PanelVisual::new(glass, hwnd, content.corner_dips())?;
+        let mut visual = PanelVisual::new(glass, hwnd, content.corner_dips())?;
         visual.apply_look(glass, look)?;
         let dpi = fitting_dpi(glass, scene.size, anchor);
+        visual.fit(scene.size, dpi)?;
         visual.draw(glass, &scene, Marked::default(), dpi)?;
         let accessible = Accessible::new(hwnd, Kind::Panel);
         accessible.describe(Some(&scene));
-        let panel = Self {
+        let mut panel = Self {
             accessible,
             hwnd,
             visual,
@@ -169,6 +173,8 @@ impl PanelWindow {
             held: None,
             anchor: *anchor,
             dpi,
+            window_height: 0,
+            turn: None,
             content,
         };
         panel.place(anchor)?;
@@ -177,17 +183,32 @@ impl PanelWindow {
         Ok(panel)
     }
 
-    pub(crate) fn update(&mut self, glass: &Glass, scene: Scene, anchor: &Anchor) -> Result<()> {
+    /// The next change comes from a step to another view, not from new readings.
+    pub(crate) const fn turn_next(&mut self, turn: Option<Turn>) {
+        self.turn = turn;
+    }
+
+    /// Tells whether the panel now moves towards the new scene, until `settle`.
+    pub(crate) fn update(&mut self, glass: &Glass, scene: Scene, anchor: &Anchor) -> Result<bool> {
+        let turn = self.turn.take();
         let dpi = fitting_dpi(glass, scene.size, anchor);
         if scene == self.scene && *anchor == self.anchor && dpi == self.dpi {
-            return Ok(());
+            return Ok(false);
         }
         let redraw = scene != self.scene || dpi != self.dpi;
         let hovered = self.hovered_area();
         self.focused = self
             .focused
             .and_then(|focused| focus::kept(&self.scene.hits, &scene.hits, focused));
-        self.scene = scene;
+        let taller = (scene.size.height - self.scene.size.height).abs() > f32::EPSILON;
+        let wider = (scene.size.width - self.scene.size.width).abs() > f32::EPSILON;
+        let turns = (turn.is_some() || taller)
+            && !wider
+            && dpi == self.dpi
+            && *anchor == self.anchor
+            && animations_enabled();
+        let resized = taller || wider || dpi != self.dpi;
+        let before = std::mem::replace(&mut self.scene, scene);
         self.accessible.describe(Some(&self.scene));
         self.accessible.set_focused(self.spoken_focus());
         self.anchor = *anchor;
@@ -196,9 +217,30 @@ impl PanelWindow {
             if self.hovered_area() != hovered {
                 self.hovered = None;
             }
-            self.draw(glass)?;
+            if turns {
+                let ends = common_ends(&before, &self.scene);
+                let marked = self.marked();
+                self.visual
+                    .turn_to(glass, &self.scene, marked, ends, turn, dpi)?;
+            } else {
+                if resized {
+                    self.visual.fit(self.scene.size, dpi)?;
+                }
+                self.draw(glass)?;
+            }
         }
-        self.place(anchor)
+        self.place(anchor)?;
+        Ok(turns)
+    }
+
+    pub(crate) const fn is_turning(&self) -> bool {
+        self.visual.is_turning()
+    }
+
+    pub(crate) fn settle(&mut self) -> Result<()> {
+        self.visual.settle()?;
+        let anchor = self.anchor;
+        self.place(&anchor)
     }
 
     pub(crate) fn apply_look(&self, glass: &Glass, look: Look) -> Result<()> {
@@ -321,12 +363,16 @@ impl PanelWindow {
         is_foreground(self.hwnd)
     }
 
-    fn draw(&self, glass: &Glass) -> Result<()> {
-        let marked = Marked {
+    fn draw(&mut self, glass: &Glass) -> Result<()> {
+        let marked = self.marked();
+        self.visual.draw(glass, &self.scene, marked, self.dpi)
+    }
+
+    fn marked(&self) -> Marked {
+        Marked {
             hovered: self.hovered_area(),
             focused: self.area_of(self.focused),
-        };
-        self.visual.draw(glass, &self.scene, marked, self.dpi)
+        }
     }
 
     fn hovered_area(&self) -> Option<Area> {
@@ -376,23 +422,33 @@ impl PanelWindow {
 
     fn to_scene(&self, (x, y): (i32, i32)) -> Point {
         let scale = scale_of(self.dpi);
-        let margin = (MARGIN_DIPS * scale).round();
+        let (left, top) = self.corner();
         Point {
-            x: (to_f32(x) - margin) / scale,
-            y: (to_f32(y) - margin) / scale,
+            x: (to_f32(x) - left) / scale,
+            y: (to_f32(y) - top) / scale,
         }
     }
 
-    fn place(&self, anchor: &Anchor) -> Result<()> {
-        let rect = window_rect(
+    /// Where the panel ends up in its window, which stays taller while the panel shrinks.
+    fn corner(&self) -> (f32, f32) {
+        let scale = scale_of(self.dpi);
+        let margin = (MARGIN_DIPS * scale).round();
+        let height = (self.scene.size.height * scale).ceil();
+        (margin, to_f32(self.window_height) - margin - height)
+    }
+
+    fn place(&mut self, anchor: &Anchor) -> Result<()> {
+        let mut rect = window_rect(
             self.scene.size.width,
             self.scene.size.height,
             anchor,
             self.dpi,
         );
-        let scale = scale_of(self.dpi);
-        let margin = (MARGIN_DIPS * scale).round();
-        self.accessible.place((margin, margin), scale);
+        if self.is_turning() {
+            rect.top = rect.top.min(rect.bottom - self.window_height);
+        }
+        self.window_height = rect.height();
+        self.accessible.place(self.corner(), scale_of(self.dpi));
         self.keep_inside_band_monitor(rect, anchor.band);
         let (after, flags) = stacking::show_in_front();
         // SAFETY: `hwnd` is a window owned by this thread.

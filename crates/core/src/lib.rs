@@ -21,6 +21,7 @@ pub mod media;
 pub mod notifications;
 pub mod preferences;
 pub mod scene;
+pub mod scene_change;
 pub mod scheduler;
 pub mod session_limits;
 pub mod slider;

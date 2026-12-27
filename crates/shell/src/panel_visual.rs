@@ -5,7 +5,8 @@ use windows::Graphics::SizeInt32;
 use windows::UI::Colors;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionDrawingSurface, ContainerVisual, DropShadow, RectangleClip, SpriteVisual,
+    CompositionDrawingSurface, CompositionNineGridBrush, CompositionStretch,
+    CompositionSurfaceBrush, Compositor, ContainerVisual, DropShadow, RectangleClip, SpriteVisual,
 };
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
@@ -20,11 +21,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface, Result};
 
-use refined_windows_core::scene::{Area, Point, Scene};
+use refined_windows_core::scene::{Area, Point, Scene, Size};
+use refined_windows_core::scene_change::{CommonEnds, Turn};
 
 use crate::appearance::Look;
 use crate::glass::{Glass, STANDARD_DPI, filling_sprite};
+use crate::motion::Glide;
 use crate::paint::Painter;
+use crate::panel_turn::{Ends, Picture, TURN, turn_between};
 
 pub(crate) const MARGIN_DIPS: f32 = 56.0;
 const HOVER_RADIUS_DIPS: f32 = 10.0;
@@ -32,6 +36,8 @@ const FOCUS_STROKE_DIPS: f32 = 2.0;
 const SHADOW_BLUR_DIPS: f32 = 40.0;
 const SHADOW_OFFSET_DIPS: f32 = 14.0;
 const RISE_DIPS: f32 = 8.0;
+const BORDER_MIDDLE: f32 = 2.0;
+const HEIGHT: &str = "Size.Y";
 const OPEN_DURATION: TimeSpan = TimeSpan {
     duration: 2_200_000,
 };
@@ -45,18 +51,53 @@ pub(crate) struct Marked {
     pub(crate) focused: Option<Area>,
 }
 
+struct Page {
+    surface: CompositionDrawingSurface,
+    brush: CompositionSurfaceBrush,
+    size: Vector2,
+}
+
+impl Page {
+    fn new(glass: &Glass) -> Result<Self> {
+        let surface = new_surface(glass)?;
+        Ok(Self {
+            brush: glass.compositor.CreateSurfaceBrushWithSurface(&surface)?,
+            surface,
+            size: Vector2::default(),
+        })
+    }
+
+    fn resize(&mut self, size: Vector2) -> Result<()> {
+        self.size = size;
+        self.surface.Resize(pixels_of(size))
+    }
+
+    const fn picture(&self) -> Picture<'_> {
+        Picture {
+            brush: &self.brush,
+            size: self.size,
+        }
+    }
+}
+
 pub(crate) struct PanelVisual {
     _target: DesktopWindowTarget,
     root: ContainerVisual,
     moving: ContainerVisual,
-    shadow_caster: SpriteVisual,
+    /// Stands on the bottom of the window, so only its height changes when the panel does.
+    frame: ContainerVisual,
     shadow: DropShadow,
     mask: CompositionDrawingSurface,
-    panel: ContainerVisual,
     clip: RectangleClip,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
-    content: CompositionDrawingSurface,
+    pages: ContainerVisual,
+    still: SpriteVisual,
+    content: Page,
+    previous: Page,
+    turning: Option<ContainerVisual>,
+    border: CompositionDrawingSurface,
+    border_brush: CompositionNineGridBrush,
     corner_dips: f32,
 }
 
@@ -72,44 +113,63 @@ impl PanelVisual {
         moving.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
         target.SetRoot(&root)?;
         root.Children()?.InsertAtTop(&moving)?;
+        let frame = compositor.CreateContainerVisual()?;
+        frame.SetRelativeOffsetAdjustment(Vector3::new(0.0, 1.0, 0.0))?;
+        frame.SetAnchorPoint(Vector2::new(0.0, 1.0))?;
+        moving.Children()?.InsertAtTop(&frame)?;
 
         let mask = new_surface(glass)?;
         let shadow = compositor.CreateDropShadow()?;
         shadow.SetColor(Colors::Black()?)?;
         shadow.SetOpacity(glass.chrome().shadow_opacity)?;
-        shadow.SetMask(&compositor.CreateSurfaceBrushWithSurface(&mask)?)?;
-        let shadow_caster = compositor.CreateSpriteVisual()?;
+        shadow.SetMask(&stretched(compositor, &mask)?)?;
+        let shadow_caster = filling_sprite(compositor)?;
         shadow_caster.SetShadow(&shadow)?;
 
-        let panel = compositor.CreateContainerVisual()?;
+        let panel = filling_container(compositor)?;
         let clip = compositor.CreateRectangleClip()?;
+        follow_height(compositor, &frame, &clip)?;
         panel.SetClip(&clip)?;
         let backdrop = filling_sprite(compositor)?;
         let tint = filling_sprite(compositor)?;
         tint.SetBrush(&glass.tint)?;
-        let content = new_surface(glass)?;
-        let content_sprite = filling_sprite(compositor)?;
-        content_sprite.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&content)?)?;
+        let content = Page::new(glass)?;
+        let still = filling_sprite(compositor)?;
+        still.SetBrush(&content.brush)?;
+        let pages = filling_container(compositor)?;
+        pages.Children()?.InsertAtTop(&still)?;
+        let border = new_surface(glass)?;
+        let border_brush = compositor.CreateNineGridBrush()?;
+        border_brush.SetSource(&stretched(compositor, &border)?)?;
+        border_brush.SetIsCenterHollow(true)?;
+        let edge = filling_sprite(compositor)?;
+        edge.SetBrush(&border_brush)?;
         let layers = panel.Children()?;
         layers.InsertAtTop(&backdrop)?;
         layers.InsertAtTop(&tint)?;
-        layers.InsertAtTop(&content_sprite)?;
+        layers.InsertAtTop(&pages)?;
+        layers.InsertAtTop(&edge)?;
 
-        let children = moving.Children()?;
+        let children = frame.Children()?;
         children.InsertAtTop(&shadow_caster)?;
         children.InsertAtTop(&panel)?;
         Ok(Self {
             _target: target,
             root,
             moving,
-            shadow_caster,
+            frame,
             shadow,
             mask,
-            panel,
             clip,
             backdrop,
             tint,
+            pages,
+            still,
             content,
+            previous: Page::new(glass)?,
+            turning: None,
+            border,
+            border_brush,
             corner_dips,
         })
     }
@@ -122,41 +182,30 @@ impl PanelVisual {
         self.tint.SetIsVisible(look == Look::Glass)
     }
 
-    pub(crate) fn draw(
-        &self,
-        glass: &Glass,
-        scene: &Scene,
-        marked: Marked,
-        dpi: u32,
-    ) -> Result<()> {
+    pub(crate) fn fit(&mut self, size: Size, dpi: u32) -> Result<()> {
+        self.settle()?;
         let scale = scale_of(dpi);
-        let size = Vector2::new(
-            (scene.size.width * scale).ceil(),
-            (scene.size.height * scale).ceil(),
-        );
+        let size = pixel_size(size, scale);
         let margin = (MARGIN_DIPS * scale).round();
-        let offset = Vector3::new(margin, margin, 0.0);
-        let radius = Vector2::new(self.corner_dips * scale, self.corner_dips * scale);
-        self.panel.SetOffset(offset)?;
-        self.panel.SetSize(size)?;
+        self.frame.SetOffset(Vector3::new(margin, -margin, 0.0))?;
+        self.frame.StopAnimation(&HEIGHT.into())?;
+        self.frame.SetSize(size)?;
+        self.dress(size, dpi)
+    }
+
+    fn dress(&self, size: Vector2, dpi: u32) -> Result<()> {
+        let scale = scale_of(dpi);
+        let corner = self.corner_dips * scale;
+        let radius = Vector2::new(corner, corner);
         self.clip.SetRight(size.x)?;
-        self.clip.SetBottom(size.y)?;
         self.clip.SetTopLeftRadius(radius)?;
         self.clip.SetTopRightRadius(radius)?;
         self.clip.SetBottomRightRadius(radius)?;
         self.clip.SetBottomLeftRadius(radius)?;
-        self.shadow_caster.SetOffset(offset)?;
-        self.shadow_caster.SetSize(size)?;
-        self.shadow.SetOpacity(glass.chrome().shadow_opacity)?;
         self.shadow.SetBlurRadius(SHADOW_BLUR_DIPS * scale)?;
         self.shadow
             .SetOffset(Vector3::new(0.0, SHADOW_OFFSET_DIPS * scale, 0.0))?;
-        let pixels = SizeInt32 {
-            Width: pixels_of(size.x),
-            Height: pixels_of(size.y),
-        };
-        self.mask.Resize(pixels)?;
-        self.content.Resize(pixels)?;
+        self.mask.Resize(pixels_of(size))?;
         draw_on(&self.mask, |context, origin| {
             prepare(context, origin, dpi);
             fill_rounded(
@@ -171,8 +220,88 @@ impl PanelVisual {
                     a: 1.0,
                 },
             )
-        })?;
-        draw_on(&self.content, |context, origin| {
+        })
+    }
+
+    fn draw_border(&self, glass: &Glass, dpi: u32) -> Result<()> {
+        let scale = scale_of(dpi);
+        let inset = (self.corner_dips * scale).ceil();
+        let side = inset * 2.0 + BORDER_MIDDLE;
+        self.border.Resize(pixels_of(Vector2::new(side, side)))?;
+        self.border_brush.SetInsets(inset)?;
+        draw_on(&self.border, |context, origin| {
+            prepare(context, origin, dpi);
+            outline(
+                context,
+                Area::new(0.0, 0.0, side / scale, side / scale),
+                self.corner_dips,
+                scale.round().max(1.0) / scale,
+                glass.chrome().border,
+            )
+        })
+    }
+
+    /// The panel goes from what it shows now to `scene` instead of changing at once.
+    pub(crate) fn turn_to(
+        &mut self,
+        glass: &Glass,
+        scene: &Scene,
+        marked: Marked,
+        ends: CommonEnds,
+        turn: Option<Turn>,
+        dpi: u32,
+    ) -> Result<()> {
+        self.settle()?;
+        std::mem::swap(&mut self.content, &mut self.previous);
+        self.still.SetBrush(&self.content.brush)?;
+        self.draw(glass, scene, marked, dpi)?;
+        let scale = scale_of(dpi);
+        self.dress(self.content.size, dpi)?;
+        let turning = turn_between(
+            &glass.compositor,
+            &self.previous.picture(),
+            &self.content.picture(),
+            Ends {
+                top: (ends.top * scale).floor(),
+                bottom: (ends.bottom * scale).floor(),
+            },
+            turn,
+            scale,
+        )?;
+        self.pages.Children()?.InsertAtTop(&turning)?;
+        self.still.SetIsVisible(false)?;
+        self.turning = Some(turning);
+        Glide::over(&glass.compositor, TURN)?.number(
+            &self.frame.cast()?,
+            HEIGHT,
+            self.content.size.y,
+        )
+    }
+
+    pub(crate) const fn is_turning(&self) -> bool {
+        self.turning.is_some()
+    }
+
+    pub(crate) fn settle(&mut self) -> Result<()> {
+        let Some(turning) = self.turning.take() else {
+            return Ok(());
+        };
+        self.still.SetIsVisible(true)?;
+        self.pages.Children()?.Remove(&turning)?;
+        self.previous.resize(Vector2::new(1.0, 1.0))
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        glass: &Glass,
+        scene: &Scene,
+        marked: Marked,
+        dpi: u32,
+    ) -> Result<()> {
+        self.shadow.SetOpacity(glass.chrome().shadow_opacity)?;
+        self.draw_border(glass, dpi)?;
+        self.content.resize(pixel_size(scene.size, scale_of(dpi)))?;
+        draw_on(&self.content.surface, |context, origin| {
             prepare(context, origin, dpi);
             if let Some(area) = marked.hovered {
                 fill_area(context, area, HOVER_RADIUS_DIPS, glass.chrome().hover)?;
@@ -188,13 +317,7 @@ impl PanelVisual {
                     glass.chrome().focus,
                 )?;
             }
-            outline(
-                context,
-                Area::new(0.0, 0.0, size.x / scale, size.y / scale),
-                self.corner_dips,
-                scale.round().max(1.0) / scale,
-                glass.chrome().border,
-            )
+            Ok(())
         })
     }
 
@@ -248,8 +371,42 @@ pub(crate) fn scale_of(dpi: u32) -> f32 {
     clippy::cast_possible_truncation,
     reason = "panel sizes are a few thousand pixels at most"
 )]
-fn pixels_of(value: f32) -> i32 {
-    value.ceil().clamp(1.0, 16_384.0) as i32
+fn pixels_of(size: Vector2) -> SizeInt32 {
+    let whole = |value: f32| value.ceil().clamp(1.0, 16_384.0) as i32;
+    SizeInt32 {
+        Width: whole(size.x),
+        Height: whole(size.y),
+    }
+}
+
+fn pixel_size(size: Size, scale: f32) -> Vector2 {
+    Vector2::new((size.width * scale).ceil(), (size.height * scale).ceil())
+}
+
+/// Without this the brush keeps the proportions of the surface.
+fn stretched(
+    compositor: &Compositor,
+    surface: &CompositionDrawingSurface,
+) -> Result<CompositionSurfaceBrush> {
+    let brush = compositor.CreateSurfaceBrushWithSurface(surface)?;
+    brush.SetStretch(CompositionStretch::Fill)?;
+    Ok(brush)
+}
+
+fn filling_container(compositor: &Compositor) -> Result<ContainerVisual> {
+    let container = compositor.CreateContainerVisual()?;
+    container.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
+    Ok(container)
+}
+
+fn follow_height(
+    compositor: &Compositor,
+    frame: &ContainerVisual,
+    clip: &RectangleClip,
+) -> Result<()> {
+    let follow = compositor.CreateExpressionAnimationWithExpression(&"frame.Size.Y".into())?;
+    follow.SetReferenceParameter(&"frame".into(), frame)?;
+    clip.StartAnimation(&"Bottom".into(), &follow)
 }
 
 fn new_surface(glass: &Glass) -> Result<CompositionDrawingSurface> {
