@@ -990,14 +990,14 @@ impl View {
                     &snapshot.review_requests,
                     REVIEWS_URL,
                     now,
-                    |_| palette.amber,
+                    |_| (palette.amber, None),
                 ),
                 pull_request_list(
                     "Tus PRs abiertas",
                     &snapshot.authored_pull_requests,
                     PULLS_URL,
                     now,
-                    |pull| check_color(pull.checks, palette),
+                    |pull| (check_color(pull.checks, palette), check_text(pull.checks)),
                 ),
             ],
             right_lists: vec![
@@ -1274,25 +1274,20 @@ fn pull_request_list(
     list: &PullRequestList,
     all_url: &str,
     now: Timestamp,
-    dot: impl Fn(&PullRequest) -> Color,
+    mark: impl Fn(&PullRequest) -> (Color, Option<&'static str>),
 ) -> RowList {
     let rows: Vec<Row> = list
         .items
         .iter()
         .take(MAX_ROWS)
-        .map(|pull| Row {
-            title: pull.title.clone(),
-            meta: match pull.updated_at {
-                Some(updated) => format!(
-                    "{} #{} · {}",
-                    pull.repository,
-                    pull.number,
-                    format::ago(now.elapsed_since(Timestamp::from_unix_seconds(updated)))
-                ),
-                None => format!("{} #{}", pull.repository, pull.number),
-            },
-            dot: dot(pull),
-            url: pull.url.clone(),
+        .map(|pull| {
+            let (dot, checks) = mark(pull);
+            Row {
+                title: pull.title.clone(),
+                meta: pull_request_meta(pull, checks, now),
+                dot,
+                url: pull.url.clone(),
+            }
         })
         .collect();
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
@@ -1307,6 +1302,21 @@ fn pull_request_list(
         rows,
         empty: "Ninguna",
     }
+}
+
+fn pull_request_meta(pull: &PullRequest, checks: Option<&str>, now: Timestamp) -> String {
+    let updated = pull
+        .updated_at
+        .map(|at| format::ago(now.elapsed_since(Timestamp::from_unix_seconds(at))));
+    [
+        Some(format!("{} #{}", pull.repository, pull.number)),
+        checks.map(str::to_owned),
+        updated,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 fn failure_list(snapshot: &GitHubSnapshot, now: Timestamp, palette: &Palette) -> RowList {
@@ -1406,6 +1416,14 @@ fn check_color(checks: CheckState, palette: &Palette) -> Color {
         CheckState::Failure => palette.red,
         CheckState::Pending => palette.amber,
         CheckState::NoChecks => palette.ink(NO_CHECKS_ALPHA),
+    }
+}
+
+const fn check_text(checks: CheckState) -> Option<&'static str> {
+    match checks {
+        CheckState::Failure => Some("checks fallidos"),
+        CheckState::Pending => Some("checks en curso"),
+        CheckState::Success | CheckState::NoChecks => None,
     }
 }
 
@@ -1909,5 +1927,32 @@ mod tests {
         presenter.color_mode_changed(ColorMode::Light);
         let light = presenter.settings(&FixedWidthText).expect("settings");
         assert_eq!(title_color(&light), Some(Palette::light().text()));
+    }
+
+    #[test]
+    fn a_pull_request_says_when_its_checks_failed_or_are_running() {
+        let now = Timestamp::from_unix_seconds(1_900_000_000);
+        let pull = |updated_at| PullRequest {
+            title: "Add a sample".to_owned(),
+            repository: "ana-sample/demo".to_owned(),
+            number: 7,
+            url: "https://github.com/ana-sample/demo/pull/7".to_owned(),
+            checks: CheckState::NoChecks,
+            updated_at,
+        };
+        let meta = |checks| pull_request_meta(&pull(Some(1_899_996_400)), check_text(checks), now);
+        assert_eq!(
+            meta(CheckState::Failure),
+            "ana-sample/demo #7 · checks fallidos · hace 1 h"
+        );
+        assert_eq!(
+            meta(CheckState::Pending),
+            "ana-sample/demo #7 · checks en curso · hace 1 h"
+        );
+        assert_eq!(meta(CheckState::Success), "ana-sample/demo #7 · hace 1 h");
+        assert_eq!(
+            pull_request_meta(&pull(None), None, now),
+            "ana-sample/demo #7"
+        );
     }
 }
