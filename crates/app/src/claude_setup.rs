@@ -333,7 +333,7 @@ fn uninstall(locations: &Locations) -> Result<UninstallOutcome, SetupError> {
         settings.insert(STATUS_LINE_KEY.to_owned(), previous);
         UninstallOutcome::Restored
     } else {
-        settings.remove(STATUS_LINE_KEY);
+        settings.shift_remove(STATUS_LINE_KEY);
         UninstallOutcome::Removed
     };
     write_settings(&locations.settings, &settings)?;
@@ -508,6 +508,25 @@ mod tests {
             })
         );
         assert_eq!(sandbox.remembered(), None);
+    }
+
+    #[test]
+    fn the_order_of_the_settings_survives_install_and_uninstall() {
+        let original = json!({
+            "theme": "dark",
+            "env": {"Z": "1", "A": "2"},
+            "model": "x"
+        });
+        let sandbox = Sandbox::with_settings("order", &original);
+        let keys = |settings: &Value| -> Vec<String> {
+            settings.as_object().unwrap().keys().cloned().collect()
+        };
+        install(&sandbox.locations, COMMAND).unwrap();
+        let installed = sandbox.settings();
+        assert_eq!(keys(&installed), ["theme", "env", "model", "statusLine"]);
+        assert_eq!(keys(&installed["env"]), ["Z", "A"]);
+        uninstall(&sandbox.locations).unwrap();
+        assert_eq!(keys(&sandbox.settings()), ["theme", "env", "model"]);
     }
 
     #[test]
