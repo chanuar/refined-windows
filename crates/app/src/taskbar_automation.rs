@@ -1,8 +1,8 @@
-use std::cmp::Reverse;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use refined_windows_core::dock::AppSpread;
+use refined_windows_core::time::{Clock, SystemClock};
 use refined_windows_core::tray::TrayGesture;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -12,15 +12,16 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationElement3,
     IUIAutomationInvokePattern, IUIAutomationTogglePattern, TreeScope_Subtree,
     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
-    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_HelpTextPropertyId,
+    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_E_TIMEOUT, UIA_HelpTextPropertyId,
     UIA_InvokePatternId, UIA_NamePropertyId, UIA_TogglePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, FindWindowExW, FindWindowW, IsHungAppWindow,
     IsWindowVisible,
 };
-use windows::core::{BSTR, Interface, PCWSTR, Result, w};
+use windows::core::{BSTR, HRESULT, Interface, PCWSTR, Result, w};
 
+use crate::local_time::{LocalDateTime, to_local};
 use crate::tray_items::ScreenArea;
 
 const PRIMARY_TASKBAR: PCWSTR = w!("Shell_TrayWnd");
@@ -31,6 +32,8 @@ const TASKBAR_SETTINGS: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\
 const OVERLAY_ID: &str = "OverlayIcon";
 const SYSTEM_BUTTON_ID: &str = "SystemTrayIcon";
 const START_ID: &str = "StartButton";
+const MINUTES_PER_DAY: u32 = 24 * 60;
+const TOOK_TOO_LONG: HRESULT = HRESULT(UIA_E_TIMEOUT.cast_signed());
 const STATUS_CLASS_PREFIX: &str = "SystemTray.OmniButton";
 const CONNECTION_TIMEOUT_MS: u32 = 500;
 const TRANSACTION_TIMEOUT_MS: u32 = 1000;
@@ -60,18 +63,29 @@ pub(crate) enum SystemButton {
     Clock,
 }
 
+struct StatusButton<T> {
+    name: String,
+    element: T,
+}
+
 impl SystemButton {
-    /// The clock is the last of the status buttons and quick settings the one before it.
+    /// Windows can hide its clock, so a place in the row does not tell which button it is.
+    /// Quick settings cannot be hidden and is always the first of the status buttons.
     fn choose<T>(
         self,
         start: Option<T>,
-        mut status_from_the_right: impl Iterator<Item = T>,
+        status_from_the_left: Vec<StatusButton<T>>,
+        now: LocalDateTime,
     ) -> Option<T> {
-        match self {
-            Self::Start | Self::StartTools => start,
-            Self::Clock => status_from_the_right.next(),
-            Self::QuickSettings => status_from_the_right.nth(1),
-        }
+        let mut status = status_from_the_left.into_iter();
+        let chosen = match self {
+            Self::Start | Self::StartTools => return start,
+            Self::Clock => status.rfind(|button| tells_the_time(&button.name, now)),
+            Self::QuickSettings => status
+                .next()
+                .filter(|button| !tells_the_time(&button.name, now)),
+        };
+        chosen.map(|button| button.element)
     }
 
     fn press(self, element: &IUIAutomationElement) -> Result<()> {
@@ -89,6 +103,17 @@ pub(crate) enum ActionOutcome {
     IconNotFound,
     HiddenIconsDidNotOpen,
     Refused,
+}
+
+impl ActionOutcome {
+    /// A program that opens a menu or a dialog may not answer until it closes.
+    fn of(answer: &Result<()>) -> Self {
+        match answer {
+            Ok(()) => Self::Done,
+            Err(error) if error.code() == TOOK_TOO_LONG => Self::Done,
+            Err(_) => Self::Refused,
+        }
+    }
 }
 
 pub(crate) struct TaskbarAutomation {
@@ -132,8 +157,9 @@ impl TaskbarAutomation {
             return ActionOutcome::IconNotFound;
         };
         let element = if button.is_system() {
-            if invoke(&element).is_err() {
-                return ActionOutcome::Refused;
+            let opened = ActionOutcome::of(&invoke(&element));
+            if opened != ActionOutcome::Done {
+                return opened;
             }
             match self.wait_for_hidden_icon(icon_area) {
                 Some(element) => element,
@@ -143,15 +169,10 @@ impl TaskbarAutomation {
             element
         };
         let_others_come_to_the_front();
-        let done = match action {
+        ActionOutcome::of(&match action {
             TrayGesture::Press => invoke(&element),
             TrayGesture::ShowMenu => show_menu(&element),
-        };
-        if done.is_ok() {
-            ActionOutcome::Done
-        } else {
-            ActionOutcome::Refused
-        }
+        })
     }
 
     pub(crate) fn press(&self, button: SystemButton) -> ActionOutcome {
@@ -169,17 +190,23 @@ impl TaskbarAutomation {
             } else if class_name(element).starts_with(STATUS_CLASS_PREFIX) {
                 // SAFETY: the bounds were requested in the cache.
                 let bounds = unsafe { element.CachedBoundingRectangle() }.unwrap_or_default();
-                status.push((bounds.left, element.clone()));
+                let button = StatusButton {
+                    // SAFETY: the name was requested in the cache.
+                    name: text_of(unsafe { element.CachedName() }),
+                    element: element.clone(),
+                };
+                status.push((bounds.left, button));
             }
         });
-        status.sort_by_key(|&(left, _)| Reverse(left));
-        let chosen = button.choose(start, status.into_iter().map(|(_, element)| element));
+        status.sort_by_key(|&(left, _)| left);
+        let status = status.into_iter().map(|(_, button)| button).collect();
+        let Some(element) =
+            to_local(SystemClock.now()).and_then(|now| button.choose(start, status, now))
+        else {
+            return ActionOutcome::IconNotFound;
+        };
         let_others_come_to_the_front();
-        match chosen.map(|element| button.press(&element)) {
-            Some(Ok(())) => ActionOutcome::Done,
-            Some(Err(_)) => ActionOutcome::Refused,
-            None => ActionOutcome::IconNotFound,
-        }
+        ActionOutcome::of(&button.press(&element))
     }
 
     fn wait_for_hidden_icon(
@@ -300,6 +327,23 @@ fn automation_id(element: &IUIAutomationElement) -> String {
     text_of(unsafe { element.CachedAutomationId() })
 }
 
+fn tells_the_time(name: &str, now: LocalDateTime) -> bool {
+    let numbers: Vec<u32> = name
+        .split(|character: char| !character.is_ascii_digit())
+        .filter_map(|digits| digits.parse().ok())
+        .collect();
+    let minute_of_day = u32::from(now.hour()) * 60 + u32::from(now.minute());
+    let a_minute_ago = (minute_of_day + MINUTES_PER_DAY - 1) % MINUTES_PER_DAY;
+    let has_time = [minute_of_day, a_minute_ago].into_iter().any(|time| {
+        let (hour, minute) = (time / 60, time % 60);
+        let hour_of_twelve = (hour + 11) % 12 + 1;
+        numbers
+            .windows(2)
+            .any(|pair| pair[1] == minute && (pair[0] == hour || pair[0] == hour_of_twelve))
+    });
+    has_time && numbers.contains(&u32::from(now.day()))
+}
+
 fn class_name(element: &IUIAutomationElement) -> String {
     // SAFETY: the class name was requested in the cache.
     text_of(unsafe { element.CachedClassName() })
@@ -405,19 +449,88 @@ fn xaml_bridge(window: HWND) -> Option<HWND> {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::E_FAIL;
+    use windows::core::Error;
+
     use super::*;
 
+    fn status(names: &[&'static str]) -> Vec<StatusButton<&'static str>> {
+        names
+            .iter()
+            .map(|&name| StatusButton {
+                name: name.to_owned(),
+                element: name,
+            })
+            .collect()
+    }
+
+    fn now() -> LocalDateTime {
+        LocalDateTime::at(2026, 12, 27, 22, 5)
+    }
+
+    const VOLUME: &str = "Volumen Altavoces: 27%";
+    const CLOCK: &str = "Reloj 22:05\r\n\u{200e}27/\u{200e}12/\u{200e}2026";
+    const BELL: &str = "Notificaciones: 5 nuevas";
+
     #[test]
-    fn the_clock_is_the_last_status_button_and_quick_settings_the_one_before() {
-        let chosen =
-            |button: SystemButton| button.choose(Some("start"), ["clock", "volume"].into_iter());
-        assert_eq!(chosen(SystemButton::Start), Some("start"));
-        assert_eq!(chosen(SystemButton::StartTools), Some("start"));
-        assert_eq!(chosen(SystemButton::Clock), Some("clock"));
-        assert_eq!(chosen(SystemButton::QuickSettings), Some("volume"));
+    fn the_status_buttons_are_told_apart_by_their_names() {
+        let chosen = |button: SystemButton, names: &[&'static str]| {
+            button.choose(Some("start"), status(names), now())
+        };
+        assert_eq!(chosen(SystemButton::Start, &[]), Some("start"));
+        assert_eq!(chosen(SystemButton::StartTools, &[]), Some("start"));
+        assert_eq!(chosen(SystemButton::Clock, &[VOLUME, CLOCK]), Some(CLOCK));
         assert_eq!(
-            SystemButton::QuickSettings.choose(None, ["clock"].into_iter()),
+            chosen(SystemButton::QuickSettings, &[VOLUME, CLOCK]),
+            Some(VOLUME)
+        );
+    }
+
+    #[test]
+    fn without_the_windows_clock_no_other_button_takes_its_place() {
+        for names in [&[VOLUME][..], &[VOLUME, BELL], &[]] {
+            assert_eq!(
+                SystemButton::Clock.choose(None, status(names), now()),
+                None,
+                "{names:?}"
+            );
+        }
+        for names in [&[VOLUME][..], &[VOLUME, BELL]] {
+            assert_eq!(
+                SystemButton::QuickSettings.choose(None, status(names), now()),
+                Some(VOLUME)
+            );
+        }
+        assert_eq!(
+            SystemButton::QuickSettings.choose(None, status(&[CLOCK]), now()),
             None
+        );
+    }
+
+    #[test]
+    fn the_clock_is_read_in_both_hour_formats_and_a_minute_late() {
+        for name in [
+            "Clock 10:05 PM 12/27/2026",
+            "Clock 10:05:31 PM 12/27/2026",
+            "Reloj 22:04 27/12/2026",
+            "Uhr 22.05 27.12.2026",
+        ] {
+            assert!(tells_the_time(name, now()), "{name}");
+        }
+        for name in ["Clock 22:03 12/27/2026", "Battery 22:05", "27%", ""] {
+            assert!(!tells_the_time(name, now()), "{name}");
+        }
+        let midnight = LocalDateTime::at(2026, 12, 27, 0, 0);
+        assert!(tells_the_time("Clock 12:00 AM 12/27/2026", midnight));
+    }
+
+    #[test]
+    fn an_answer_that_takes_too_long_is_not_a_failure() {
+        let late = Err(Error::from_hresult(TOOK_TOO_LONG));
+        assert_eq!(ActionOutcome::of(&late), ActionOutcome::Done);
+        assert_eq!(
+            ActionOutcome::of(&Err(Error::from_hresult(E_FAIL))),
+            ActionOutcome::Refused
         );
     }
 }

@@ -48,7 +48,7 @@ use crate::system_scenes::{self, system_panel, system_pill};
 use crate::taskbar_automation::SystemButton;
 use crate::taskbar_dock::TaskbarDock;
 use crate::taskbar_guard::TaskbarGuard;
-use crate::taskbar_reader::TaskbarReader;
+use crate::taskbar_reader::{TaskbarReader, Unanswered};
 use crate::theme::{Palette, TRANSPARENT};
 use crate::tray_registry::TrayKey;
 use crate::tray_scenes::tray_panel;
@@ -409,6 +409,18 @@ impl<C: Clock> AppPresenter<C> {
         }
     }
 
+    fn tell_what_did_not_answer(&self) {
+        let (Some(reader), Some(sender)) = (&self.taskbar_reader, &self.alert_sender) else {
+            return;
+        };
+        for unanswered in reader.take_unanswered() {
+            sender.tell(
+                "Windows no ha respondido".to_owned(),
+                advice_for(&unanswered),
+            );
+        }
+    }
+
     fn warn_about_hotkey(&self, hotkey: Hotkey) {
         if let Some(sender) = &self.alert_sender {
             sender.tell(
@@ -618,6 +630,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             }
             self.dock.set_badges(&reader.latest());
         }
+        self.tell_what_did_not_answer();
         let scenes = self.dock.scenes(&self.palette, metrics, flashing, spaces);
         self.take_imported_pins();
         scenes
@@ -852,6 +865,21 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 .map(|playing| media_panel(&media_scenes::track(&playing), &self.palette, metrics)),
             _ => None,
         }
+    }
+}
+
+fn advice_for(unanswered: &Unanswered) -> String {
+    match unanswered {
+        Unanswered::Icon(name) => {
+            format!("{name}: si sigue igual, cierra y abre la aplicación.")
+        }
+        Unanswered::Button(button) => match button {
+            SystemButton::Start => "Para abrir el menú Inicio, pulsa la tecla Windows.",
+            SystemButton::StartTools => "Para abrir el menú de herramientas, pulsa Win + X.",
+            SystemButton::QuickSettings => "Para abrir los ajustes rápidos, pulsa Win + A.",
+            SystemButton::Clock => "Para abrir las notificaciones, pulsa Win + N.",
+        }
+        .to_owned(),
     }
 }
 
