@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use refined_windows_core::connections::{ConnectionsCommand, ConnectionsView, RadioKind};
 use refined_windows_core::slider::stepped;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use refined_windows_shell::start_com_thread;
+use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
 use crate::bluetooth_audio::BluetoothAudio;
 use crate::brightness::Screens;
@@ -125,19 +125,10 @@ impl Connections {
         let (requests, inbox) = mpsc::channel();
         let published = Shared::default();
         let shared = Arc::clone(&published);
-        thread::Builder::new()
-            .name("connections".to_owned())
-            .spawn(move || {
-                // SAFETY: COM is initialized once for this thread and uninitialized below, after
-                // every COM object used here has been dropped.
-                let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-                Worker::new(shared, on_change).run(&inbox);
-                if initialized {
-                    // SAFETY: pairs with the successful CoInitializeEx above on this thread.
-                    unsafe { CoUninitialize() };
-                }
-            })
-            .ok()?;
+        start_com_thread("connections", COINIT_MULTITHREADED, move || {
+            Worker::new(shared, on_change).run(&inbox);
+        })
+        .ok()?;
         Some(Self::new(requests, published))
     }
 

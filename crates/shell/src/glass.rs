@@ -574,6 +574,6 @@ pub(crate) fn to_f32(pixels: i32) -> f32 {
     f32::from(i16::try_from(pixels).unwrap_or(i16::MAX))
 }
 
-fn to_f32_dpi(dpi: u32) -> f32 {
+pub(crate) fn to_f32_dpi(dpi: u32) -> f32 {
     f32::from(u16::try_from(dpi).unwrap_or(u16::MAX))
 }

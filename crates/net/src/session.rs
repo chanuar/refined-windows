@@ -16,14 +16,13 @@ use crate::error::{NetError, Step, win32_code};
 use crate::handle::InternetHandle;
 use crate::request::{RawResponse, Request, header_block, null_terminated};
 
-pub const DEFAULT_RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
+const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 
 const SYNCHRONOUS: u32 = 0;
 const U32_BYTES: u32 = u32::BITS / 8;
 
 pub struct WinHttpSession {
     handle: InternetHandle,
-    response_limit: usize,
 }
 
 impl WinHttpSession {
@@ -54,16 +53,7 @@ impl WinHttpSession {
         }
         .map_err(|error| NetError::win32(Step::SetTimeouts, &error))?;
         refuse_redirects(&handle)?;
-        Ok(Self {
-            handle,
-            response_limit: DEFAULT_RESPONSE_LIMIT,
-        })
-    }
-
-    #[must_use]
-    pub const fn with_response_limit(mut self, limit: usize) -> Self {
-        self.response_limit = limit;
-        self
+        Ok(Self { handle })
     }
 
     pub fn post(&self, request: &Request<'_>) -> Result<RawResponse, NetError> {
@@ -80,7 +70,7 @@ impl WinHttpSession {
                 headers.push(((*name).to_owned(), value));
             }
         }
-        let body = read_body(&handle, self.response_limit)?;
+        let body = read_body(&handle, RESPONSE_LIMIT)?;
         Ok(RawResponse {
             status,
             headers,

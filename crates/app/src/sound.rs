@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::Duration;
 
 use refined_windows_core::media::Artwork;
 use refined_windows_core::slider::{Level, stepped};
 use refined_windows_core::sound::SoundCommand;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use refined_windows_shell::start_com_thread;
+use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 
 use crate::audio::{
     AudioDevices, Change, Device, MainVolume, OnSoundChange, OutputKind, Session, Volume,
@@ -123,25 +123,16 @@ impl SoundMixer {
         let published = Shared::default();
         let shared = Arc::clone(&published);
         let changes = requests.clone();
-        thread::Builder::new()
-            .name("sound".to_owned())
-            .spawn(move || {
-                // SAFETY: COM is initialized once for this thread and uninitialized below, after
-                // every COM object used here has been dropped.
-                let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-                let on_sound_change: OnSoundChange = Arc::new(move |change| {
-                    let _sent = changes.send(Numbered {
-                        number: 0,
-                        request: Request::Changed(change),
-                    });
+        start_com_thread("sound", COINIT_APARTMENTTHREADED, move || {
+            let on_sound_change: OnSoundChange = Arc::new(move |change| {
+                let _sent = changes.send(Numbered {
+                    number: 0,
+                    request: Request::Changed(change),
                 });
-                Worker::new(on_sound_change, shared, on_change).run(&inbox);
-                if initialized {
-                    // SAFETY: pairs with the successful CoInitializeEx above on this thread.
-                    unsafe { CoUninitialize() };
-                }
-            })
-            .ok()?;
+            });
+            Worker::new(on_sound_change, shared, on_change).run(&inbox);
+        })
+        .ok()?;
         Some(Self {
             requests,
             published,
