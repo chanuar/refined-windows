@@ -26,6 +26,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(4);
 const READ_ANYWAY_AFTER: Duration = Duration::from_mins(1);
 const WINDOWS_LOG: &str = r"Microsoft\Windows\Notifications\wpndatabase.db-wal";
 const UNNAMED_APP: &str = "Aplicación";
+const WITHOUT_TEXT: &str = "Notificación sin texto";
 const TICKS_PER_SECOND: i64 = 10_000_000;
 const SECONDS_FROM_1601_TO_1970: i64 = 11_644_473_600;
 
@@ -225,19 +226,18 @@ fn read(previous: Option<&NotificationList>) -> Result<Vec<Notification>> {
         .filter_map(|one| {
             let id = NotificationId(one.Id().ok()?);
             let at = timestamp_of(one.CreationTime().ok()?);
-            previous
-                .and_then(|list| {
-                    list.notifications
-                        .iter()
-                        .find(|known| known.id == id && known.at == at)
-                        .cloned()
-                })
-                .or_else(|| describe(&one, id, at))
+            let known = previous.and_then(|list| {
+                list.notifications
+                    .iter()
+                    .find(|known| known.id == id && known.at == at)
+                    .cloned()
+            });
+            Some(known.unwrap_or_else(|| describe(&one, id, at)))
         })
         .collect())
 }
 
-fn describe(one: &UserNotification, id: NotificationId, at: Timestamp) -> Option<Notification> {
+fn describe(one: &UserNotification, id: NotificationId, at: Timestamp) -> Notification {
     let app = one.AppInfo().ok();
     let user_model_id = app
         .as_ref()
@@ -248,8 +248,9 @@ fn describe(one: &UserNotification, id: NotificationId, at: Timestamp) -> Option
         .filter(|name| !name.is_empty())
         .map_or_else(|| UNNAMED_APP.to_owned(), |name| name.to_string_lossy());
     let texts = texts_of(one).unwrap_or_default();
-    let (title, body) = title_and_body(&texts)?;
-    Some(Notification {
+    let (title, body) =
+        title_and_body(&texts).unwrap_or_else(|| (WITHOUT_TEXT.to_owned(), String::new()));
+    Notification {
         id,
         app: NotifyingApp {
             user_model_id: user_model_id.to_string_lossy(),
@@ -258,7 +259,7 @@ fn describe(one: &UserNotification, id: NotificationId, at: Timestamp) -> Option
         title,
         body,
         at,
-    })
+    }
 }
 
 fn texts_of(one: &UserNotification) -> Result<Vec<String>> {
@@ -311,6 +312,9 @@ fn load_missing_icons(
 }
 
 pub(crate) fn open_app(user_model_id: &str) {
+    if user_model_id.is_empty() {
+        return;
+    }
     let app = AppId::new(user_model_id);
     let open = open_windows::open_windows()
         .into_iter()
