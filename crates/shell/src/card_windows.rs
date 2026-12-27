@@ -7,6 +7,7 @@ use refined_windows_core::cards::{CardId, CardStack, stacked_above_band};
 use refined_windows_core::layout::{Dpi, Rect, popup_dpi};
 use refined_windows_core::scene::Action;
 
+use crate::accessibility::Kind;
 use crate::appearance::Look;
 use crate::fade::Fade;
 use crate::glass::{Glass, PillShape};
@@ -66,7 +67,7 @@ impl CardWindows {
         view: &PillView,
         animate: bool,
     ) -> Result<()> {
-        let mut window = PillWindow::create(instance, owner, glass)?;
+        let mut window = PillWindow::create(instance, owner, glass, Kind::Group)?;
         window.set_shape(PillShape::Card)?;
         window.apply_look(glass, look)?;
         window.set_view(Some(view));

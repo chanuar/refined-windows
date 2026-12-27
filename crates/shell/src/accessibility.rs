@@ -27,6 +27,7 @@ thread_local! {
 pub(crate) enum Kind {
     Panel,
     Pill,
+    Group,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,7 +110,7 @@ impl Accessible {
 
     pub(crate) fn describe(&self, scene: Option<&Scene>) {
         let mut described = scene.map_or_default(elements);
-        if self.0.kind == Kind::Pill {
+        if self.0.kind != Kind::Panel {
             described.retain(|element| element.action.is_some());
         }
         let before = std::mem::replace(&mut self.0.snapshot().elements, described.clone());

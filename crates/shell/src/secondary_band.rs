@@ -3,6 +3,7 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, WPARAM};
 use refined_windows_core::autohide::{Check, Surroundings};
 use refined_windows_core::layout::{BandSpacing, Dpi, Rect, at_band_end, centered_in_band};
 
+use crate::accessibility::Kind;
 use crate::appearance::Look;
 use crate::autohide::{BandAutoHide, pointer_inside};
 use crate::band_window::BandWindow;
@@ -51,8 +52,8 @@ impl SecondaryBand {
         status_view: Option<&PillView>,
     ) -> Option<Self> {
         let window = BandWindow::create(instance, glass).ok()?;
-        let dock = PillWindow::create(instance, window.hwnd(), glass).ok()?;
-        let status = PillWindow::create(instance, window.hwnd(), glass).ok()?;
+        let dock = PillWindow::create(instance, window.hwnd(), glass, Kind::Group).ok()?;
+        let status = PillWindow::create(instance, window.hwnd(), glass, Kind::Group).ok()?;
         let mut secondary = Self {
             taskbar: band.window,
             rect: band.rect,

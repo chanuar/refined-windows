@@ -5,6 +5,7 @@ use refined_windows_core::dock::DockPreview;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area};
 
+use crate::accessibility::Kind;
 use crate::appearance::Look;
 use crate::fade::Fade;
 use crate::glass::{Glass, PillShape, STANDARD_DPI};
@@ -70,7 +71,7 @@ impl PreviewWindow {
     }
 
     pub(crate) fn create(instance: HINSTANCE, owner: HWND, glass: &Glass) -> Result<Self> {
-        let mut window = PillWindow::create(instance, owner, glass)?;
+        let mut window = PillWindow::create(instance, owner, glass, Kind::Group)?;
         window.set_shape(PillShape::Card)?;
         Ok(Self {
             thumbnails: Thumbnails::new(window.hwnd()),

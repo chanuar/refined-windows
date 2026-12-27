@@ -41,6 +41,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 
+use crate::accessibility::Kind;
 use crate::appearance::{self, Look, Material};
 use crate::autohide::register_edge_trigger;
 use crate::band_window::BandWindow;
@@ -1485,7 +1486,7 @@ impl State {
         let created: Result<Vec<_>> = self
             .views
             .iter()
-            .map(|_| PillWindow::create(self.instance, pill_owner, &self.glass))
+            .map(|_| PillWindow::create(self.instance, pill_owner, &self.glass, Kind::Pill))
             .collect();
         if let Ok(mut pills) = created {
             for (pill, view) in pills.iter_mut().zip(&self.views) {
@@ -1516,11 +1517,15 @@ impl State {
         self.taskbar_show_hook =
             EventHook::install(EVENT_OBJECT_SHOW, hidden.process(), Some(on_window_shown));
         self.hidden_taskbar = Some(hidden);
-        if let Ok(mut dock) = PillWindow::create(self.instance, pill_owner, &self.glass) {
+        if let Ok(mut dock) =
+            PillWindow::create(self.instance, pill_owner, &self.glass, Kind::Group)
+        {
             let _shaped = dock.set_shape(self.band_shape());
             self.dock = Some(dock);
         }
-        if let Ok(mut status) = PillWindow::create(self.instance, pill_owner, &self.glass) {
+        if let Ok(mut status) =
+            PillWindow::create(self.instance, pill_owner, &self.glass, Kind::Group)
+        {
             let _shaped = status.set_shape(self.band_shape());
             self.status = Some(status);
         }
