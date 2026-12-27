@@ -37,6 +37,7 @@ impl State {
     pub(super) fn focused_by_screen_reader(&mut self, sender: WPARAM) {
         if let Some(panel) = self.panel.as_mut().filter(|panel| panel.sent(sender)) {
             panel.focus_wanted_by_screen_reader(&self.glass);
+            self.stop_following_search();
         }
         self.reveal_focused();
     }

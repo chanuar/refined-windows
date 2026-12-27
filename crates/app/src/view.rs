@@ -395,7 +395,7 @@ impl<C: Clock> AppPresenter<C> {
         } else if !self.start_menu.can_load() {
             let loader = self.start_start_loader.as_ref().and_then(|start| start());
             self.start_menu = StartMenuState::with_loader(loader, self.settings.show_recent_files);
-            if self.settings.start_pins.is_none() {
+            if self.settings.start_pins_pending {
                 self.start_menu.import_pins();
             }
         }
@@ -414,6 +414,7 @@ impl<C: Clock> AppPresenter<C> {
             }
         }
         self.settings.start_pins = Some(pins);
+        self.settings.start_pins_pending = false;
         if !self.settings_file_broken {
             self.save_settings();
         }
@@ -825,6 +826,7 @@ impl<C: Clock> AppPresenter<C> {
             problems: problems(
                 self.save_report,
                 self.settings.own_taskbar && self.guard.has_given_up(),
+                self.settings_file_broken,
                 locale,
             ),
         }
@@ -1158,7 +1160,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
 
     fn start_menu_shown(&mut self, shown: bool) {
         if shown {
-            self.start_menu.ask_again(self.settings.show_recent_files);
+            self.start_menu.ask_again();
         } else {
             let pins = self.settings.start_pins.as_deref().unwrap_or_default();
             self.start_menu.closed(pins);
@@ -1274,8 +1276,9 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             }
             Preference::ShowRecentFiles => {
                 self.settings.show_recent_files = !self.settings.show_recent_files;
-                self.start_menu
-                    .recent_wanted(self.settings.show_recent_files && self.settings.own_taskbar);
+                self.start_menu.set_recent_wanted(
+                    self.settings.show_recent_files && self.settings.own_taskbar,
+                );
             }
             Preference::Language => self.settings.language = self.settings.language.next(),
             Preference::ShowPill(pill) => {
@@ -1398,7 +1401,7 @@ fn advice_for(unanswered: &Unanswered, locale: Locale) -> String {
         },
         Unanswered::Button(button) => match button {
             SystemButton::Start => locale.pick(
-                "Para abrir el menú Inicio, pulsa la tecla Windows.",
+                "Para abrir el menú de inicio, pulsa la tecla Windows.",
                 "To open the Start menu, press the Windows key.",
             ),
             SystemButton::StartTools => locale.pick(
@@ -1418,7 +1421,12 @@ fn advice_for(unanswered: &Unanswered, locale: Locale) -> String {
     }
 }
 
-fn problems(report: SaveReport, no_guard: bool, locale: Locale) -> Vec<&'static str> {
+fn problems(
+    report: SaveReport,
+    no_guard: bool,
+    broken_file: bool,
+    locale: Locale,
+) -> Vec<&'static str> {
     let unsaved = (!report.saved).then_some(locale.pick(
         "No se han podido guardar los ajustes",
         "The settings could not be saved",
@@ -1431,7 +1439,16 @@ fn problems(report: SaveReport, no_guard: bool, locale: Locale) -> Vec<&'static 
         "No se ha podido activar la barra de tareas propia",
         "The Windows taskbar could not be replaced",
     ));
-    unsaved.into_iter().chain(startup).chain(taskbar).collect()
+    let broken = broken_file.then_some(locale.pick(
+        "El archivo de ajustes tenía errores",
+        "The settings file had errors",
+    ));
+    unsaved
+        .into_iter()
+        .chain(startup)
+        .chain(taskbar)
+        .chain(broken)
+        .collect()
 }
 
 #[derive(Debug, Default)]

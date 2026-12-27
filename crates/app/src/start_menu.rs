@@ -27,6 +27,7 @@ pub(crate) struct StartMenuState {
     loader: Option<StartLoader>,
     pub(crate) apps: Vec<InstalledApp>,
     pub(crate) recent: Vec<RecentFile>,
+    recent_wanted: bool,
     files: Vec<PathBuf>,
     waits_for_files: bool,
     pub(crate) icons: IconCache<IconKey>,
@@ -42,9 +43,10 @@ impl StartMenuState {
     pub(crate) fn with_loader(loader: Option<StartLoader>, with_recent: bool) -> Self {
         let state = Self {
             loader,
+            recent_wanted: with_recent,
             ..Self::default()
         };
-        state.ask_again(with_recent);
+        state.ask_again();
         state
     }
 
@@ -69,18 +71,20 @@ impl StartMenuState {
     }
 
     /// What is known stays in place until the answer arrives.
-    pub(crate) fn ask_again(&self, with_recent: bool) {
-        if with_recent {
+    pub(crate) fn ask_again(&self) {
+        if self.recent_wanted {
             self.request(StartRequest::Recent);
         }
         self.request(StartRequest::Apps);
     }
 
-    pub(crate) fn recent_wanted(&mut self, wanted: bool) {
+    pub(crate) fn set_recent_wanted(&mut self, wanted: bool) {
+        self.recent_wanted = wanted;
         if wanted {
             self.request(StartRequest::Recent);
         } else {
             self.recent.clear();
+            self.request(StartRequest::ForgetRecent);
         }
     }
 
@@ -125,7 +129,8 @@ impl StartMenuState {
         match loaded {
             StartLoaded::Apps(apps) => self.apps = apps,
             StartLoaded::ImportedPins(pins) => self.imported_pins = Some(pins),
-            StartLoaded::Recent(recent) => self.recent = recent,
+            StartLoaded::Recent(recent) if self.recent_wanted => self.recent = recent,
+            StartLoaded::Recent(_) => {}
             StartLoaded::Files(text, files) => {
                 if text == self.field.text() {
                     self.files = files;
@@ -340,11 +345,13 @@ pub(crate) mod tests {
     #[test]
     fn the_recent_files_wait_ready_for_the_next_time() {
         let mut state = with_apps(&["Mail", "Paint"]);
+        state.set_recent_wanted(true);
         let path = PathBuf::from(r"C:\Notes\list.txt");
-        state.accept(StartLoaded::Recent(vec![RecentFile {
+        let list = RecentFile {
             path: path.clone(),
             opened: Timestamp::from_unix_seconds(0),
-        }]));
+        };
+        state.accept(StartLoaded::Recent(vec![list.clone()]));
         let pins = ["id.Mail".to_owned()];
         let kept = [IconKey::App("id.Mail".to_owned()), IconKey::File(path)];
         assert_eq!(state.first_view(&pins), kept);
@@ -358,7 +365,9 @@ pub(crate) mod tests {
         assert_eq!(state.recent.len(), 1);
         assert!(kept.iter().all(|key| state.icons.get(key).is_some()));
         assert!(state.icons.get(&other).is_none());
-        state.recent_wanted(false);
+        state.set_recent_wanted(false);
+        assert_eq!(state.recent, []);
+        state.accept(StartLoaded::Recent(vec![list]));
         assert_eq!(state.recent, []);
     }
 }

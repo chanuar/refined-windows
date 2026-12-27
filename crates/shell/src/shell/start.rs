@@ -23,6 +23,7 @@ pub(super) struct StartState {
     dock: usize,
     follows_search: bool,
     menu_opener: Option<Action>,
+    pressed_with_space: bool,
     high_surrogate: Option<u16>,
 }
 
@@ -135,6 +136,7 @@ impl State {
         let control = modifiers.contains(Modifiers::CONTROL);
         let shortcut = control && !modifiers.contains(Modifiers::ALT);
         let writing = self.is_writing();
+        self.start.pressed_with_space = key == VK_SPACE && !writing;
         match key {
             VK_ESCAPE => self.step_back_in_start(),
             VK_RETURN => self.press_focused(),
@@ -174,8 +176,8 @@ impl State {
         let Some(character) = whole_character(&mut self.start.high_surrogate, unit) else {
             return;
         };
-        let presses_the_focused = character == ' ' && !self.is_writing();
-        if !character.is_control() && !presses_the_focused {
+        let already_pressed = character == ' ' && self.start.pressed_with_space;
+        if !character.is_control() && !already_pressed {
             self.write(&TextEdit::Insert(character.to_string()));
         }
     }
@@ -225,8 +227,12 @@ impl State {
         });
     }
 
-    fn walk_start(&mut self, walk: impl FnOnce(&mut Self)) {
+    pub(super) const fn stop_following_search(&mut self) {
         self.start.follows_search = false;
+    }
+
+    fn walk_start(&mut self, walk: impl FnOnce(&mut Self)) {
+        self.stop_following_search();
         walk(self);
     }
 }
