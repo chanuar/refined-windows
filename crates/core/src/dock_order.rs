@@ -29,9 +29,13 @@ pub fn reorder<T: PartialEq>(
 pub struct AppOrder(Vec<AppId>);
 
 impl AppOrder {
-    pub fn arrange(&mut self, mut windows: Vec<DockWindow>) -> Vec<DockWindow> {
+    pub fn arrange(
+        &mut self,
+        mut windows: Vec<DockWindow>,
+        is_away: impl Fn(&AppId) -> bool,
+    ) -> Vec<DockWindow> {
         self.0
-            .retain(|known| windows.iter().any(|window| window.app == *known));
+            .retain(|known| windows.iter().any(|window| window.app == *known) || is_away(known));
         for window in &windows {
             if !self.0.contains(&window.app) {
                 self.0.push(window.app.clone());
@@ -134,6 +138,15 @@ mod tests {
         pins.iter().filter(|pin| !visible.contains(**pin)).collect()
     }
 
+    #[test]
+    fn apps_on_another_desktop_keep_their_place() {
+        let mut order = AppOrder::default();
+        order.arrange(vec![window(1, 'a'), window(2, 'b')], |_| false);
+        order.arrange(vec![window(2, 'b')], |away| *away == app('a'));
+        let arranged = order.arrange(vec![window(2, 'b'), window(1, 'a')], |_| false);
+        assert_eq!(apps_of(&arranged), "ab");
+    }
+
     fn apps_of(windows: &[DockWindow]) -> String {
         windows.iter().map(|window| window.app.as_str()).collect()
     }
@@ -142,27 +155,29 @@ mod tests {
     fn open_apps_keep_the_order_they_were_given() {
         let mut order = AppOrder::default();
         let windows = || vec![window(1, 'a'), window(2, 'b'), window(3, 'c')];
-        assert_eq!(apps_of(&order.arrange(windows())), "abc");
+        assert_eq!(apps_of(&order.arrange(windows(), |_| false)), "abc");
         assert!(order.reorder(&app('c'), &app('a'), &[app('a'), app('b'), app('c')]));
-        assert_eq!(apps_of(&order.arrange(windows())), "cab");
+        assert_eq!(apps_of(&order.arrange(windows(), |_| false)), "cab");
         let mut more = windows();
         more.insert(0, window(4, 'd'));
-        assert_eq!(apps_of(&order.arrange(more)), "cabd");
+        assert_eq!(apps_of(&order.arrange(more, |_| false)), "cabd");
     }
 
     #[test]
     fn a_reopened_app_goes_to_the_end() {
         let mut order = AppOrder::default();
-        order.arrange(vec![window(1, 'a'), window(2, 'b')]);
-        order.arrange(vec![window(2, 'b')]);
-        let arranged = order.arrange(vec![window(3, 'a'), window(2, 'b')]);
+        order.arrange(vec![window(1, 'a'), window(2, 'b')], |_| false);
+        order.arrange(vec![window(2, 'b')], |_| false);
+        let arranged = order.arrange(vec![window(3, 'a'), window(2, 'b')], |_| false);
         assert_eq!(apps_of(&arranged), "ba");
     }
 
     #[test]
     fn windows_of_one_app_stay_together_in_their_own_order() {
         let mut order = AppOrder::default();
-        let arranged = order.arrange(vec![window(1, 'a'), window(2, 'b'), window(3, 'a')]);
+        let arranged = order.arrange(vec![window(1, 'a'), window(2, 'b'), window(3, 'a')], |_| {
+            false
+        });
         let ids: Vec<u64> = arranged.iter().map(|window| window.id.0).collect();
         assert_eq!(ids, [1, 3, 2]);
     }

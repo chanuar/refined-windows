@@ -24,6 +24,7 @@ use crate::taskbar_automation::app_spread;
 use crate::taskbar_reader::TaskbarReading;
 use crate::theme::Palette;
 use crate::unread_badges::{Badge, Badges};
+use crate::versioned_apps::without_version;
 
 const TASK_MANAGER: &str = "taskmgr.exe";
 const TASKBAR_SETTINGS: &str = "ms-settings:taskbar";
@@ -48,6 +49,9 @@ pub(crate) struct TaskbarDock {
     pin_order: Vec<String>,
     imported_pins: Option<Vec<String>>,
     import_failed: bool,
+    new_pins: Vec<String>,
+    moved_pins: Vec<(String, String)>,
+    away: HashMap<WindowId, AppId>,
     sources: HashMap<AppId, AppSource>,
     shown: Vec<ShownDock>,
     menu_dock: usize,
@@ -77,6 +81,24 @@ impl TaskbarDock {
 
     pub(crate) fn take_import_failure(&mut self) -> bool {
         std::mem::take(&mut self.import_failed)
+    }
+
+    /// The pins of Windows that now have a copy, as before and after.
+    pub(crate) fn take_moved_pins(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.moved_pins)
+    }
+
+    pub(crate) fn take_new_pins(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.new_pins)
+    }
+
+    pub(crate) fn pin(&mut self, app: &AppId) {
+        if self.pinned_launch(app).is_some() {
+            return;
+        }
+        if let Some(source) = self.sources.get(app).cloned() {
+            self.load(|| Request::NewPin(source.clone()));
+        }
     }
 
     fn load(&mut self, request: impl Fn() -> Request) {
@@ -110,6 +132,17 @@ impl TaskbarDock {
                 self.pin_order.clone_from(&launches);
                 self.imported_pins = Some(launches);
             }
+            Loaded::KeptPins(moved, pinned) => {
+                for launch in &mut self.pin_order {
+                    if let Some((_, kept)) = moved.iter().find(|(before, _)| before == launch) {
+                        launch.clone_from(kept);
+                    }
+                }
+                self.pinned = pinned;
+                self.sort_pins();
+                self.moved_pins.extend(moved);
+            }
+            Loaded::NewPin(launch) => self.new_pins.extend(launch),
             Loaded::ImportFailed => self.import_failed = true,
             Loaded::AppName(app, name) => self.names.accept(app, name),
             other => self.icons.accept(other),
@@ -191,12 +224,24 @@ impl TaskbarDock {
                 window
             })
             .collect();
+        self.away.retain(|window, _| {
+            !monitor_of.contains_key(window) && open_windows::on_another_desktop(*window)
+        });
         let placed: Vec<_> = self
             .app_order
-            .arrange(self.order.arrange(windows))
+            .arrange(
+                self.order
+                    .arrange(windows, |window| self.away.contains_key(&window)),
+                |app| self.away.values().any(|away| away == app),
+            )
             .into_iter()
             .map(|window| (monitor_of.get(&window.id).copied().flatten(), window))
             .collect();
+        self.away.extend(
+            placed
+                .iter()
+                .map(|(_, window)| (window.id, window.app.clone())),
+        );
         let pinned: Vec<AppId> = self.pinned.iter().map(|pin| pin.app.clone()).collect();
         let flashing: Vec<WindowId> = flashing.iter().copied().map(WindowId).collect();
         let monitors: Vec<Rect> = spaces.iter().map(|space| space.monitor).collect();
@@ -304,14 +349,16 @@ impl TaskbarDock {
             | DockCommand::OpenBluetoothSettings
             | DockCommand::OpenLocationSettings => {
                 if let Some(target) = system_target(command) {
-                    refined_windows_shell::launch(move || Some(target.to_owned()));
+                    refined_windows_shell::launch(move || Some(target));
                 }
             }
             DockCommand::Launch(app) => {
                 let pinned = self.pinned_launch(app);
                 let source = self.sources.get(app).cloned();
                 refined_windows_shell::launch(move || {
-                    pinned.or_else(|| pinned_apps::launch_of(&source?))
+                    pinned
+                        .map(pinned_apps::launch_now)
+                        .or_else(|| pinned_apps::launch_of(&source?))
                 });
             }
             DockCommand::CloseWindows(app) => {
@@ -325,13 +372,6 @@ impl TaskbarDock {
             }
             DockCommand::Pin(_) | DockCommand::Unpin(_) | DockCommand::Reorder { .. } => {}
         }
-    }
-
-    pub(crate) fn launch_target(&self, app: &AppId) -> Option<String> {
-        self.pinned_launch(app).or_else(|| {
-            let source = self.sources.get(app)?;
-            pinned_apps::launch_of(source)
-        })
     }
 
     pub(crate) fn pinned_launch(&self, app: &AppId) -> Option<String> {
@@ -414,9 +454,9 @@ impl TaskbarDock {
     }
 }
 
-fn system_target(command: &DockCommand) -> Option<&'static str> {
-    match command {
-        DockCommand::OpenTaskManager => Some(TASK_MANAGER),
+fn system_target(command: &DockCommand) -> Option<String> {
+    let settings = match command {
+        DockCommand::OpenTaskManager => return task_manager(),
         DockCommand::OpenTaskbarSettings => Some(TASKBAR_SETTINGS),
         DockCommand::OpenSoundSettings => Some(SOUND_SETTINGS),
         DockCommand::OpenWifiSettings => Some(WIFI_SETTINGS),
@@ -424,7 +464,15 @@ fn system_target(command: &DockCommand) -> Option<&'static str> {
         DockCommand::OpenBluetoothSettings => Some(BLUETOOTH_SETTINGS),
         DockCommand::OpenLocationSettings => Some(LOCATION_SETTINGS),
         _ => None,
-    }
+    };
+    settings.map(str::to_owned)
+}
+
+/// By its full path, so a program with the same name elsewhere is never opened instead.
+fn task_manager() -> Option<String> {
+    let windows = std::env::var_os("SystemRoot")?;
+    let path = Path::new(&windows).join("System32").join(TASK_MANAGER);
+    path.to_str().map(str::to_owned)
 }
 
 fn has_same_id(pinned: &AppSource, window: &AppSource) -> bool {
@@ -435,7 +483,9 @@ fn same_app(pinned: &AppSource, window: &AppSource) -> bool {
     match (&pinned.user_model_id, &window.user_model_id) {
         (Some(pinned), Some(window)) => pinned.eq_ignore_ascii_case(window),
         _ => match (&pinned.executable, &window.executable) {
-            (Some(pinned), Some(window)) => same_path(pinned, window),
+            (Some(pinned), Some(window)) => {
+                same_path(&without_version(pinned), &without_version(window))
+            }
             _ => false,
         },
     }
@@ -608,6 +658,32 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_of_another_version_matches_the_windows_of_this_one() {
+        let window = source(None, Some(r"C:\Chat\app-1.0.10\Chat.exe"));
+        for pinned in [r"C:\Chat\Chat.exe", r"C:\Chat\app-1.0.9\Chat.exe"] {
+            assert!(same_app(&source(None, Some(pinned)), &window), "{pinned}");
+        }
+        assert!(!same_app(
+            &source(None, Some(r"C:\Chat\app-1.0.10\Helper.exe")),
+            &window
+        ));
+    }
+
+    #[test]
+    fn pins_with_a_copy_keep_their_order() {
+        let mut dock = dock_with(&["a", "b"], &[]);
+        let [a, b] = <[String; 2]>::try_from(launches(&["a", "b"])).expect("two pins");
+        let copy = launches(&["kept"]).remove(0);
+        dock.accept(Loaded::KeptPins(
+            vec![(a.clone(), copy.clone())],
+            pinned_apps::resolve_all(&[b.clone(), copy.clone()]),
+        ));
+        assert_eq!(all_launches(&dock), [copy.clone(), b]);
+        assert_eq!(dock.take_moved_pins(), [(a, copy)]);
+        assert_eq!(dock.take_moved_pins().len(), 0);
+    }
+
+    #[test]
     fn two_app_ids_must_match_even_with_one_executable() {
         assert!(!same_app(
             &source(Some("Browser"), Some(r"C:\Apps\browser.exe")),
@@ -622,11 +698,13 @@ mod tests {
     #[test]
     fn band_menu_commands_open_task_manager_and_taskbar_settings() {
         assert_eq!(
-            system_target(&DockCommand::OpenTaskManager),
-            Some("taskmgr.exe")
+            system_target(&DockCommand::OpenTaskManager)
+                .map(|path| path.to_lowercase())
+                .filter(|path| path.ends_with(r"\system32\taskmgr.exe")),
+            task_manager().map(|path| path.to_lowercase())
         );
         assert_eq!(
-            system_target(&DockCommand::OpenTaskbarSettings),
+            system_target(&DockCommand::OpenTaskbarSettings).as_deref(),
             Some("ms-settings:taskbar")
         );
     }

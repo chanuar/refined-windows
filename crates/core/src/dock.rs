@@ -142,9 +142,14 @@ impl DockCommand {
 pub struct WindowOrder(Vec<WindowId>);
 
 impl WindowOrder {
-    pub fn arrange(&mut self, mut windows: Vec<DockWindow>) -> Vec<DockWindow> {
+    /// Windows that are away, on another desktop, keep their place for when they come back.
+    pub fn arrange(
+        &mut self,
+        mut windows: Vec<DockWindow>,
+        is_away: impl Fn(WindowId) -> bool,
+    ) -> Vec<DockWindow> {
         self.0
-            .retain(|known| windows.iter().any(|window| window.id == *known));
+            .retain(|known| windows.iter().any(|window| window.id == *known) || is_away(*known));
         for window in &windows {
             if !self.0.contains(&window.id) {
                 self.0.push(window.id);
@@ -455,18 +460,34 @@ mod tests {
     #[test]
     fn arrival_order_survives_z_order_changes() {
         let mut order = WindowOrder::default();
-        order.arrange(vec![window(1, "a"), window(2, "b")]);
-        let arranged = order.arrange(vec![window(3, "c"), window(2, "b"), window(1, "a")]);
+        order.arrange(vec![window(1, "a"), window(2, "b")], nothing_away);
+        let arranged = order.arrange(
+            vec![window(3, "c"), window(2, "b"), window(1, "a")],
+            nothing_away,
+        );
         let ids: Vec<u64> = arranged.iter().map(|window| window.id.0).collect();
         assert_eq!(ids, vec![1, 2, 3]);
     }
 
     #[test]
+    fn windows_on_another_desktop_keep_their_place() {
+        let mut order = WindowOrder::default();
+        order.arrange(vec![window(1, "a"), window(2, "b")], nothing_away);
+        order.arrange(vec![window(2, "b")], |away| away == WindowId(1));
+        let arranged = order.arrange(vec![window(2, "b"), window(1, "a")], nothing_away);
+        assert_eq!(arranged[0].id, WindowId(1));
+    }
+
+    const fn nothing_away(_: WindowId) -> bool {
+        false
+    }
+
+    #[test]
     fn closed_windows_leave_the_order() {
         let mut order = WindowOrder::default();
-        order.arrange(vec![window(1, "a"), window(2, "b")]);
-        order.arrange(vec![window(2, "b")]);
-        let arranged = order.arrange(vec![window(1, "a"), window(2, "b")]);
+        order.arrange(vec![window(1, "a"), window(2, "b")], nothing_away);
+        order.arrange(vec![window(2, "b")], nothing_away);
+        let arranged = order.arrange(vec![window(1, "a"), window(2, "b")], nothing_away);
         let ids: Vec<u64> = arranged.iter().map(|window| window.id.0).collect();
         assert_eq!(ids, vec![2, 1]);
     }

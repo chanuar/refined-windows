@@ -104,7 +104,9 @@ impl AppIcons {
             Loaded::AppName(..)
             | Loaded::Pins(_)
             | Loaded::ImportFailed
-            | Loaded::ImportedPins(..) => {}
+            | Loaded::ImportedPins(..)
+            | Loaded::KeptPins(..)
+            | Loaded::NewPin(_) => {}
         }
     }
 }

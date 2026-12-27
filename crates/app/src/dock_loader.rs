@@ -13,6 +13,7 @@ use crate::pinned_apps::{self, PinnedApp};
 pub(crate) enum Request {
     ImportPins,
     Pins(Vec<String>),
+    NewPin(AppSource),
     AppIcon(AppId, AppSource),
     AppName(AppId, AppSource),
     WindowIcon(WindowId),
@@ -22,6 +23,8 @@ pub(crate) enum Loaded {
     ImportFailed,
     ImportedPins(Vec<String>, Vec<PinnedApp>),
     Pins(Vec<PinnedApp>),
+    KeptPins(Vec<(String, String)>, Vec<PinnedApp>),
+    NewPin(Option<String>),
     AppIcon(AppId, Option<Artwork>),
     AppName(AppId, Option<String>),
     WindowIcon(WindowId, Option<Artwork>),
@@ -72,10 +75,25 @@ pub(crate) fn load(request: Request) -> Loaded {
             let Some(launches) = pinned_apps::windows_pins() else {
                 return Loaded::ImportFailed;
             };
+            let launches = pinned_apps::keep_shortcuts(&launches);
             let pinned = pinned_apps::resolve_all(&launches);
             Loaded::ImportedPins(launches, pinned)
         }
-        Request::Pins(launches) => Loaded::Pins(pinned_apps::resolve_all(&launches)),
+        Request::Pins(launches) => {
+            let kept = pinned_apps::keep_shortcuts(&launches);
+            let pinned = pinned_apps::resolve_all(&kept);
+            let moved: Vec<(String, String)> = launches
+                .into_iter()
+                .zip(kept)
+                .filter(|(before, after)| before != after)
+                .collect();
+            if moved.is_empty() {
+                Loaded::Pins(pinned)
+            } else {
+                Loaded::KeptPins(moved, pinned)
+            }
+        }
+        Request::NewPin(source) => Loaded::NewPin(pinned_apps::launch_of(&source)),
         Request::AppIcon(app, source) => Loaded::AppIcon(app, app_icons::load(&source)),
         Request::AppName(app, source) => Loaded::AppName(app, app_names::load(&source)),
         Request::WindowIcon(window) => Loaded::WindowIcon(window, app_icons::load_window(window)),
