@@ -1019,6 +1019,11 @@ impl State {
             .iter_mut()
             .chain(self.dock.as_mut())
             .chain(self.status.as_mut())
+            .chain(
+                self.secondaries
+                    .iter_mut()
+                    .flat_map(SecondaryBand::pills_mut),
+            )
         {
             pill.invalidate();
         }
