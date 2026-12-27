@@ -137,18 +137,52 @@ impl WindowOrder {
     }
 }
 
-pub fn split_by_monitor(
-    windows: Vec<(Option<Rect>, DockWindow)>,
-    monitors: &[Rect],
-) -> Vec<Vec<DockWindow>> {
-    let mut docks = vec![Vec::new(); monitors.len().max(1)];
-    for (monitor, window) in windows {
-        let dock = monitor
-            .and_then(|monitor| monitors.iter().position(|docked| *docked == monitor))
-            .unwrap_or(0);
-        docks[dock].push(window);
+/// Where Windows shows an open app when there are several taskbars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppSpread {
+    EveryTaskbar,
+    MainAndItsOwn,
+    OnlyItsOwn,
+}
+
+impl AppSpread {
+    #[must_use]
+    pub const fn from_windows_setting(mode: Option<u32>) -> Self {
+        match mode {
+            Some(1) => Self::MainAndItsOwn,
+            Some(2) => Self::OnlyItsOwn,
+            _ => Self::EveryTaskbar,
+        }
     }
-    docks
+
+    const fn shows_in(self, dock: usize, own: usize) -> bool {
+        match self {
+            Self::EveryTaskbar => true,
+            Self::MainAndItsOwn => dock == 0 || dock == own,
+            Self::OnlyItsOwn => dock == own,
+        }
+    }
+}
+
+pub fn split_by_monitor(
+    windows: &[(Option<Rect>, DockWindow)],
+    monitors: &[Rect],
+    spread: AppSpread,
+) -> Vec<Vec<DockWindow>> {
+    let own_dock = |monitor: Option<Rect>| {
+        monitor
+            .and_then(|monitor| monitors.iter().position(|docked| *docked == monitor))
+            .unwrap_or_default()
+    };
+    (0..monitors.len().max(1))
+        .map(|dock| {
+            windows
+                .iter()
+                .filter(|(monitor, _)| spread.shows_in(dock, own_dock(*monitor)))
+                .map(|(_, window)| window.clone())
+                .collect()
+        })
+        .collect()
 }
 
 pub fn dock_items(
@@ -435,12 +469,13 @@ mod tests {
     #[test]
     fn each_window_goes_to_the_dock_of_its_monitor() {
         let docks = split_by_monitor(
-            vec![
+            &[
                 (Some(LEFT), window(1, "a")),
                 (Some(PRIMARY), window(2, "b")),
                 (Some(LEFT), window(3, "c")),
             ],
             &[PRIMARY, LEFT],
+            AppSpread::OnlyItsOwn,
         );
         assert_eq!(docks.len(), 2);
         assert_eq!(ids(&docks[0]), vec![2]);
@@ -448,14 +483,34 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_setting_decides_which_docks_show_a_window() {
+        let windows = [
+            (Some(PRIMARY), window(1, "a")),
+            (Some(LEFT), window(2, "b")),
+        ];
+        let shown = |mode| -> Vec<Vec<u64>> {
+            let spread = AppSpread::from_windows_setting(mode);
+            split_by_monitor(&windows, &[PRIMARY, LEFT], spread)
+                .iter()
+                .map(|dock| ids(dock))
+                .collect()
+        };
+        assert_eq!(shown(None), [[1, 2], [1, 2]]);
+        assert_eq!(shown(Some(0)), shown(None));
+        assert_eq!(shown(Some(1)), [vec![1, 2], vec![2]]);
+        assert_eq!(shown(Some(2)), [[1], [2]]);
+    }
+
+    #[test]
     fn windows_on_a_monitor_without_a_dock_go_to_the_primary_dock() {
         let docks = split_by_monitor(
-            vec![
+            &[
                 (Some(RIGHT), window(1, "a")),
                 (None, window(2, "b")),
                 (Some(LEFT), window(3, "c")),
             ],
             &[PRIMARY, LEFT],
+            AppSpread::OnlyItsOwn,
         );
         assert_eq!(ids(&docks[0]), vec![1, 2]);
         assert_eq!(ids(&docks[1]), vec![3]);
@@ -464,8 +519,9 @@ mod tests {
     #[test]
     fn without_known_monitors_one_dock_holds_every_window() {
         let docks = split_by_monitor(
-            vec![(Some(LEFT), window(1, "a")), (None, window(2, "b"))],
+            &[(Some(LEFT), window(1, "a")), (None, window(2, "b"))],
             &[],
+            AppSpread::OnlyItsOwn,
         );
         assert_eq!(docks.len(), 1);
         assert_eq!(ids(&docks[0]), vec![1, 2]);
@@ -473,7 +529,11 @@ mod tests {
 
     #[test]
     fn a_dock_with_no_windows_on_its_monitor_stays_empty() {
-        let docks = split_by_monitor(vec![(Some(PRIMARY), window(1, "a"))], &[PRIMARY, LEFT]);
+        let docks = split_by_monitor(
+            &[(Some(PRIMARY), window(1, "a"))],
+            &[PRIMARY, LEFT],
+            AppSpread::OnlyItsOwn,
+        );
         assert_eq!(ids(&docks[0]), vec![1]);
         assert_eq!(ids(&docks[1]), Vec::<u64>::new());
     }

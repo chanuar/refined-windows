@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use refined_windows_core::dock::AppSpread;
 use refined_windows_core::tray::TrayGesture;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -27,7 +28,6 @@ const SECONDARY_TASKBAR: PCWSTR = w!("Shell_SecondaryTrayWnd");
 const HIDDEN_ICONS_WINDOW: PCWSTR = w!("TopLevelWindowForOverflowXamlIsland");
 const XAML_BRIDGE: PCWSTR = w!("Windows.UI.Composition.DesktopWindowContentBridge");
 const TASKBAR_SETTINGS: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
-const ONLY_WHERE_THE_WINDOW_IS: u32 = 2;
 const OVERLAY_ID: &str = "OverlayIcon";
 const SYSTEM_BUTTON_ID: &str = "SystemTrayIcon";
 const START_ID: &str = "StartButton";
@@ -355,13 +355,13 @@ pub(crate) fn responsive_taskbar() -> Option<HWND> {
 }
 
 fn split_taskbars() -> Vec<HWND> {
-    if !apps_show_only_on_their_monitor() {
+    if app_spread() != AppSpread::OnlyItsOwn {
         return Vec::new();
     }
     secondary_taskbars().filter_map(xaml_bridge).collect()
 }
 
-fn apps_show_only_on_their_monitor() -> bool {
+pub(crate) fn app_spread() -> AppSpread {
     let mut mode = 0u32;
     let mut size = u32::try_from(size_of::<u32>()).unwrap_or_default();
     // SAFETY: the names are static and `mode` is writable for `size` bytes.
@@ -376,7 +376,7 @@ fn apps_show_only_on_their_monitor() -> bool {
             Some(&raw mut size),
         )
     };
-    read == ERROR_SUCCESS && mode == ONLY_WHERE_THE_WINDOW_IS
+    AppSpread::from_windows_setting((read == ERROR_SUCCESS).then_some(mode))
 }
 
 fn secondary_taskbars() -> impl Iterator<Item = HWND> {
