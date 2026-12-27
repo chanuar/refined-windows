@@ -72,6 +72,7 @@ struct GitHubAnswer {
     client: Option<Client>,
     asked_at: Timestamp,
     outcome: Result<GitHubSnapshot, Cause>,
+    account: Option<String>,
 }
 
 struct Queries {
@@ -297,7 +298,7 @@ impl Worker {
     fn run(mut self, stop: &OwnedHandle, timer: &OwnedHandle) {
         let now = SystemClock.now();
         self.send_cached();
-        self.check_github_account();
+        self.run_job(Job::GitHubAccount);
         self.schedule_first_runs(now);
         loop {
             for answer in self.queries.take_answers() {
@@ -398,10 +399,13 @@ impl Worker {
         let (Some(account), Some(reading)) = (account, &self.cache.github) else {
             return;
         };
-        if !reading.value.login.eq_ignore_ascii_case(account) {
-            self.cache.github = None;
+        let known = self.cache.github_account.as_ref();
+        if !known
+            .unwrap_or(&reading.value.login)
+            .eq_ignore_ascii_case(account)
+        {
+            self.forget_github();
             self.github_confirmed = false;
-            self.save_cache();
             self.outbox.send(Update::GitHubAccountChanged);
         } else if !self.github_confirmed {
             self.github_confirmed = true;
@@ -410,6 +414,12 @@ impl Worker {
                 self.fail(Source::GitHub, cause);
             }
         }
+    }
+
+    fn forget_github(&mut self) {
+        self.cache.github = None;
+        self.cache.github_account = None;
+        self.save_cache();
     }
 
     fn schedule_first_runs(&mut self, now: Timestamp) {
@@ -531,6 +541,13 @@ impl Worker {
         }
         if github && !self.github_wanted {
             self.scheduler.run_soon(Job::GitHub, now);
+            if !self.github_confirmed {
+                self.check_github_account();
+            }
+        }
+        if !limits {
+            self.sessions = None;
+            self.session_read_at = None;
         }
         self.limits_wanted = limits;
         self.github_wanted = github;
@@ -596,8 +613,14 @@ impl Worker {
             return;
         }
         let client = self.github.take();
+        let known = self
+            .cache
+            .github
+            .as_ref()
+            .map(|reading| reading.value.login.clone())
+            .zip(self.cache.github_account.clone());
         self.queries.start(Job::GitHub, move || {
-            Answer::GitHub(ask_github(client, SystemClock.now()))
+            Answer::GitHub(ask_github(client, SystemClock.now(), known))
         });
     }
 
@@ -609,6 +632,7 @@ impl Worker {
                     .set_interval(Job::GitHub, GITHUB_EVERY, SystemClock.now());
                 let reading = Reading::new(snapshot, answer.asked_at);
                 self.cache.github = Some(reading.clone());
+                self.cache.github_account = answer.account;
                 self.github_confirmed = true;
                 self.github_failure = None;
                 self.save_cache();
@@ -617,13 +641,13 @@ impl Worker {
             Err(cause) => {
                 let every = match cause {
                     Cause::NotInstalled => MISSING_TOOL_EVERY,
-                    Cause::Offline => GITHUB_RETRY_OFFLINE,
+                    Cause::Offline | Cause::Unreachable => GITHUB_RETRY_OFFLINE,
                     _ => GITHUB_EVERY,
                 };
                 self.scheduler
                     .reschedule(Job::GitHub, every, SystemClock.now());
-                if cause == Cause::NotSignedIn && self.cache.github.take().is_some() {
-                    self.save_cache();
+                if cause == Cause::NotSignedIn && self.cache.github.is_some() {
+                    self.forget_github();
                 }
                 self.github_failure = Some(cause);
                 self.fail(Source::GitHub, cause);
@@ -716,22 +740,34 @@ impl Worker {
     }
 }
 
-fn ask_github(client: Option<Client>, asked_at: Timestamp) -> GitHubAnswer {
+/// `known` pairs the account of the last data with the name `gh` has for it.
+fn ask_github(
+    client: Option<Client>,
+    asked_at: Timestamp,
+    known: Option<(String, String)>,
+) -> GitHubAnswer {
     let client = client.or_else(|| {
         WinHttpTransport::new()
             .ok()
             .map(|transport| GitHubClient::new(transport, GhCli))
     });
-    let outcome = client.as_ref().map_or(Err(Cause::Offline), |client| {
+    let outcome = client.as_ref().map_or(Err(Cause::Unreachable), |client| {
         client
             .fetch(asked_at, calendar_date(asked_at))
             .map(|fetched| fetched.snapshot)
             .map_err(|error: FetchError| Cause::from(&error))
     });
+    let account = outcome.as_ref().ok().and_then(|snapshot| {
+        known
+            .filter(|(login, _)| *login == snapshot.login)
+            .map(|(_, account)| account)
+            .or_else(|| GhCli.account())
+    });
     GitHubAnswer {
         client,
         asked_at,
         outcome,
+        account,
     }
 }
 
@@ -834,6 +870,7 @@ mod tests {
             client: None,
             asked_at: at(NOW),
             outcome: Err(cause),
+            account: None,
         }
     }
 

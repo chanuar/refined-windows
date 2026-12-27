@@ -1833,8 +1833,8 @@ fn failure_list(
 
 const fn none_in_recent_repositories(locale: Locale) -> &'static str {
     locale.pick(
-        "Ninguna en 7 días en tus repos recientes",
-        "None in 7 days in your recent repositories",
+        "Ninguna en los últimos commits",
+        "None in the latest commits",
     )
 }
 
@@ -1875,7 +1875,11 @@ fn run_meta(run: &WorkflowRun, now: Timestamp, locale: Locale) -> String {
         RunConclusion::InProgress => locale.pick("en curso", "in progress"),
         RunConclusion::Other => locale.pick("terminada", "finished"),
     };
-    let job = run.failed_job.as_ref().map_or_else(String::new, |job| {
+    let failed_job = run
+        .failed_job
+        .as_ref()
+        .filter(|_| run.conclusion == RunConclusion::Failure);
+    let job = failed_job.map_or_else(String::new, |job| {
         format!(" {} {job}", locale.pick("en", "in"))
     });
     format!("{} · {outcome}{job} {when}", run.repository)

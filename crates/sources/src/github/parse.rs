@@ -14,7 +14,7 @@ use super::model::{
 
 const TOP_REPOSITORY_COUNT: usize = 5;
 const FAILED_RUN_LIMIT: usize = 20;
-const RATE_LIMITED_ERROR_TYPE: &str = "RATE_LIMITED";
+const RATE_LIMIT_ERROR_TYPES: [&str; 2] = ["RATE_LIMITED", "RATE_LIMIT"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphQlError {
@@ -24,7 +24,9 @@ pub struct GraphQlError {
 
 impl GraphQlError {
     pub fn is_rate_limit(&self) -> bool {
-        self.kind.as_deref() == Some(RATE_LIMITED_ERROR_TYPE)
+        self.kind
+            .as_deref()
+            .is_some_and(|kind| RATE_LIMIT_ERROR_TYPES.contains(&kind))
     }
 }
 

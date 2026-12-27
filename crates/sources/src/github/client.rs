@@ -40,8 +40,16 @@ impl HttpResponse {
     }
 
     fn is_rate_limited(&self) -> bool {
-        let exhausted = self.rate_limit().is_some_and(|limit| limit.remaining == 0);
-        self.status == TOO_MANY_REQUESTS || (self.status == FORBIDDEN && exhausted)
+        let exhausted = self.rate_limit_remaining.as_deref().map(str::trim) == Some("0");
+        self.status == TOO_MANY_REQUESTS
+            || (self.status == FORBIDDEN && (exhausted || self.mentions_rate_limit()))
+    }
+
+    /// GitHub also limits quick bursts, and then says so only in the text.
+    fn mentions_rate_limit(&self) -> bool {
+        String::from_utf8_lossy(&self.body)
+            .to_lowercase()
+            .contains("rate limit")
     }
 
     const fn is_success(&self) -> bool {
@@ -58,13 +66,26 @@ pub struct RateLimit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportError {
     message: String,
+    is_offline: bool,
 }
 
 impl TransportError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            is_offline: false,
         }
+    }
+
+    pub fn offline(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            is_offline: true,
+        }
+    }
+
+    pub const fn is_offline(&self) -> bool {
+        self.is_offline
     }
 }
 
@@ -350,6 +371,15 @@ mod tests {
             error,
             FetchError::RateLimited { resets_at: Some(at) } if at == Timestamp::from_unix_seconds(RESET)
         ));
+    }
+
+    #[test]
+    fn a_403_that_speaks_of_a_rate_limit_is_rate_limited() {
+        let burst = r#"{"message":"You have exceeded a secondary rate limit."}"#;
+        let transport = FakeTransport::answering(vec![response(403, burst)]);
+        let tokens = CountingTokens::default();
+        let error = fetch_with(&transport, &tokens).unwrap_err();
+        assert!(matches!(error, FetchError::RateLimited { .. }));
     }
 
     #[test]

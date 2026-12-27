@@ -71,7 +71,11 @@ fn http_response(raw: RawResponse) -> HttpResponse {
 }
 
 fn transport_error(error: &NetError) -> TransportError {
-    TransportError::new(error.to_string())
+    if error.is_offline() {
+        TransportError::offline(error.to_string())
+    } else {
+        TransportError::new(error.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -127,6 +131,20 @@ mod tests {
         assert_eq!(response.status, 502);
         assert_eq!(response.rate_limit_remaining, None);
         assert_eq!(response.rate_limit_reset, None);
+    }
+
+    #[test]
+    fn only_a_server_out_of_reach_means_no_connection() {
+        let failed = |code| {
+            transport_error(&NetError::Win32 {
+                step: Step::SendRequest,
+                code,
+            })
+        };
+        assert!(failed(12007).is_offline());
+        assert!(failed(12029).is_offline());
+        assert!(!failed(12175).is_offline());
+        assert!(!transport_error(&NetError::ResponseTooLarge { limit: 1 }).is_offline());
     }
 
     #[test]

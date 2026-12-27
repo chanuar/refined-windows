@@ -12,6 +12,7 @@ pub(crate) enum Cause {
     DidNotStart,
     NoAnswer,
     Offline,
+    Unreachable,
     RateLimited,
     Refused,
     Unreadable,
@@ -38,7 +39,7 @@ impl Cause {
             Self::DidNotStart => {
                 locale.pick("No se ha podido abrir Codex", "Codex could not be opened")
             }
-            Self::NoAnswer | Self::Offline => {
+            Self::NoAnswer | Self::Offline | Self::Unreachable => {
                 locale.pick("Codex no ha respondido", "Codex did not answer")
             }
             Self::RateLimited | Self::Refused => locale.pick(
@@ -68,7 +69,7 @@ impl Cause {
                 "No se ha podido abrir Claude Code",
                 "Claude Code could not be opened",
             ),
-            Self::NoAnswer | Self::Offline => {
+            Self::NoAnswer | Self::Offline | Self::Unreachable => {
                 locale.pick("Claude Code no ha respondido", "Claude Code did not answer")
             }
             Self::RateLimited | Self::Refused => locale.pick(
@@ -108,6 +109,10 @@ impl Cause {
                 "GitHub CLI (gh) did not answer",
             ),
             Self::Offline => locale.pick("sin conexión", "offline"),
+            Self::Unreachable => locale.pick(
+                "no se ha podido conectar con GitHub",
+                "could not connect to GitHub",
+            ),
             Self::RateLimited => locale.pick(
                 "límite de consultas a GitHub alcanzado",
                 "GitHub request limit reached",
@@ -162,7 +167,8 @@ impl From<&FetchError> for Cause {
             }
             FetchError::Token(TokenError::CouldNotRunGh(_)) => Self::DidNotStart,
             FetchError::Token(TokenError::TimedOut(_)) => Self::NoAnswer,
-            FetchError::Transport(_) => Self::Offline,
+            FetchError::Transport(error) if error.is_offline() => Self::Offline,
+            FetchError::Transport(_) => Self::Unreachable,
             FetchError::RateLimited { .. } => Self::RateLimited,
             FetchError::HttpStatus(_) | FetchError::Response(ParseError::GraphQl { .. }) => {
                 Self::Refused
@@ -184,7 +190,9 @@ mod tests {
     #[test]
     fn a_signed_out_gh_is_not_a_lost_connection() {
         let signed_out = Cause::from(&FetchError::Token(TokenError::NotLoggedIn));
-        let offline = Cause::from(&FetchError::Transport(TransportError::new("no route")));
+        let offline = Cause::from(&FetchError::Transport(TransportError::offline("no route")));
+        let closed = Cause::from(&FetchError::Transport(TransportError::new("closed")));
+        assert_eq!(closed, Cause::Unreachable);
         assert_eq!(
             signed_out.text(Source::GitHub, SPANISH),
             "inicia sesión con gh auth login"
