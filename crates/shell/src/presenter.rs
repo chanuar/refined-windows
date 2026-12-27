@@ -13,7 +13,7 @@ pub struct PillView {
 #[derive(Debug, Clone, Copy)]
 pub struct WindowNames {
     pub settings: &'static str,
-    pub notifications: &'static str,
+    pub clock: &'static str,
     pub tray: &'static str,
     pub sound: &'static str,
     pub connections: &'static str,
@@ -36,9 +36,13 @@ pub trait Presenter {
         None
     }
 
-    fn notifications(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
+    /// `room` is the height there is above the bar.
+    fn clock_panel(&mut self, _metrics: &dyn TextMetrics, _room: f32) -> Option<Scene> {
         None
     }
+
+    /// The keyboard moved to something of the open panel, which may be out of sight.
+    fn focused(&mut self, _action: &Action) {}
 
     fn tray(&mut self, _metrics: &dyn TextMetrics) -> Option<Scene> {
         None

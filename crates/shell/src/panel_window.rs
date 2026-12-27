@@ -64,7 +64,7 @@ pub(crate) enum PanelContent {
     Settings { above: PanelSpot },
     DockMenu,
     BandMenu,
-    Notifications,
+    Clock,
     Tray,
     Sound,
     Connections,
@@ -75,7 +75,7 @@ impl PanelContent {
         match self {
             Self::Pill(_)
             | Self::Settings { .. }
-            | Self::Notifications
+            | Self::Clock
             | Self::Tray
             | Self::Sound
             | Self::Connections => PANEL_CORNER_DIPS,
@@ -335,7 +335,8 @@ impl PanelWindow {
     }
 
     fn area_of(&self, hit: Option<usize>) -> Option<Area> {
-        Some(self.scene.hits.get(hit?)?.area)
+        let area = self.scene.hits.get(hit?)?.area;
+        (area.height > 0.0).then_some(area)
     }
 
     pub(crate) fn click(&self, client: (i32, i32)) -> Click {
@@ -351,6 +352,10 @@ impl PanelWindow {
         } else {
             Click::Outside
         }
+    }
+
+    pub(crate) fn wheel(&self, client: (i32, i32), notches: i32) -> Option<Action> {
+        self.scene.wheel(self.to_scene(client), notches).cloned()
     }
 
     pub(crate) fn sent(&self, wparam: WPARAM) -> bool {
@@ -431,6 +436,12 @@ pub(crate) enum Click {
     Action(Action),
     Nothing,
     Outside,
+}
+
+pub(crate) fn room_for_panels(glass: &Glass, anchor: &Anchor) -> f32 {
+    let dpi = glass.enlarged_for_reading(Dpi::new(anchor.dpi)).value();
+    let above = room_above(anchor.band).map_or(f32::MAX, to_f32);
+    above / scale_of(dpi) - GAP_ABOVE_BAND_DIPS - EDGE_DIPS
 }
 
 fn fitting_dpi(glass: &Glass, size: Size, anchor: &Anchor) -> u32 {

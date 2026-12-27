@@ -242,6 +242,43 @@ pub(crate) const fn weekday_short_name(weekday: Weekday, locale: Locale) -> &'st
     }
 }
 
+pub(crate) const fn weekday_initial(weekday: Weekday, locale: Locale) -> &'static str {
+    match weekday {
+        Weekday::Monday => locale.pick("L", "Mo"),
+        Weekday::Tuesday => locale.pick("M", "Tu"),
+        Weekday::Wednesday => locale.pick("X", "We"),
+        Weekday::Thursday => locale.pick("J", "Th"),
+        Weekday::Friday => locale.pick("V", "Fr"),
+        Weekday::Saturday => locale.pick("S", "Sa"),
+        Weekday::Sunday => locale.pick("D", "Su"),
+    }
+}
+
+pub(crate) fn long_date(local: LocalDateTime, locale: Locale) -> String {
+    let weekday = weekday_name(local.weekday(), locale);
+    let day = local.day();
+    let month = month_name(local.month(), locale);
+    match locale.language {
+        Language::Spanish => format!("{}, {day} de {month}", capitalized(weekday)),
+        Language::English => format!("{weekday}, {month} {day}"),
+    }
+}
+
+pub(crate) fn month_and_year(month: u8, year: i32, locale: Locale) -> String {
+    let month = month_name(month, locale);
+    match locale.language {
+        Language::Spanish => format!("{} de {year}", capitalized(month)),
+        Language::English => format!("{month} {year}"),
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters
+        .next()
+        .map_or_default(|first| first.to_uppercase().chain(characters).collect())
+}
+
 pub(crate) fn weekday_name(weekday: Weekday, locale: Locale) -> &'static str {
     match weekday {
         Weekday::Monday => locale.pick("lunes", "Monday"),
@@ -722,6 +759,15 @@ mod tests {
                 "domingo"
             ]
         );
+    }
+
+    #[test]
+    fn the_calendar_is_titled_in_each_language() {
+        let local = at(2026, 12, 27, 16, 3);
+        assert_eq!(long_date(local, SPANISH), "Domingo, 27 de diciembre");
+        assert_eq!(long_date(local, ENGLISH), "Sunday, December 27");
+        assert_eq!(month_and_year(1, 2027, SPANISH), "Enero de 2027");
+        assert_eq!(month_and_year(1, 2027, ENGLISH), "January 2027");
     }
 
     #[test]

@@ -1,4 +1,3 @@
-use refined_windows_core::dock::DockCommand;
 use refined_windows_core::notifications::count_label;
 use refined_windows_core::scene::{
     Action, Area, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
@@ -172,7 +171,7 @@ fn push_clock(
         scene,
         Area::new(start, 0.0, scene.size.width - start, PILL_HEIGHT),
         format!("{}, {}", lines[0].0, lines[1].0),
-        Action::Dock(DockCommand::OpenNotifications),
+        Action::ShowCalendar,
     );
     let block = sizes.iter().map(|size| size.height).sum::<f32>();
     let mut top = (PILL_HEIGHT - block) / 2.0;
@@ -317,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn the_network_opens_quick_settings_and_the_clock_opens_notifications() {
+    fn the_network_opens_the_connections_and_the_clock_opens_the_calendar() {
         let scene = status_scene(
             &reading(Network::Wired, None),
             &Palette::dark(),
@@ -333,14 +332,11 @@ mod tests {
                 .map(|hit| hit.action.clone())
         };
         assert_eq!(at(12.0), Some(Action::ShowConnections));
-        assert_eq!(
-            at(scene.size.width - 12.0),
-            Some(Action::Dock(DockCommand::OpenNotifications))
-        );
+        assert_eq!(at(scene.size.width - 12.0), Some(Action::ShowCalendar));
     }
 
     #[test]
-    fn the_count_opens_our_panel_and_the_clock_still_opens_the_one_from_windows() {
+    fn the_count_appears_with_the_notifications_and_can_be_clicked() {
         let scene_with = |notifications| {
             status_scene(
                 &StatusReading {
@@ -372,10 +368,7 @@ mod tests {
             at(count.area.left + count.area.width / 2.0),
             Some(Action::ShowNotifications)
         );
-        assert_eq!(
-            at(with.size.width - 12.0),
-            Some(Action::Dock(DockCommand::OpenNotifications))
-        );
+        assert_eq!(at(with.size.width - 12.0), Some(Action::ShowCalendar));
         assert!(
             !without
                 .hits

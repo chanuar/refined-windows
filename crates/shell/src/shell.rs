@@ -67,7 +67,7 @@ use crate::glass::{Glass, PillShape, STANDARD_DPI};
 use crate::launch::launch_in_browser;
 use crate::notifier::{Notifier, WM_WAKE};
 use crate::panel_visual::animations_enabled;
-use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow};
+use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow, room_for_panels};
 use crate::pill_window::PillWindow;
 use crate::presenter::{PillView, Pills, Presenter};
 use crate::preview_window::{FadeStep, PreviewWindow};
@@ -1254,7 +1254,7 @@ impl State {
             Action::OpenSettings => self.open_settings_at_band_click(),
             Action::ShowPill(pill) => self.show_pill_panel(*pill),
             Action::DismissCard | Action::Slide(_) => {}
-            Action::ShowNotifications => self.toggle(PanelContent::Notifications),
+            Action::ShowNotifications | Action::ShowCalendar => self.toggle(PanelContent::Clock),
             Action::ShowTray => self.toggle(PanelContent::Tray),
             Action::ShowSound => self.toggle(PanelContent::Sound),
             Action::ShowConnections => self.toggle(PanelContent::Connections),
@@ -1265,7 +1265,7 @@ impl State {
             }
             Action::Tray(_) => self.act_on_tray(action),
             Action::Notifications(command) => {
-                if matches!(command, NotificationCommand::OpenApp(_)) {
+                if matches!(command, NotificationCommand::Open(_)) {
                     self.close_panel();
                 }
                 self.presenter.act(action);
@@ -1273,7 +1273,7 @@ impl State {
                 self.refresh_status();
             }
             Action::Dock(_) => self.act_on_dock(action),
-            Action::Media(_) | Action::Connections(_) => {
+            Action::Media(_) | Action::Connections(_) | Action::ClockPanel(_) => {
                 self.presenter.act(action);
                 self.refresh_panel();
             }
@@ -1357,10 +1357,11 @@ impl State {
                     .or_else(|| self.panel.as_ref().map(|panel| panel.anchor))?,
                 self.presenter.settings(self.glass.text())?,
             )),
-            PanelContent::Notifications => Some((
-                self.status_anchor()?,
-                self.presenter.notifications(self.glass.text())?,
-            )),
+            PanelContent::Clock => {
+                let anchor = self.status_anchor()?;
+                let room = room_for_panels(&self.glass, &anchor);
+                Some((anchor, self.presenter.clock_panel(self.glass.text(), room)?))
+            }
             PanelContent::Tray => Some((
                 self.status_anchor()?,
                 self.presenter.tray(self.glass.text())?,
@@ -1436,7 +1437,7 @@ impl State {
                 PanelContent::Settings { .. }
                 | PanelContent::DockMenu
                 | PanelContent::BandMenu
-                | PanelContent::Notifications
+                | PanelContent::Clock
                 | PanelContent::Tray
                 | PanelContent::Sound
                 | PanelContent::Connections => None,
@@ -1465,7 +1466,7 @@ impl State {
             PanelContent::Settings { .. } => names.settings,
             PanelContent::DockMenu => names.dock_menu,
             PanelContent::BandMenu => names.band_menu,
-            PanelContent::Notifications => names.notifications,
+            PanelContent::Clock => names.clock,
             PanelContent::Tray => names.tray,
             PanelContent::Sound => names.sound,
             PanelContent::Connections => names.connections,

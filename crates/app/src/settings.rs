@@ -20,6 +20,7 @@ pub(crate) struct Settings {
     pub(crate) own_taskbar: bool,
     pub(crate) taskbar_islands: bool,
     pub(crate) count_notifications: bool,
+    pub(crate) show_calendar: bool,
     pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
@@ -35,6 +36,7 @@ impl Default for Settings {
             own_taskbar: true,
             taskbar_islands: false,
             count_notifications: false,
+            show_calendar: true,
             language: LanguageChoice::default(),
             hotkey: Hotkey::DEFAULT.to_string(),
             hidden_pills: Vec::new(),
@@ -106,12 +108,13 @@ impl Settings {
                 format!("pinned_apps = [{}]\n{pending}", pinned.join(", "))
             });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
             self.taskbar_islands,
             self.count_notifications,
+            self.show_calendar,
             quoted(self.language.id()),
             quoted(&self.hotkey),
             hidden.join(", ")
@@ -156,6 +159,7 @@ impl Settings {
             "count_notifications",
             &mut settings.count_notifications,
         );
+        read_flag(table, "show_calendar", &mut settings.show_calendar);
         if let Some(language) = table.get("language").and_then(language_choice) {
             settings.language = language;
         }
@@ -223,6 +227,7 @@ fn has_unusable_values(table: &Table) -> bool {
         "own_taskbar",
         "taskbar_islands",
         "count_notifications",
+        "show_calendar",
         "windows_pins_pending",
     ];
     let lists = ["hidden_pills", "pinned_apps"];
@@ -326,6 +331,7 @@ mod tests {
             own_taskbar: false,
             taskbar_islands: true,
             count_notifications: true,
+            show_calendar: false,
             language: LanguageChoice::English,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
             hidden_pills: Vec::new(),
