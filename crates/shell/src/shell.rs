@@ -28,7 +28,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, FindWindowW, GetWindowThreadProcessId,
     KillTimer, OBJID_WINDOW, PostMessageW, PostQuitMessage, RegisterShellHookWindow,
     RegisterWindowMessageW, SetTimer, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_HOTKEY, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -1059,6 +1060,11 @@ impl State {
             self.repaint_in_new_colors();
         }
         previous.is_some()
+    }
+
+    fn clock_changed(&mut self) {
+        self.presenter.clock_changed();
+        self.wake();
     }
 
     fn repaint_in_new_colors(&mut self) {
@@ -2173,6 +2179,10 @@ extern "system" fn control_proc(
         }
         WM_SETTINGCHANGE => {
             schedule_relayout(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMECHANGE => {
+            with_state(State::clock_changed);
             LRESULT(0)
         }
         WM_APPBAR | WM_EDGE_TOUCHED | WM_TASKBAR_MOVED => {

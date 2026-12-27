@@ -954,6 +954,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         ))
     }
 
+    fn clock_changed(&mut self) {
+        if let Some(demand) = &self.demand {
+            demand.clock_changed();
+        }
+    }
+
     fn act(&mut self, action: &Action) {
         if let Action::Dock(command) = action {
             match command {
