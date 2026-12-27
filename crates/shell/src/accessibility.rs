@@ -8,12 +8,13 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple, StructureChangeType_ChildrenInvalidated,
-    UIA_AutomationFocusChangedEventId, UIA_PROPERTY_ID, UIA_RangeValueValuePropertyId,
-    UIA_ToggleToggleStatePropertyId, UiaClientsAreListening, UiaRaiseAutomationEvent,
-    UiaRaiseAutomationPropertyChangedEvent, UiaRaiseStructureChangedEvent,
+    UIA_AutomationFocusChangedEventId, UIA_NamePropertyId, UIA_PROPERTY_ID,
+    UIA_RangeValueValuePropertyId, UIA_ToggleToggleStatePropertyId, UiaClientsAreListening,
+    UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent, UiaRaiseStructureChangedEvent,
     UiaReturnRawElementProvider, UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_GETOBJECT};
+use windows::core::BSTR;
 
 use refined_windows_core::accessibility::{Element, Role, elements};
 use refined_windows_core::scene::{Action, Scene};
@@ -110,8 +111,11 @@ impl Accessible {
         Self(described)
     }
 
-    pub(crate) fn set_name(&self, name: &str) {
-        name.clone_into(&mut self.0.snapshot().name);
+    pub(crate) fn set_name(&self, name: &str) -> bool {
+        let mut snapshot = self.0.snapshot();
+        let changed = snapshot.name != name;
+        name.clone_into(&mut snapshot.name);
+        changed
     }
 
     pub(crate) fn set_switch_name(&self, name: &'static str) {
@@ -185,10 +189,13 @@ impl Accessible {
             return;
         }
         for (index, (before, after)) in before.iter().zip(after).enumerate() {
-            let Some((property, old, new)) = changed_value(before.role, after.role) else {
-                continue;
-            };
-            if let Some(element) = ElementProvider::at(&self.0, index) {
+            let changes = changed_value(before.role, after.role)
+                .into_iter()
+                .chain(changed_name(&before.name, &after.name));
+            for (property, old, new) in changes {
+                let Some(element) = ElementProvider::at(&self.0, index) else {
+                    continue;
+                };
                 // SAFETY: `element` is a live provider and the values outlive the call.
                 let _raised = unsafe {
                     UiaRaiseAutomationPropertyChangedEvent(&element, property, &old, &new)
@@ -196,6 +203,16 @@ impl Accessible {
             }
         }
     }
+}
+
+fn changed_name(before: &str, after: &str) -> Option<(UIA_PROPERTY_ID, VARIANT, VARIANT)> {
+    (before != after).then(|| {
+        (
+            UIA_NamePropertyId,
+            BSTR::from(before).into(),
+            BSTR::from(after).into(),
+        )
+    })
 }
 
 fn changed_value(before: Role, after: Role) -> Option<(UIA_PROPERTY_ID, VARIANT, VARIANT)> {

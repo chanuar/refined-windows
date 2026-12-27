@@ -4,6 +4,7 @@ use windows::Win32::Graphics::Gdi::{
     ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, ReleaseCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
@@ -105,6 +106,10 @@ pub(crate) fn has_capture(window: HWND) -> bool {
     // SAFETY: GetCapture has no preconditions and may return a null handle.
     let captured = unsafe { GetCapture() };
     captured == window
+}
+
+pub(crate) fn left_button_down(keys: WPARAM) -> bool {
+    u32::try_from(keys.0).is_ok_and(|keys| keys & MK_LBUTTON.0 != 0)
 }
 
 pub(crate) fn release_capture(window: HWND) {

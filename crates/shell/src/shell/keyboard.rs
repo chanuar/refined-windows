@@ -1,7 +1,7 @@
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_APPS, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
-    VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    VIRTUAL_KEY, VK_APPS, VK_DOWN, VK_END, VK_ESCAPE, VK_F4, VK_F10, VK_HOME, VK_LEFT, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 
 use refined_windows_core::focus::FocusStep;
@@ -23,6 +23,10 @@ impl State {
         let key = u16::try_from(pressed.0 & 0xFFFF).unwrap_or_default();
         let modifiers =
             Modifiers::from_bits(u8::try_from((pressed.0 >> 16) & 0xFF).unwrap_or_default());
+        if key == VK_F4.0 && modifiers.contains(Modifiers::ALT) {
+            self.close_panel();
+            return;
+        }
         if self.recording_hotkey {
             self.record_key(modifiers, key);
             return;

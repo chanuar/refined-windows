@@ -36,8 +36,8 @@ use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, scale_of};
 use crate::shell::dips_to_whole;
 use crate::stacking;
 use crate::win32::{
-    WM_MOUSELEAVE, has_capture, is_foreground, packed_wheel, register_class, release_capture,
-    room_above, track_leave,
+    WM_MOUSELEAVE, has_capture, is_foreground, left_button_down, packed_wheel, register_class,
+    release_capture, room_above, track_leave,
 };
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
@@ -358,7 +358,9 @@ impl PanelWindow {
     }
 
     pub(crate) fn set_accessible_name(&self, name: &str) {
-        self.accessible.set_name(name);
+        if !self.accessible.set_name(name) {
+            return;
+        }
         // SAFETY: `hwnd` is a window owned by this thread and the text is copied during the call.
         let _set = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(name)) };
     }
@@ -527,6 +529,9 @@ extern "system" fn panel_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            if !left_button_down(wparam) {
+                release_capture(hwnd);
+            }
             track_leave(hwnd);
             post_to_control(WM_PANEL_HOVER, hwnd, lparam);
             LRESULT(0)
