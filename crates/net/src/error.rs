@@ -5,6 +5,8 @@ use windows::core::HRESULT;
 const WIN32_FACILITY_MASK: u32 = 0xFFFF_0000;
 const WIN32_FACILITY_ERROR: u32 = 0x8007_0000;
 const WIN32_CODE_MASK: u32 = 0x0000_FFFF;
+const NAME_NOT_RESOLVED: u32 = 12007;
+const CANNOT_CONNECT: u32 = 12029;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -61,6 +63,19 @@ impl NetError {
     }
 }
 
+impl NetError {
+    /// Whether this PC could not find the server at all, rather than failing halfway.
+    pub(crate) const fn is_offline(&self) -> bool {
+        matches!(
+            self,
+            Self::Win32 {
+                code: NAME_NOT_RESOLVED | CANNOT_CONNECT,
+                ..
+            }
+        )
+    }
+}
+
 pub(crate) fn win32_code(result: HRESULT) -> u32 {
     let bits = result.0.cast_unsigned();
     if bits & WIN32_FACILITY_MASK == WIN32_FACILITY_ERROR {
@@ -73,8 +88,8 @@ pub(crate) fn win32_code(result: HRESULT) -> u32 {
 fn known_cause(code: u32) -> Option<&'static str> {
     match code {
         12002 => Some("the request timed out"),
-        12007 => Some("the server name could not be resolved"),
-        12029 => Some("the connection could not be established"),
+        NAME_NOT_RESOLVED => Some("the server name could not be resolved"),
+        CANNOT_CONNECT => Some("the connection could not be established"),
         12030 => Some("the connection was closed"),
         12175 => Some("the secure connection failed"),
         _ => None,

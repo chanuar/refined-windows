@@ -17,6 +17,8 @@ pub(crate) struct Cache {
     pub(crate) codex_plan: Option<String>,
     pub(crate) claude: Option<Reading<UsageLimits>>,
     pub(crate) github: Option<Reading<GitHubSnapshot>>,
+    /// How `gh` calls the account of that data. It keeps the old name of a renamed account.
+    pub(crate) github_account: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -28,6 +30,8 @@ struct StoredCache {
     #[serde(default)]
     claude: Option<StoredLimits>,
     github: Option<StoredGitHub>,
+    #[serde(default)]
+    github_account: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,6 +83,7 @@ impl Cache {
                 read_at: reading.read_at.unix_seconds(),
                 snapshot: reading.value.clone(),
             }),
+            github_account: self.github_account.clone(),
         };
         serde_json::to_vec(&stored).map_err(io::Error::other)
     }
@@ -95,6 +100,7 @@ impl Cache {
                     Timestamp::from_unix_seconds(github.read_at),
                 )
             }),
+            github_account: stored.github_account,
         })
     }
 }
@@ -192,6 +198,7 @@ mod tests {
             codex_plan: Some("Plus".to_owned()),
             claude: Some(limits()),
             github: Some(github()),
+            github_account: Some("octocat".to_owned()),
         };
         cache.save(&path).expect("saved");
         assert_eq!(Cache::load(&path), cache);
