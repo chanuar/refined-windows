@@ -1,4 +1,5 @@
-use crate::scene::HitArea;
+use crate::connections::ConnectionsCommand;
+use crate::scene::{Action, HitArea};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusStep {
@@ -32,12 +33,24 @@ pub fn kept(before: &[HitArea], after: &[HitArea], focused: usize) -> Option<usi
         .last()
         .map(|(index, _)| index)
         .or_else(|| {
+            if !changes_view(held) {
+                return None;
+            }
+            reading_order(after)
+                .into_iter()
+                .find(|index| changes_view(&after[*index]))
+        })
+        .or_else(|| {
             let place = reading_order(before)
                 .iter()
                 .position(|index| *index == focused)?;
             let order = reading_order(after);
             order.get(place).or(order.last()).copied()
         })
+}
+
+const fn changes_view(hit: &HitArea) -> bool {
+    matches!(hit.action, Action::Connections(ConnectionsCommand::Show(_)))
 }
 
 pub fn reading_order(hits: &[HitArea]) -> Vec<usize> {
@@ -55,13 +68,31 @@ pub fn reading_order(hits: &[HitArea]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene::{Action, Area};
+    use crate::connections::{ConnectionsView, RadioKind};
+    use crate::scene::Area;
 
     fn hit(left: f32, top: f32, action: Action) -> HitArea {
         HitArea {
             area: Area::new(left, top, 10.0, 10.0),
             action,
         }
+    }
+
+    #[test]
+    fn opening_a_view_focuses_the_way_back_and_going_back_the_way_in() {
+        let toggle = Action::Connections(ConnectionsCommand::Toggle(RadioKind::Wifi));
+        let show = |view| Action::Connections(ConnectionsCommand::Show(view));
+        let main = vec![
+            hit(0.0, 0.0, toggle.clone()),
+            hit(80.0, 0.0, show(ConnectionsView::Wifi)),
+        ];
+        let wifi = vec![
+            hit(80.0, 0.0, toggle),
+            hit(0.0, 0.0, show(ConnectionsView::Main)),
+            hit(0.0, 40.0, Action::Quit),
+        ];
+        assert_eq!(kept(&main, &wifi, 1), Some(1));
+        assert_eq!(kept(&wifi, &main, 1), Some(1));
     }
 
     fn rows() -> Vec<HitArea> {

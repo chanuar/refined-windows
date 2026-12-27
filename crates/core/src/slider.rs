@@ -9,6 +9,7 @@ const WHEEL_NOTCH: i32 = 120;
 pub enum Level {
     MainVolume,
     AppVolume(String),
+    Brightness(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]

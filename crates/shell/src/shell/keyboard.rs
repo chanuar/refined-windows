@@ -146,6 +146,9 @@ impl State {
             if self.presenter.tray(self.glass.text()).is_some() {
                 stops.push(PanelContent::Tray);
             }
+            if self.presenter.connections(self.glass.text()).is_some() {
+                stops.push(PanelContent::Connections);
+            }
             if self.presenter.sound(self.glass.text()).is_some() {
                 stops.push(PanelContent::Sound);
             }
