@@ -409,9 +409,6 @@ impl PillVisual {
         };
         let origin = centered(scene, width, height);
         let painter = Painter::new(context, &glass.text)?;
-        if self.shape != PillShape::Flat {
-            painter.paint_shapes(&scene.island_shapes, origin)?;
-        }
         painter.paint(scene, origin)?;
         for layer in self
             .hovered_layers
