@@ -224,7 +224,7 @@ pub(crate) fn system_panel(
     let mut column = Column::new(metrics, palette, SYSTEM_PANEL_WIDTH, PADDING_X, PADDING_TOP);
     column.line(
         locale.pick("Sistema", "System"),
-        style(15.0, Weight::Semibold, palette.text()),
+        style(16.0, Weight::Semibold, palette.text()),
     );
     column.gap(14.0);
     meter_rows(&mut column, &panel.rows);

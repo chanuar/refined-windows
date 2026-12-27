@@ -347,7 +347,7 @@ fn draw_device(column: &mut Column<'_>, device: &PairedDevice, locale: Locale) {
     let palette = column.palette;
     let top = column.y;
     let right = column.right;
-    let does_style = style(12.0, Weight::Semibold, palette.mint);
+    let does_style = style(12.0, Weight::Semibold, palette.link);
     let does = does.map(|does| (does, column.measure(does, does_style)));
     if let Some((_, size)) = does {
         column.right = right - size.width - GAP;

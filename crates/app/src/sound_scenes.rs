@@ -11,7 +11,7 @@ use crate::panel_rows::{
     BUTTON_SIZE, GAP, GLYPH_SIZE, KNOB_RADIUS, ROW_HEIGHT, ROW_INSET, SECTION_GAP, draw_link,
     draw_slider, glyph_in, row_area, start_section, text_in_row,
 };
-use crate::panel_scenes::Column;
+use crate::panel_scenes::{Column, on_the_same_line};
 use crate::sound::{AppVolume, Output, SoundReading};
 use crate::theme::{Palette, dimmed, style};
 
@@ -244,14 +244,20 @@ fn draw_app(column: &mut Column<'_>, app: &AppVolume, locale: Locale) {
     let left = column.left + APP_ICON_SIZE + GAP;
     let percent = volume_text(app.volume, locale);
     let percent_style = style(12.0, Weight::Regular, palette.secondary());
-    let percent_width = column.measure(&percent, percent_style).width;
+    let percent_size = column.measure(&percent, percent_style);
     column.y = top + 6.0;
-    column.text_at(&percent, percent_style, column.right - percent_width, None);
-    column.text_at(
+    let name_size = column.text_at(
         &name,
         style(13.0, Weight::Regular, palette.label()),
         left,
         Some(column.right - left - PERCENT_WIDTH),
+    );
+    column.y += on_the_same_line(name_size.height, percent_size.height);
+    column.text_at(
+        &percent,
+        percent_style,
+        column.right - percent_size.width,
+        None,
     );
     let slider = Area::new(
         left,

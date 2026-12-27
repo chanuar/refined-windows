@@ -7,6 +7,8 @@ use refined_windows_core::slider::Slider;
 use crate::language::Locale;
 use crate::theme::{Palette, style};
 
+/// Share of the height of a line above its baseline.
+const ASCENT: f32 = 0.8;
 pub(crate) const BAR_HEIGHT_DIPS: f32 = BAR_HEIGHT;
 pub(crate) const LIMITS_PANEL_WIDTH: f32 = 392.0;
 const PADDING_X: f32 = 22.0;
@@ -55,6 +57,11 @@ pub(crate) struct Column<'a> {
     pub(crate) left: f32,
     pub(crate) right: f32,
     pub(crate) y: f32,
+}
+
+/// How far down a smaller text goes to sit on the line of a taller one.
+pub(crate) fn on_the_same_line(taller: f32, smaller: f32) -> f32 {
+    (taller - smaller).max(0.0) * ASCENT
 }
 
 impl<'a> Column<'a> {
@@ -141,8 +148,10 @@ impl<'a> Column<'a> {
         let end_size = self.metrics.measure(end, end_style);
         let room = (self.width() - end_size.width - 8.0).max(0.0);
         let start_size = self.text_at(start, start_style, self.left, Some(room));
+        let top = self.y;
+        self.y += on_the_same_line(start_size.height, end_size.height);
         self.text_at(end, end_style, self.right - end_size.width, None);
-        self.y += start_size.height.max(end_size.height);
+        self.y = top + start_size.height.max(end_size.height);
     }
 
     pub(crate) fn divider(&mut self) {

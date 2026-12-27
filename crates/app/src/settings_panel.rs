@@ -75,6 +75,40 @@ pub(crate) enum HotkeyState {
     Failed(String),
 }
 
+fn taskbar_rows(column: &mut Column<'_>, panel: &SettingsPanel, palette: &Palette, locale: Locale) {
+    switch_row(
+        column,
+        locale.pick(
+            "Islas cuando ninguna ventana toca la barra",
+            "Islands when no window touches the bar",
+        ),
+        panel.taskbar_islands,
+        Preference::TaskbarIslands,
+    );
+    switch_row(
+        column,
+        locale.pick(
+            "Contar las notificaciones junto al reloj",
+            "Count notifications next to the clock",
+        ),
+        panel.count_notifications,
+        Preference::CountNotifications,
+    );
+    if panel.notifications_denied {
+        let [spanish, english] = NOTIFICATIONS_DENIED_NOTE;
+        warn(column, &locale.pick(spanish, english), palette);
+    }
+    switch_row(
+        column,
+        locale.pick(
+            "Archivos recientes en el menú de inicio",
+            "Recent files in the Start menu",
+        ),
+        panel.show_recent_files,
+        Preference::ShowRecentFiles,
+    );
+}
+
 pub(crate) fn settings_panel(
     panel: &SettingsPanel,
     palette: &Palette,
@@ -90,7 +124,7 @@ pub(crate) fn settings_panel(
     );
     column.line(
         locale.pick("Ajustes", "Settings"),
-        style(15.0, Weight::Semibold, palette.text()),
+        style(16.0, Weight::Semibold, palette.text()),
     );
     for problem in &panel.problems {
         column.line(problem, style(11.0, Weight::Regular, palette.amber_text));
@@ -108,48 +142,21 @@ pub(crate) fn settings_panel(
     }
     switch_row(
         &mut column,
-        locale.pick("Avisar al pasar del 80 % de uso", "Warn me above 80% usage"),
+        locale.pick("Avisar al llegar al 80 % de uso", "Warn me at 80% usage"),
         panel.usage_alerts,
         Preference::UsageAlerts,
     );
     switch_row(
         &mut column,
-        locale.pick("Barra de tareas propia", "Replace the Windows taskbar"),
+        locale.pick(
+            "Sustituir la barra de tareas de Windows",
+            "Replace the Windows taskbar",
+        ),
         panel.own_taskbar,
         Preference::OwnTaskbar,
     );
     if panel.own_taskbar {
-        switch_row(
-            &mut column,
-            locale.pick(
-                "Islas cuando ninguna ventana toca la barra",
-                "Islands when no window touches the bar",
-            ),
-            panel.taskbar_islands,
-            Preference::TaskbarIslands,
-        );
-        switch_row(
-            &mut column,
-            locale.pick(
-                "Contar las notificaciones junto al reloj",
-                "Count notifications next to the clock",
-            ),
-            panel.count_notifications,
-            Preference::CountNotifications,
-        );
-        if panel.notifications_denied {
-            let [spanish, english] = NOTIFICATIONS_DENIED_NOTE;
-            warn(&mut column, &locale.pick(spanish, english), palette);
-        }
-        switch_row(
-            &mut column,
-            locale.pick(
-                "Archivos recientes en el menú de inicio",
-                "Recent files in the Start menu",
-            ),
-            panel.show_recent_files,
-            Preference::ShowRecentFiles,
-        );
+        taskbar_rows(&mut column, panel, palette, locale);
     }
     language_row(&mut column, panel.language, locale);
     hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state, locale);
@@ -158,7 +165,7 @@ pub(crate) fn settings_panel(
     column.gap(SECTION_GAP);
     column.line(
         locale.pick("Píldoras", "Pills"),
-        style(11.0, Weight::Semibold, palette.secondary()),
+        style(12.0, Weight::Semibold, palette.secondary()),
     );
     column.gap(2.0);
     for pill in &panel.pills {

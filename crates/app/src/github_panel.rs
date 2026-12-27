@@ -18,7 +18,7 @@ const TILE_FILL_ALPHA: u8 = 15;
 const TILE_HIGHLIGHT_ALPHA: u8 = 41;
 const CELL: f32 = 10.0;
 const CELL_STEP: f32 = 13.0;
-const DAY_LABELS_WIDTH: f32 = 30.0;
+const DAY_LABELS_WIDTH: f32 = 42.0;
 const MIN_WEEKS_BETWEEN_MONTHS: usize = 3;
 const COLUMN_GAP: f32 = 22.0;
 const ROW_PADDING: f32 = 6.0;
@@ -26,7 +26,7 @@ const ROW_BLEED: f32 = 8.0;
 const DOT: f32 = 8.0;
 const REPOSITORY_NAME_WIDTH: f32 = 200.0;
 const REPOSITORY_COUNT_WIDTH: f32 = 40.0;
-const FAINT_ALPHA: u8 = 153;
+const FAINT_ALPHA: u8 = 179;
 const COUNT_ALPHA: u8 = 191;
 
 #[derive(Debug, Clone, PartialEq)]

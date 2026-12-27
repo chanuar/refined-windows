@@ -51,7 +51,7 @@ const MONTH_GLYPH: f32 = 11.0;
 const INITIALS_HEIGHT: f32 = 24.0;
 const DAY_HEIGHT: f32 = 34.0;
 const TODAY_RADIUS: f32 = 16.0;
-const OTHER_MONTH_ALPHA: u8 = 105;
+const OTHER_MONTH_ALPHA: u8 = 140;
 const PREVIOUS: char = '\u{E76B}';
 const NEXT: char = '\u{E76C}';
 const FOLD: char = '\u{E70D}';
@@ -295,7 +295,7 @@ impl NoticeList<'_> {
         if count > SHOWN_PER_APP {
             let text = match self.locale.language {
                 Language::Spanish => format!("Borrar las {count}"),
-                Language::English => format!("Clear all {count}"),
+                Language::English => format!("Clear {count}"),
             };
             let link = style(12.0, Weight::Regular, column.palette.link);
             let width = column.measure(&text, link).width;

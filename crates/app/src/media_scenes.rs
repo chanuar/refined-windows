@@ -38,21 +38,12 @@ fn subtitle(title: &str, artist: &str, app_name: &str) -> String {
     }
 }
 
-fn app_line(title: &str, subtitle: &str, app_name: &str) -> String {
-    if same_text(app_name, title) || same_text(app_name, subtitle) {
-        String::new()
-    } else {
-        app_name.to_owned()
-    }
-}
-
 fn same_text(left: &str, right: &str) -> bool {
     left.trim().to_lowercase() == right.trim().to_lowercase()
 }
 
 pub(crate) fn track(now: &NowPlaying) -> Track {
     let subtitle = subtitle(&now.title, &now.artist, &now.app_name);
-    let app = app_line(&now.title, &subtitle, &now.app_name);
     let progress = match (now.position, now.duration) {
         (Some(position), Some(duration)) if !duration.is_zero() => Some(Progress {
             fraction: (position.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0),
@@ -64,7 +55,6 @@ pub(crate) fn track(now: &NowPlaying) -> Track {
     Track {
         title: now.title.clone(),
         subtitle,
-        app,
         playing: now.playing,
         artwork: now.artwork.clone(),
         progress,
@@ -100,7 +90,6 @@ pub(crate) fn accessible_name(now: &NowPlaying, locale: Locale) -> String {
 pub(crate) struct Track {
     pub(crate) title: String,
     pub(crate) subtitle: String,
-    pub(crate) app: String,
     pub(crate) playing: bool,
     pub(crate) artwork: Option<Artwork>,
     pub(crate) progress: Option<Progress>,
@@ -220,11 +209,6 @@ pub(crate) fn media_panel(
             &track.subtitle,
             style(13.0, Weight::Regular, palette.secondary()),
             0.0,
-        ),
-        (
-            &track.app,
-            style(11.0, Weight::Regular, palette.secondary()),
-            4.0,
         ),
     ]
     .into_iter()
@@ -457,7 +441,6 @@ mod tests {
         Track {
             title: "Canción".to_owned(),
             subtitle: "Artista · Reproductor".to_owned(),
-            app: "Reproductor".to_owned(),
             playing,
             artwork: None,
             progress: Some(Progress {
@@ -516,18 +499,9 @@ mod tests {
     }
 
     #[test]
-    fn the_app_line_does_not_repeat_other_lines() {
-        assert_eq!(app_line("Canción", "Artista", "Reproductor"), "Reproductor");
-        assert_eq!(app_line("Canción", "Reproductor", "Reproductor"), "");
-        assert_eq!(app_line("Lanzador", "", "Lanzador"), "");
-        assert_eq!(app_line("Canción", "Artista", ""), "");
-    }
-
-    #[test]
     fn a_pill_without_subtitle_centers_the_title_alone() {
         let lone = Track {
             subtitle: String::new(),
-            app: String::new(),
             ..track(true)
         };
         let scene = media_pill(&lone, &Palette::dark(), &FixedWidthText, SPANISH);
@@ -548,7 +522,6 @@ mod tests {
     fn a_panel_skips_empty_lines() {
         let lone = Track {
             subtitle: String::new(),
-            app: String::new(),
             ..track(true)
         };
         let scene = media_panel(&lone, &Palette::dark(), &FixedWidthText, SPANISH);
