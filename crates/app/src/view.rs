@@ -17,8 +17,8 @@ use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_core::usage::{Percent, UsageLimits, UsageWindow, WindowState};
 use refined_windows_shell::{PillView, Pills, Presenter};
 use refined_windows_sources::github::{
-    CalendarDate, CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList,
-    RunConclusion, WorkflowRun,
+    CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList, RunConclusion,
+    WorkflowRun,
 };
 
 use crate::card_scenes::{accessible_name, card_scene};
@@ -30,7 +30,7 @@ use crate::format;
 use crate::github_panel::{
     GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
 };
-use crate::local_time::{LocalDateTime, to_local};
+use crate::local_time::{LocalDateTime, calendar_date, to_local};
 use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
 use crate::notification_scenes::{NotificationsPanel, notifications_panel};
@@ -1165,7 +1165,7 @@ fn window_row(
 }
 
 fn month_of(reading: &Reading<GitHubSnapshot>) -> u8 {
-    CalendarDate::containing_utc(reading.read_at).month()
+    calendar_date(reading.read_at).month()
 }
 
 fn service_note(
@@ -1414,7 +1414,9 @@ mod tests {
     use std::time::Duration;
 
     use refined_windows_core::scene::Shape;
-    use refined_windows_sources::github::{ActionsSummary, ContributionCalendar, MonthCommits};
+    use refined_windows_sources::github::{
+        ActionsSummary, CalendarDate, ContributionCalendar, MonthCommits,
+    };
 
     use super::*;
     use crate::pill_scenes::tests::FixedWidthText;

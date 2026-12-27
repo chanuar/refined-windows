@@ -2,6 +2,7 @@ use std::{error::Error, fmt};
 
 use refined_windows_core::time::Timestamp;
 
+use super::date::CalendarDate;
 use super::model::GitHubSnapshot;
 use super::parse::{GraphQlError, ParseError, parse_response};
 use super::request::{QueryWindow, request_body};
@@ -129,8 +130,8 @@ impl<T: Transport, S: TokenSource> GitHubClient<T, S> {
         Self { transport, tokens }
     }
 
-    pub fn fetch(&self, now: Timestamp) -> Result<Fetched, FetchError> {
-        let window = QueryWindow::ending_at(now);
+    pub fn fetch(&self, now: Timestamp, today: CalendarDate) -> Result<Fetched, FetchError> {
+        let window = QueryWindow::until_the_end_of(today, now);
         let body = request_body(window);
         let token = self.tokens.token().map_err(FetchError::Token)?;
         let response = self
@@ -178,6 +179,10 @@ mod tests {
     const FIXTURE: &str = include_str!("../../fixtures/github/response.json");
     const NOW: i64 = 1_798_203_723;
     const RESET: i64 = 1_798_205_400;
+
+    fn today() -> CalendarDate {
+        CalendarDate::new(2026, 12, 25).unwrap()
+    }
 
     struct FakeTransport {
         responses: RefCell<VecDeque<Result<HttpResponse, TransportError>>>,
@@ -256,7 +261,7 @@ mod tests {
         transport: &FakeTransport,
         tokens: &CountingTokens,
     ) -> Result<Fetched, FetchError> {
-        GitHubClient::new(transport, tokens).fetch(Timestamp::from_unix_seconds(NOW))
+        GitHubClient::new(transport, tokens).fetch(Timestamp::from_unix_seconds(NOW), today())
     }
 
     #[test]
@@ -281,8 +286,12 @@ mod tests {
             FakeTransport::answering(vec![response(200, FIXTURE), response(200, FIXTURE)]);
         let tokens = CountingTokens::default();
         let client = GitHubClient::new(&transport, &tokens);
-        client.fetch(Timestamp::from_unix_seconds(NOW)).unwrap();
-        client.fetch(Timestamp::from_unix_seconds(NOW)).unwrap();
+        client
+            .fetch(Timestamp::from_unix_seconds(NOW), today())
+            .unwrap();
+        client
+            .fetch(Timestamp::from_unix_seconds(NOW), today())
+            .unwrap();
         assert_eq!(
             *transport.tokens_seen.borrow(),
             ["invented-token-1", "invented-token-2"]
@@ -294,9 +303,13 @@ mod tests {
         let transport = FakeTransport::answering(vec![response(401, ""), response(200, FIXTURE)]);
         let tokens = CountingTokens::default();
         let client = GitHubClient::new(&transport, &tokens);
-        let error = client.fetch(Timestamp::from_unix_seconds(NOW)).unwrap_err();
+        let error = client
+            .fetch(Timestamp::from_unix_seconds(NOW), today())
+            .unwrap_err();
         assert!(matches!(error, FetchError::Unauthorized));
-        client.fetch(Timestamp::from_unix_seconds(NOW)).unwrap();
+        client
+            .fetch(Timestamp::from_unix_seconds(NOW), today())
+            .unwrap();
         assert_eq!(tokens.issued.get(), 2);
     }
 
@@ -394,7 +407,7 @@ mod tests {
     fn token_failures_stop_before_sending() {
         let transport = FakeTransport::answering(Vec::new());
         let error = GitHubClient::new(&transport, MissingGh)
-            .fetch(Timestamp::from_unix_seconds(NOW))
+            .fetch(Timestamp::from_unix_seconds(NOW), today())
             .unwrap_err();
         assert!(matches!(
             error,

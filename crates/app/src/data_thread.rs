@@ -21,6 +21,7 @@ use crate::cache::{self, Cache};
 use crate::claude_usage;
 use crate::failure::Cause;
 use crate::kernel::{self, FolderWatch, OwnedHandle};
+use crate::local_time::calendar_date;
 
 const CODEX_EVERY: Duration = Duration::from_mins(5);
 const CODEX_EVERY_WHEN_HIGH: Duration = Duration::from_mins(1);
@@ -655,7 +656,7 @@ fn ask_github(client: Option<Client>, asked_at: Timestamp) -> GitHubAnswer {
     });
     let outcome = client.as_ref().map_or(Err(Cause::Offline), |client| {
         client
-            .fetch(asked_at)
+            .fetch(asked_at, calendar_date(asked_at))
             .map(|fetched| fetched.snapshot)
             .map_err(|error: FetchError| Cause::from(&error))
     });
