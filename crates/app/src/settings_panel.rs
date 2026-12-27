@@ -28,7 +28,7 @@ const STARTUP_BLOCKED_NOTE: [[&str; 2]; 2] = [
     ],
 ];
 
-const NOTIFICATIONS_DENIED_NOTE: [[&str; 2]; 2] = [
+pub(crate) const NOTIFICATIONS_DENIED_NOTE: [[&str; 2]; 2] = [
     [
         "Windows no deja leerlas. Actívalo en Configuración >",
         "Privacidad y seguridad > Notificaciones.",

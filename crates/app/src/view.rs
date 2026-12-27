@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
+use refined_windows_core::clock_panel::ClockPanelCommand;
 use refined_windows_core::dock::{AppId, DockCommand, DockMenu, DockPreview, DockSpace};
 use refined_windows_core::media::{MediaCommand, NowPlaying};
 use refined_windows_core::slider::Level;
@@ -23,6 +24,8 @@ use refined_windows_sources::github::{
 };
 
 use crate::card_scenes::{accessible_name, card_scene};
+use crate::clock_panel::ClockPanelState;
+use crate::clock_scenes::{ClockPanel, Notices, clock_panel};
 use crate::connection_scenes::connections_panel;
 use crate::connections::Connections;
 use crate::data_thread::{Demand, Update};
@@ -38,7 +41,6 @@ use crate::local_time::{LocalDateTime, calendar_date, to_local};
 use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
 use crate::network::Network;
-use crate::notification_scenes::{NotificationsPanel, notifications_panel};
 use crate::notifications::{self, NotificationWatcher};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
 use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
@@ -142,6 +144,7 @@ pub(crate) struct AppPresenter<C> {
     start_media: Option<StartMedia>,
     notifications: Option<NotificationWatcher>,
     start_notifications: Option<StartNotifications>,
+    clock_panel: ClockPanelState,
     taskbar_reader: Option<TaskbarReader>,
     start_taskbar_reader: Option<StartTaskbarReader>,
     sound: Option<SoundMixer>,
@@ -189,6 +192,7 @@ impl<C: Clock> AppPresenter<C> {
             start_media: None,
             notifications: None,
             start_notifications: None,
+            clock_panel: ClockPanelState::default(),
             taskbar_reader: None,
             start_taskbar_reader: None,
             sound: None,
@@ -413,9 +417,23 @@ impl<C: Clock> AppPresenter<C> {
             return;
         };
         match command {
-            NotificationCommand::OpenApp(user_model_id) => notifications::open_app(user_model_id),
+            NotificationCommand::Open(id) => {
+                if let Some(app) = watcher.app_of(*id) {
+                    notifications::open_app(&app);
+                }
+            }
             NotificationCommand::Dismiss(id) => watcher.dismiss(*id),
+            NotificationCommand::DismissApp(app) => watcher.dismiss_app(app),
             NotificationCommand::DismissAll => watcher.dismiss_all(),
+        }
+    }
+
+    fn act_on_clock_panel(&mut self, command: &ClockPanelCommand) {
+        if *command == ClockPanelCommand::ToggleCalendar {
+            self.settings.show_calendar = !self.settings.show_calendar;
+            self.save_settings();
+        } else {
+            self.clock_panel.run(command);
         }
     }
 
@@ -861,7 +879,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let locale = self.locale();
         WindowNames {
             settings: locale.pick("Ajustes de Refined Windows", "Refined Windows settings"),
-            notifications: locale.pick("Notificaciones", "Notifications"),
+            clock: locale.pick("Notificaciones y calendario", "Notifications and calendar"),
             tray: locale.pick("Iconos de la bandeja", "Tray icons"),
             sound: locale.pick("Sonido", "Sound"),
             connections: locale.pick("Conexiones", "Connections"),
@@ -936,15 +954,37 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
     }
 
-    fn notifications(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
-        let now = self.clock.now();
-        let today = to_local(now)?;
+    fn clock_panel(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<Scene> {
+        if !self.settings.own_taskbar {
+            return None;
+        }
+        let today = to_local(self.clock.now())?;
         let locale = self.locale();
-        let list = self.notifications.as_mut()?.list()?;
-        Some(notifications_panel(
-            &NotificationsPanel {
-                notifications: &list.notifications,
-                icons: &list.icons,
+        let notices = match self.notifications.as_mut() {
+            None => Notices::Off,
+            Some(watcher) => {
+                let _latest = watcher.list();
+                if watcher.is_denied() {
+                    Notices::Denied
+                } else {
+                    watcher
+                        .list()
+                        .map_or(Notices::Reading, |list| Notices::List {
+                            notifications: &list.notifications,
+                            icons: &list.icons,
+                        })
+                }
+            }
+        };
+        let (scene, list) = clock_panel(
+            &ClockPanel {
+                notices,
+                open_apps: &self.clock_panel.open_apps,
+                scrolled: self.clock_panel.list.scrolled,
+                today,
+                months_away: self.clock_panel.months_away,
+                show_calendar: self.settings.show_calendar,
+                room,
             },
             |notification| {
                 to_local(notification.at).map_or_default(|at| format::moment(today, at, locale))
@@ -952,7 +992,13 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             &self.palette,
             metrics,
             locale,
-        ))
+        );
+        self.clock_panel.list = list;
+        Some(scene)
+    }
+
+    fn focused(&mut self, action: &Action) {
+        self.clock_panel.reveal(action);
     }
 
     fn clock_changed(&mut self) {
@@ -991,6 +1037,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
         if let Action::Notifications(command) = action {
             self.act_on_notifications(command);
+            return;
+        }
+        if let Action::ClockPanel(command) = action {
+            self.act_on_clock_panel(command);
             return;
         }
         let preference = match action {
@@ -1067,6 +1117,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn panel_closed(&mut self) {
+        self.clock_panel = ClockPanelState::default();
         if let Some(demand) = &self.demand {
             demand.set_limits_panel_open(false);
         }

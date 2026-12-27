@@ -1,4 +1,5 @@
 use crate::accessibility::Label;
+use crate::clock_panel::ClockPanelCommand;
 use crate::connections::ConnectionsCommand;
 use crate::dock::DockCommand;
 use crate::media::{Artwork, MediaCommand};
@@ -194,7 +195,9 @@ pub enum Action {
     ShowPill(usize),
     DismissCard,
     ShowNotifications,
+    ShowCalendar,
     Notifications(NotificationCommand),
+    ClockPanel(ClockPanelCommand),
     ShowTray,
     ShowSound,
     ShowConnections,
@@ -253,6 +256,14 @@ pub struct HitArea {
     pub action: Action,
 }
 
+/// What one notch of the wheel does anywhere over an area.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WheelArea {
+    pub area: Area,
+    pub up: Action,
+    pub down: Action,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HoverLayer {
     pub area: Area,
@@ -264,6 +275,7 @@ pub struct Scene {
     pub size: Size,
     pub shapes: Vec<Shape>,
     pub hits: Vec<HitArea>,
+    pub wheels: Vec<WheelArea>,
     pub hover_layers: Vec<HoverLayer>,
     pub tiles: Vec<Tile>,
     pub labels: Vec<Label>,
@@ -276,6 +288,7 @@ impl Scene {
             size,
             shapes: Vec::new(),
             hits: Vec::new(),
+            wheels: Vec::new(),
             hover_layers: Vec::new(),
             tiles: Vec::new(),
             labels: Vec::new(),
@@ -293,6 +306,18 @@ impl Scene {
 
     pub fn hit(&self, point: Point) -> Option<&HitArea> {
         self.hits.iter().find(|hit| hit.area.contains(point))
+    }
+
+    pub fn wheel(&self, point: Point, notches: i32) -> Option<&Action> {
+        let wheel = self
+            .wheels
+            .iter()
+            .find(|wheel| wheel.area.contains(point))?;
+        match notches {
+            1.. => Some(&wheel.up),
+            0 => None,
+            _ => Some(&wheel.down),
+        }
     }
 
     pub fn slider(&self, level: &Level) -> Option<&Slider> {
@@ -377,6 +402,30 @@ mod tests {
             Action::Slide(music.clone()).on_wheel(1),
             Some(Action::StepLevel(music, 2))
         );
+    }
+
+    #[test]
+    fn the_wheel_acts_on_the_area_under_the_pointer() {
+        let mut scene = Scene::new(Size {
+            width: 100.0,
+            height: 100.0,
+        });
+        scene.wheels.push(WheelArea {
+            area: Area::new(0.0, 0.0, 100.0, 50.0),
+            up: Action::ClockPanel(ClockPanelCommand::MoveMonths(-1)),
+            down: Action::ClockPanel(ClockPanelCommand::MoveMonths(1)),
+        });
+        let inside = Point { x: 10.0, y: 10.0 };
+        assert_eq!(
+            scene.wheel(inside, 2),
+            Some(&Action::ClockPanel(ClockPanelCommand::MoveMonths(-1)))
+        );
+        assert_eq!(
+            scene.wheel(inside, -1),
+            Some(&Action::ClockPanel(ClockPanelCommand::MoveMonths(1)))
+        );
+        assert_eq!(scene.wheel(inside, 0), None);
+        assert_eq!(scene.wheel(Point { x: 10.0, y: 60.0 }, 1), None);
     }
 
     #[test]

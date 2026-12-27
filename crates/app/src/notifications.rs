@@ -157,6 +157,15 @@ impl NotificationWatcher {
         self.dismiss_those(|notification| notification.id == id);
     }
 
+    pub(crate) fn dismiss_app(&mut self, user_model_id: &str) {
+        self.dismiss_those(|notification| notification.app.user_model_id == user_model_id);
+    }
+
+    pub(crate) fn app_of(&mut self, id: NotificationId) -> Option<String> {
+        let notification = self.list()?.notifications.iter().find(|one| one.id == id)?;
+        Some(notification.app.user_model_id.clone())
+    }
+
     pub(crate) fn dismiss_all(&mut self) {
         self.dismiss_those(|_| true);
     }

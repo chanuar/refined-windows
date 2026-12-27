@@ -1,13 +1,16 @@
-use windows::Win32::Globalization::{GetLocaleInfoEx, GetUserDefaultUILanguage, LOCALE_SSHORTTIME};
+use windows::Win32::Globalization::{
+    GetLocaleInfoEx, GetUserDefaultUILanguage, LOCALE_IFIRSTDAYOFWEEK, LOCALE_SSHORTTIME,
+};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::{PCWSTR, w};
 
+use crate::local_time::Weekday;
 use crate::paths;
 use crate::settings::Settings;
 
 const PRIMARY_LANGUAGE_BITS: u16 = 0x3FF;
 const SPANISH: u16 = 0x0A;
-const LONGEST_TIME_FORMAT: usize = 80;
+const LONGEST_VALUE: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Language {
@@ -25,13 +28,18 @@ pub(crate) enum Hours {
 pub(crate) struct Locale {
     pub(crate) language: Language,
     pub(crate) hours: Hours,
+    pub(crate) first_day: Weekday,
 }
 
 impl Locale {
     pub(crate) fn of_windows() -> Self {
         Self {
             language: language_of_windows(),
-            hours: hours_of_windows(),
+            hours: hours_of(&international(w!("sShortTime"), LOCALE_SSHORTTIME)),
+            first_day: first_day_of(&international(
+                w!("iFirstDayOfWeek"),
+                LOCALE_IFIRSTDAYOFWEEK,
+            )),
         }
     }
 
@@ -111,42 +119,51 @@ const fn language_of(id: u16) -> Language {
     }
 }
 
-fn hours_of_windows() -> Hours {
-    let format = chosen_time_format().unwrap_or_else(time_format_of_the_language);
-    hours_of(&format)
+fn international(name: PCWSTR, of_the_language: u32) -> String {
+    chosen_by_the_user(name).unwrap_or_else(|| default_of_the_language(of_the_language))
 }
 
-/// `GetLocaleInfoEx` keeps the format the program started with, so a change is only seen here.
-fn chosen_time_format() -> Option<String> {
-    let mut format = [0u16; LONGEST_TIME_FORMAT];
-    let mut size = u32::try_from(size_of_val(&format)).ok()?;
-    // SAFETY: the names are static and `format` is writable for `size` bytes.
+/// `GetLocaleInfoEx` keeps the values the program started with, so a change is only seen here.
+fn chosen_by_the_user(name: PCWSTR) -> Option<String> {
+    let mut value = [0u16; LONGEST_VALUE];
+    let mut size = u32::try_from(size_of_val(&value)).ok()?;
+    // SAFETY: the names are static and `value` is writable for `size` bytes.
     let read = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             w!(r"Control Panel\International"),
-            w!("sShortTime"),
+            name,
             RRF_RT_REG_SZ,
             None,
-            Some(format.as_mut_ptr().cast()),
+            Some(value.as_mut_ptr().cast()),
             Some(&raw mut size),
         )
     };
     read.ok().ok()?;
-    let end = format.iter().position(|&unit| unit == 0)?;
-    (end > 0).then(|| String::from_utf16_lossy(&format[..end]))
+    let end = value.iter().position(|&unit| unit == 0)?;
+    (end > 0).then(|| String::from_utf16_lossy(&value[..end]))
 }
 
-fn time_format_of_the_language() -> String {
-    let mut format = [0; LONGEST_TIME_FORMAT];
-    // SAFETY: a null name asks for the locale of the user, and `format` is writable for its
+fn default_of_the_language(kind: u32) -> String {
+    let mut value = [0; LONGEST_VALUE];
+    // SAFETY: a null name asks for the locale of the user, and `value` is writable for its
     // whole length.
-    let length = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SSHORTTIME, Some(&mut format)) };
+    let length = unsafe { GetLocaleInfoEx(PCWSTR::null(), kind, Some(&mut value)) };
     let written = usize::try_from(length)
         .ok()
-        .and_then(|length| format.get(..length))
+        .and_then(|length| value.get(..length))
         .unwrap_or_default();
     String::from_utf16_lossy(written)
+}
+
+fn first_day_of(position: &str) -> Weekday {
+    position
+        .trim_end_matches('\0')
+        .parse::<usize>()
+        .ok()
+        .and_then(|position| Weekday::ALL.get(position))
+        .copied()
+        .unwrap_or(Weekday::Monday)
 }
 
 fn hours_of(time_format: &str) -> Hours {
@@ -164,11 +181,13 @@ pub(crate) mod tests {
     pub(crate) const SPANISH: Locale = Locale {
         language: Language::Spanish,
         hours: Hours::TwentyFour,
+        first_day: Weekday::Monday,
     };
 
     pub(crate) const ENGLISH: Locale = Locale {
         language: Language::English,
         hours: Hours::Twelve,
+        first_day: Weekday::Sunday,
     };
 
     #[test]
@@ -187,6 +206,14 @@ pub(crate) mod tests {
         assert_eq!(hours_of("H:mm"), Hours::TwentyFour);
         assert_eq!(hours_of("HH:mm"), Hours::TwentyFour);
         assert_eq!(hours_of(""), Hours::TwentyFour);
+    }
+
+    #[test]
+    fn the_week_starts_where_windows_says() {
+        assert_eq!(first_day_of("0"), Weekday::Monday);
+        assert_eq!(first_day_of("6\0"), Weekday::Sunday);
+        assert_eq!(first_day_of(""), Weekday::Monday);
+        assert_eq!(first_day_of("9"), Weekday::Monday);
     }
 
     #[test]

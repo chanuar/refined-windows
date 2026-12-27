@@ -44,14 +44,27 @@ impl State {
     }
 
     pub(super) fn wheel_on_panel(&mut self, sender: WPARAM, turned: LPARAM) {
-        let action = match self
-            .panel_sent(sender)
-            .map(|panel| panel.click(client_point(turned)))
-        {
-            Some(Click::Action(action)) => Some(action),
+        let notches = self.wheel.turn(wheel_turn(turned));
+        let point = client_point(turned);
+        let Some(panel) = self.panel_sent(sender) else {
+            return;
+        };
+        let on_control = match panel.click(point) {
+            Click::Action(action) => action.on_wheel(notches),
             _ => None,
         };
-        self.turn_wheel(action.as_ref(), turned);
+        if on_control.is_some() {
+            self.perform_if_any(on_control);
+            return;
+        }
+        let Some(action) = panel.wheel(point, notches) else {
+            return;
+        };
+        for _ in 0..notches.unsigned_abs() {
+            self.presenter.act(&action);
+        }
+        self.refresh_panel();
+        self.hover_panel(sender, turned);
     }
 
     pub(super) fn wheel_on_status(&mut self, sender: WPARAM, turned: LPARAM) {

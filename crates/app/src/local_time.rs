@@ -24,7 +24,17 @@ pub(crate) enum Weekday {
 }
 
 impl Weekday {
-    fn from_day_number(day_number: i64) -> Self {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Monday,
+        Self::Tuesday,
+        Self::Wednesday,
+        Self::Thursday,
+        Self::Friday,
+        Self::Saturday,
+        Self::Sunday,
+    ];
+
+    pub(crate) fn from_day_number(day_number: i64) -> Self {
         let days_since_a_monday = day_number.saturating_add(3).rem_euclid(7);
         match days_since_a_monday {
             0 => Self::Monday,
@@ -35,6 +45,14 @@ impl Weekday {
             5 => Self::Saturday,
             _ => Self::Sunday,
         }
+    }
+
+    pub(crate) const fn days_after(self, first: Self) -> i64 {
+        (self as i64 - first as i64).rem_euclid(7)
+    }
+
+    pub(crate) fn week_from(first: Self) -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().cycle().skip(first as usize).take(7)
     }
 }
 
@@ -110,7 +128,7 @@ impl LocalDateTime {
         civil_from_day_number(self.day_number() + 1)
     }
 
-    fn day_number(self) -> i64 {
+    pub(crate) fn day_number(self) -> i64 {
         day_number_from_civil(i64::from(self.year), self.month, self.day)
     }
 }
@@ -212,7 +230,7 @@ fn seconds_since_epoch(time: &SYSTEMTIME) -> i64 {
         + i64::from(time.wSecond)
 }
 
-fn civil_from_day_number(day_number: i64) -> (i32, u8, u8) {
+pub(crate) fn civil_from_day_number(day_number: i64) -> (i32, u8, u8) {
     let shifted = day_number + 719_468;
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted.rem_euclid(146_097);
@@ -231,7 +249,7 @@ fn civil_from_day_number(day_number: i64) -> (i32, u8, u8) {
     (year, small(month), small(day))
 }
 
-fn day_number_from_civil(year: i64, month: u8, day: u8) -> i64 {
+pub(crate) fn day_number_from_civil(year: i64, month: u8, day: u8) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);
@@ -242,7 +260,7 @@ fn day_number_from_civil(year: i64, month: u8, day: u8) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-fn small(value: i64) -> u8 {
+pub(crate) fn small(value: i64) -> u8 {
     u8::try_from(value).unwrap_or_default()
 }
 

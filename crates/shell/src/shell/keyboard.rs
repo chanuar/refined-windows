@@ -72,6 +72,23 @@ impl State {
         if let Some(panel) = self.panel.as_mut() {
             panel.move_focus(&self.glass, step);
         }
+        self.reveal_focused();
+    }
+
+    pub(super) fn reveal_focused(&mut self) {
+        let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
+        if let Some(action) = focused.cloned()
+            && self.panel_shows(PanelContent::Clock)
+        {
+            self.presenter.focused(&action);
+            self.refresh_panel();
+        }
+    }
+
+    pub(super) fn panel_shows(&self, content: PanelContent) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|panel| panel.content == content)
     }
 
     fn step_slider(&mut self, step: i8) -> bool {
@@ -156,8 +173,8 @@ impl State {
             if self.presenter.sound(self.glass.text()).is_some() {
                 stops.push(PanelContent::Sound);
             }
-            if self.presenter.notifications(self.glass.text()).is_some() {
-                stops.push(PanelContent::Notifications);
+            if self.panel_parts(PanelContent::Clock).is_some() {
+                stops.push(PanelContent::Clock);
             }
         }
         if self.band_click.is_none() {

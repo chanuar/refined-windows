@@ -22,8 +22,9 @@ pub struct Notification {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotificationCommand {
-    OpenApp(String),
+    Open(NotificationId),
     Dismiss(NotificationId),
+    DismissApp(String),
     DismissAll,
 }
 
@@ -41,11 +42,7 @@ pub fn count_label(count: usize) -> Option<String> {
     }
 }
 
-pub fn newest_by_app(
-    notifications: &[Notification],
-    most_per_app: usize,
-    most: usize,
-) -> Vec<AppNotifications<'_>> {
+pub fn newest_by_app(notifications: &[Notification]) -> Vec<AppNotifications<'_>> {
     let mut sorted: Vec<&Notification> = notifications.iter().collect();
     sorted.sort_by_key(|notification| std::cmp::Reverse((notification.at, notification.id.0)));
     let mut groups: Vec<AppNotifications<'_>> = Vec::new();
@@ -61,12 +58,6 @@ pub fn newest_by_app(
             }),
         }
     }
-    let mut room = most;
-    for group in &mut groups {
-        group.notifications.truncate(most_per_app.min(room));
-        room -= group.notifications.len();
-    }
-    groups.retain(|group| !group.notifications.is_empty());
     groups
 }
 
@@ -108,7 +99,7 @@ mod tests {
             notification(4, "chat", 20),
         ];
         assert_eq!(
-            shown(&newest_by_app(&list, 5, 5)),
+            shown(&newest_by_app(&list)),
             vec![
                 ("mail".to_owned(), vec![3, 1]),
                 ("chat".to_owned(), vec![2, 4])
@@ -117,18 +108,13 @@ mod tests {
     }
 
     #[test]
-    fn a_noisy_app_leaves_room_for_the_others() {
-        let mut list: Vec<Notification> = (0..20).map(|id| notification(id, "chat", 100)).collect();
-        list.push(notification(50, "mail", 1));
-        list.push(notification(51, "news", 0));
+    fn notifications_of_the_same_second_keep_the_newest_first() {
+        let list: Vec<Notification> = (0..3).map(|id| notification(id, "chat", 100)).collect();
         assert_eq!(
-            shown(&newest_by_app(&list, 3, 4)),
-            vec![
-                ("chat".to_owned(), vec![19, 18, 17]),
-                ("mail".to_owned(), vec![50])
-            ]
+            shown(&newest_by_app(&list)),
+            vec![("chat".to_owned(), vec![2, 1, 0])]
         );
-        assert_eq!(shown(&newest_by_app(&[], 3, 4)), Vec::new());
+        assert_eq!(shown(&newest_by_app(&[])), Vec::new());
     }
 
     #[test]
