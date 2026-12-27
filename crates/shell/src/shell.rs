@@ -117,6 +117,8 @@ const BAND_FADE_FRAME_MS: u32 = 15;
 const TRAY_MENU_TIMER: usize = 14;
 const FLYOUT_TIMER: usize = 15;
 const PANEL_TURN_TIMER: usize = 16;
+const SPARE_MEMORY_TIMER: usize = 17;
+const SPARE_MEMORY_MS: u32 = 3_000;
 const PANEL_TURN_MS: u32 = 260;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1543,6 +1545,7 @@ impl State {
             self.panel_closed = Some((panel.content, Instant::now()));
             self.arm_hide_check();
             self.let_panel_fade(panel);
+            self.schedule(SPARE_MEMORY_TIMER, SPARE_MEMORY_MS);
         }
         self.stop_following_tray_menu();
     }
@@ -2071,6 +2074,11 @@ fn timer_fired(control: HWND, timer: usize) {
         PREVIEW_FADE_TIMER => with_state(State::step_preview_fade),
         PANEL_CLOSE_TIMER => with_state(|state| state.closing_panel = None),
         PANEL_TURN_TIMER => with_state(State::settle_panel),
+        SPARE_MEMORY_TIMER => with_state(|state| {
+            if state.panel.is_none() {
+                state.glass.spare_memory.give_back();
+            }
+        }),
         CARD_TIMER => with_state(State::step_cards),
         BAND_FADE_TIMER => with_state(State::step_band_fades),
         TRAY_MENU_TIMER => with_state(State::follow_tray_menu),
