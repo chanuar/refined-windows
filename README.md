@@ -1,12 +1,14 @@
 # Refined Windows
 
-Glass pills on the Windows 11 taskbar for the numbers you check all day: GitHub activity, Codex and Claude usage limits, system usage and what is playing. Click a pill to open its panel.
+A glass taskbar for Windows 11, with its own Start menu and the numbers you check all day: GitHub activity, Codex and Claude usage limits, system usage and what is playing.
 
-It can also replace the Windows taskbar with its own: a centered dock with pinned apps and open windows, unread counts, live previews on hover, and tray icons, network, volume and the clock at the end. It follows light and dark mode, auto-hide and every monitor.
+**[Download for Windows 11](https://github.com/chanuar/refined-windows/releases/latest)** · [Install](#install) · [What it does](#what-it-does) · [Keyboard](#keyboard) · [Privacy](#where-the-numbers-come-from)
 
-Native Rust, no WebView. Idle, it uses under 30 MB of memory and close to no CPU, and it gets out of the way while a fullscreen game runs.
+<img src="assets/start.webp" width="100%" alt="The Start menu opens from the taskbar, shows the pinned apps and the recent files, lists all apps, and finds two files while the word trip is typed">
 
-Status: early development. Expect rough edges.
+Native Rust, no WebView, no administrator rights. Idle, it uses about 30 MB of memory and around 0.2 % of one processor core, and it gets out of the way while a fullscreen game runs.
+
+Status: early development. Expect rough edges. The images show the real app with sample data.
 
 ## Install
 
@@ -18,19 +20,53 @@ The executable is not signed yet, so Windows SmartScreen may warn the first time
 
 It needs Windows 11 and no administrator rights.
 
-## Use
+## What it does
 
-- The taskbar and its panels can be read with Narrator and other screen readers.
-- It follows the contrast themes of Windows, and its panels and alerts grow with the text size of Windows. The bar itself keeps its height.
-- Click a pill to open its panel. `Ctrl+Alt+B` opens the panels from the keyboard: left and right move between them, ending with the tray icons, the connections, the sound, the notifications with the calendar and the settings. `Tab` or up and down move inside one, `Enter` or `Space` press, left and right move a slider, `Shift+F10` opens the menu of a tray icon and `Esc` closes.
-- Usage alerts appear as a glass card above the clock. A copy stays in the Windows notification center.
-- Click the clock for the notifications and the calendar. The wheel or the arrows change the month, and the calendar can be folded. Turn on **Count notifications next to the clock**, in the settings or in that panel, to read, open or delete your notifications, grouped by app, and to see how many there are. They are read from Windows, kept in memory only and never saved. Opening one opens its app: Windows does not tell other programs which conversation it came from, nor its buttons or pictures. `Win+N` still opens the panel of Windows.
-- Right click a pill for settings: start with Windows, usage alerts at 80 %, the own taskbar, the language, which pills to show, the keyboard shortcut and **Quit Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
-- With the own taskbar, right click an app in the dock to open, pin, unpin or close it. Drag an app to reorder it: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu.
-- Click Start for the Start menu: pinned apps, all the installed ones, recent files and a search of apps and files. Just type to search, and right click an app to pin it, open its folder or uninstall it from Windows. The pinned apps are copied once from the Start menu of Windows and kept apart after that. File search asks the index of Windows, so it finds what Windows has indexed; the results come from your PC only, and what you type is not saved. **Recent files in the Start menu**, in the settings, hides the recent files. The Windows key still opens the Start menu of Windows.
-- The arrow next to the clock lists the tray icons of your apps. Click one to open it, right click for its menu.
-- Click the volume icon for the sound panel: the general volume, the output in use (click it to choose another) and the volume of each app that has sound open. The wheel over the icon changes the volume and a middle click mutes it. Windows has no documented way for an app to change the output, so that part uses an internal one; if a Windows update breaks it, the sound settings of Windows open instead.
-- Click the network icon for the connections panel: Wi-Fi and Bluetooth on and off, the networks nearby, the paired devices and the brightness of the monitors that let programs change it. Windows only lists nearby networks to apps with location access; the list is read while it is on screen and is not saved. Paired headphones and speakers connect from the list; joining a network, pairing and the other Bluetooth devices open in Windows.
+### Numbers on the taskbar
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/pills-dark.webp"><img src="assets/pills-light.webp" width="100%" alt="The left end of the taskbar: 86 commits in December, Codex at 38 percent, Claude at 56 percent, processor, memory, graphics card temperature, and the song that is playing"></picture>
+
+Click a pill to open its panel.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/github-dark.webp"><img src="assets/github-light.webp" width="64%" alt="GitHub panel with a year of contributions, pull requests waiting for review, open pull requests with their checks, the latest workflow run and the repositories with the most commits"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/limits-dark.webp"><img src="assets/limits-light.webp" width="32%" alt="Usage limits panel with the five-hour and weekly windows of Codex and Claude Code, and when each one resets"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/system-dark.webp"><img src="assets/system-light.webp" width="32%" alt="System panel with processor, memory, graphics card temperature and video memory"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/media-dark.webp"><img src="assets/media-light.webp" width="32%" alt="Media panel with the cover, the song, its progress and the playback buttons"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tray-dark.webp"><img src="assets/tray-light.webp" width="32%" alt="List of the tray icons of the open apps"></picture>
+
+- Usage alerts appear at 80 % as a glass card above the clock. A copy stays in the Windows notification center.
+- Right click a pill for the settings: start with Windows, usage alerts, the own taskbar, the language, which pills to show, the keyboard shortcut and **Quit Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
+
+### A taskbar of its own
+
+<img src="assets/window-preview.webp" width="64%" alt="Hovering the calculator in the dock shows a live preview of its window"> <img src="assets/panels.webp" width="32%" alt="The sound panel unfolds the list of outputs and changes to the headphones, then the connections panel opens the list of Wi-Fi networks">
+
+It replaces the Windows taskbar with a centered dock of pinned apps and open windows, on every monitor. It follows light and dark mode and auto-hide.
+
+- **Dock**: unread counts, and live previews on hover. Right click an app to open, pin, unpin or close it, and drag it to reorder: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu.
+- **Tray icons**: the arrow next to the clock lists them. Click one to open it, right click for its menu.
+- **Sound**: the general volume, the output in use (click it to choose another) and the volume of each app that has sound open. The wheel over the icon changes the volume and a middle click mutes it. Windows has no documented way for an app to change the output, so that part uses an internal one; if a Windows update breaks it, the sound settings of Windows open instead.
+- **Connections**: Wi-Fi and Bluetooth on and off, the networks nearby, the paired devices and the brightness of the monitors that let programs change it. Paired headphones and speakers connect from the list; joining a network, pairing and the other Bluetooth devices open in Windows.
+
+### Start menu, notifications and calendar
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/start-dark.webp"><img src="assets/start-light.webp" width="64%" alt="The Start menu with the pinned apps and the recent files"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/notifications-dark.webp"><img src="assets/notifications-light.webp" width="32%" alt="Notifications grouped by app, above a calendar of the month"></picture>
+
+- **Start**: pinned apps, all the installed ones, recent files and a search of apps and files. Just type to search, and right click an app to pin it, open its folder or uninstall it from Windows. The pinned apps are copied once from the Start menu of Windows and kept apart after that. The Windows key still opens the Start menu of Windows.
+- **Clock**: click it for the notifications and the calendar. The wheel or the arrows change the month, and the calendar can be folded. Turn on **Count notifications next to the clock**, in the settings or in that panel, to read, open or delete your notifications, grouped by app, and to see how many there are. Opening one opens its app: Windows does not tell other programs which conversation it came from, nor its buttons or pictures. `Win+N` still opens the panel of Windows.
+
+When Windows has an update waiting, the power menu does not offer to update and shut down. Use the Start menu of Windows for that.
+
+## Keyboard
+
+| Key | What it does |
+| --- | --- |
+| `Ctrl+Alt+B` | Opens the panels from anywhere. You can change it in the settings. |
+| `Left` `Right` | Move between panels: the pills, the tray icons, the connections, the sound, the notifications with the calendar and the settings. On a slider, change its value. |
+| `Tab` `Up` `Down` | Move inside a panel |
+| `Enter` `Space` | Press |
+| `Shift+F10` | Opens the menu of a tray icon |
+| `Esc` | Closes the panel |
+
+The taskbar and its panels can be read with Narrator and other screen readers. They follow the contrast themes of Windows, and the panels and alerts grow with its text size. The bar itself keeps its height.
 
 The app is in English and Spanish. It follows the language of Windows, and **Language** in the settings changes it. The clock follows the 12 or 24 hour format of Windows.
 
@@ -42,6 +78,12 @@ The app is in English and Spanish. It follows the language of Windows, and **Lan
 - **System and media**: Windows itself.
 
 Refined Windows itself only talks to the GitHub API; the Codex and Claude tools use their own connections. Settings and a cache of the last readings are kept in `%LOCALAPPDATA%\Refined Windows`.
+
+What the panels show stays on your PC:
+
+- **Notifications** are read from Windows, kept in memory only and never saved.
+- **Search** asks the index of Windows, so it finds what Windows has indexed. The results come from your PC only, and what you type is not saved. **Recent files in the Start menu**, in the settings, hides the recent files.
+- **Nearby networks** are listed by Windows only to apps with location access. The list is read while it is on screen and is not saved.
 
 ## Claude usage limits
 
