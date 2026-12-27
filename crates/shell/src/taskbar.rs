@@ -149,13 +149,21 @@ pub fn restore_windows_taskbar() -> bool {
     secondary_taskbars().into_iter().for_each(show);
     primary_taskbar().is_some_and(|taskbar| {
         show(taskbar);
-        // SAFETY: IsWindowVisible only reads from the handle.
-        unsafe { IsWindowVisible(taskbar) }.as_bool()
+        is_visible(taskbar)
     })
 }
 
+pub(crate) fn windows_taskbar_is_shown() -> bool {
+    primary_taskbar().is_some_and(is_visible)
+}
+
+fn is_visible(window: HWND) -> bool {
+    // SAFETY: IsWindowVisible only reads from the handle.
+    unsafe { IsWindowVisible(window) }.as_bool()
+}
+
 pub(crate) fn show(window: HWND) {
-    reveal_hidden_icons();
     // SAFETY: ShowWindow only acts on the handle; a stale one makes it fail.
     let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
+    reveal_hidden_icons();
 }

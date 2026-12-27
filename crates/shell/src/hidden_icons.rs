@@ -5,6 +5,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::taskbar::windows_taskbar_is_shown;
+
 const WINDOW_CLASS: PCWSTR = w!("TopLevelWindowForOverflowXamlIsland");
 const VEILED: PCWSTR = w!("RefinedWindows.Veiled");
 const VEIL_STYLES: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0).cast_signed() as isize;
@@ -18,10 +20,17 @@ pub fn hidden_icons_window() -> Option<HWND> {
 }
 
 /// Its icons only answer while it is open, so it opens without being seen. The mark on the
-/// window lets any process undo this, also after the one that did it has ended.
+/// window lets any process undo this, also after the one that did it has ended. The Windows
+/// taskbar may come back meanwhile on another thread, so that is checked before and after.
 pub fn veil_hidden_icons() {
+    if windows_taskbar_is_shown() {
+        return;
+    }
     if let Some(window) = hidden_icons_window() {
         veil(window);
+        if windows_taskbar_is_shown() {
+            unveil(window);
+        }
     }
 }
 
@@ -54,9 +63,13 @@ fn reveal(window: HWND) {
     if unsafe { GetPropW(window, VEILED) }.is_invalid() {
         return;
     }
+    unveil(window);
+}
+
+fn unveil(window: HWND) {
     set_opacity(window, OPAQUE);
     set_styles(window, styles_of(window) & !VEIL_STYLES);
-    // SAFETY: as above.
+    // SAFETY: the name is static; a stale handle makes it fail.
     let _mark = unsafe { RemovePropW(window, VEILED) };
 }
 
