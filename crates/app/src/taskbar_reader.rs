@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use refined_windows_core::tray::TrayGesture;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
-use crate::taskbar_automation::{ActionOutcome, TaskbarAutomation, TaskbarButton};
+use crate::taskbar_automation::{ActionOutcome, SystemButton, TaskbarAutomation, TaskbarButton};
 use crate::tray_items::{TrayItem, TrayScanner, area_of_icon};
 use crate::tray_registry::TrayKey;
 use crate::unread_badges::{BadgeReader, Badges};
@@ -26,6 +26,7 @@ enum Request {
     SetVisible(bool),
     ReadSoon,
     Act(TrayGesture, TrayKey),
+    Press(SystemButton),
 }
 
 pub(crate) struct TaskbarReader {
@@ -66,6 +67,10 @@ impl TaskbarReader {
 
     pub(crate) fn act(&self, action: TrayGesture, icon: TrayKey) {
         self.send(Request::Act(action, icon));
+    }
+
+    pub(crate) fn press(&self, button: SystemButton) {
+        self.send(Request::Press(button));
     }
 
     pub(crate) fn latest(&self) -> Arc<TaskbarReading> {
@@ -111,6 +116,9 @@ impl<F: Fn()> Worker<F> {
                 Some(Request::ReadSoon) => self.schedule.read_soon(Instant::now()),
                 Some(Request::Act(action, icon)) => {
                     let _outcome = self.act(action, &icon);
+                }
+                Some(Request::Press(button)) => {
+                    let _outcome = self.automation.press(button);
                 }
                 None => self.read(),
             }

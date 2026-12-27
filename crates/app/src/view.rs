@@ -42,8 +42,10 @@ use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_pan
 use crate::settings_store::SaveReport;
 use crate::status_area::StatusArea;
 use crate::status_scenes::{StatusReading, status_scene};
+use crate::system_flyouts;
 use crate::system_monitor::SystemMonitor;
 use crate::system_scenes::{self, system_panel, system_pill};
+use crate::taskbar_automation::SystemButton;
 use crate::taskbar_dock::TaskbarDock;
 use crate::taskbar_guard::TaskbarGuard;
 use crate::taskbar_reader::TaskbarReader;
@@ -273,6 +275,24 @@ impl<C: Clock> AppPresenter<C> {
             self.taskbar_reader = self.start_taskbar_reader.as_ref().and_then(|start| start());
             self.tell_taskbar_reader();
         }
+    }
+
+    fn pressed_in_windows_taskbar(&self, command: &DockCommand) -> bool {
+        let button = match command {
+            DockCommand::OpenStart => SystemButton::Start,
+            DockCommand::OpenStartTools => SystemButton::StartTools,
+            DockCommand::OpenQuickSettings => SystemButton::QuickSettings,
+            DockCommand::OpenNotifications => SystemButton::Clock,
+            _ => return false,
+        };
+        let Some(reader) = &self.taskbar_reader else {
+            return false;
+        };
+        let needed = system_flyouts::front_window_ignores_our_keys();
+        if needed {
+            reader.press(button);
+        }
+        needed
     }
 
     fn tell_taskbar_reader(&self) {
@@ -683,6 +703,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 DockCommand::Pin(app) => self.pin(app),
                 DockCommand::Unpin(app) => self.unpin(app),
                 DockCommand::Reorder { dock, moved, onto } => self.reorder(*dock, moved, onto),
+                _ if self.pressed_in_windows_taskbar(command) => {}
                 _ => self.dock.run(command),
             }
             return;
