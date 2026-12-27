@@ -30,6 +30,7 @@ mod secondary_band;
 mod settle_timer;
 mod shell;
 mod slide;
+mod spare_memory;
 mod stacking;
 mod taskbar;
 mod text;

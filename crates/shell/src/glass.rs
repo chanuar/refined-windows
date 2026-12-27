@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIDevice3};
 use windows::Win32::System::WinRT::Composition::{
     ICompositionDrawingSurfaceInterop, ICompositorDesktopInterop, ICompositorInterop,
 };
@@ -42,6 +42,7 @@ use crate::pointer_light::PointerLight;
 use crate::radial::RadialBrush;
 use crate::saturation::saturated;
 use crate::slide::{Slide, slide};
+use crate::spare_memory::SpareMemory;
 use crate::text::Text;
 use crate::tiles::TileLayer;
 
@@ -62,6 +63,7 @@ pub(crate) struct Glass {
     chrome: Chrome,
     text_percent: u32,
     text: Text,
+    pub(crate) spare_memory: SpareMemory,
     _queue: DispatcherQueueController,
 }
 
@@ -71,7 +73,7 @@ impl Glass {
         unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }?;
         let queue = create_dispatcher_queue()?;
         let compositor = Compositor::new()?;
-        let graphics = create_software_graphics_device(&compositor)?;
+        let (graphics, spare_memory) = create_software_graphics_device(&compositor)?;
         let chrome = Chrome::for_mode(ColorMode::default());
         Ok(Self {
             blurred_backdrop: saturated(
@@ -89,6 +91,7 @@ impl Glass {
             chrome,
             text_percent: appearance::text_percent(),
             text: Text::new()?,
+            spare_memory,
             graphics,
             compositor,
             _queue: queue,
@@ -533,7 +536,9 @@ fn create_dispatcher_queue() -> Result<DispatcherQueueController> {
     unsafe { CreateDispatcherQueueController(options) }
 }
 
-fn create_software_graphics_device(compositor: &Compositor) -> Result<CompositionGraphicsDevice> {
+fn create_software_graphics_device(
+    compositor: &Compositor,
+) -> Result<(CompositionGraphicsDevice, SpareMemory)> {
     let mut device: Option<ID3D11Device> = None;
     // SAFETY: no adapter or software module is needed for WARP, no feature levels are forced, and
     // `device` is a valid out pointer owned by this frame.
@@ -558,7 +563,11 @@ fn create_software_graphics_device(compositor: &Compositor) -> Result<Compositio
     let d2d: ID2D1Device = unsafe { factory.CreateDevice(&dxgi) }?;
     let interop: ICompositorInterop = compositor.cast()?;
     // SAFETY: the Direct2D device is live and owned by this thread, like the compositor.
-    unsafe { interop.CreateGraphicsDevice(&d2d) }
+    let graphics = unsafe { interop.CreateGraphicsDevice(&d2d) }?;
+    Ok((
+        graphics,
+        SpareMemory::new(d2d, dxgi.cast::<IDXGIDevice3>()?),
+    ))
 }
 
 pub(crate) fn to_f32(pixels: i32) -> f32 {
