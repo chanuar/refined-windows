@@ -350,16 +350,19 @@ fn draw_device(column: &mut Column<'_>, device: &PairedDevice, locale: Locale) {
     let palette = column.palette;
     let top = column.y;
     let right = column.right;
-    if let Some(does) = does {
-        let does_style = style(12.0, Weight::Semibold, palette.mint);
-        let size = column.measure(does, does_style);
-        column.y = top + (TALL_ROW_HEIGHT - size.height) / 2.0;
-        column.text_at(does, does_style, right - size.width, None);
+    let does_style = style(12.0, Weight::Semibold, palette.mint);
+    let does = does.map(|does| (does, column.measure(does, does_style)));
+    if let Some((_, size)) = does {
         column.right = right - size.width - GAP;
     }
-    column.y = top;
     draw_tall_row(column, device_glyph(device.kind), &device.name, state, None);
     column.right = right;
+    if let Some((does, size)) = does {
+        let below = column.y;
+        column.y = top + (TALL_ROW_HEIGHT - size.height) / 2.0;
+        column.text_at(does, does_style, right - size.width, None);
+        column.y = below;
+    }
     if let Some(action) = action {
         column.hits.push(HitArea {
             area: row_area(column, top, TALL_ROW_HEIGHT),
