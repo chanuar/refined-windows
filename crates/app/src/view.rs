@@ -531,6 +531,7 @@ impl<C: Clock> AppPresenter<C> {
     fn warn_about_hotkey(&self, hotkey: Hotkey) {
         if let Some(sender) = &self.alert_sender {
             let locale = self.locale();
+            let hotkey = format::hotkey(hotkey, locale);
             sender.tell(
                 match locale.language {
                     Language::Spanish => format!("No se pudo usar {hotkey}"),
@@ -685,7 +686,7 @@ impl<C: Clock> AppPresenter<C> {
                 })
                 .collect(),
             language: self.settings.language,
-            hotkey: self.settings.hotkey().to_string(),
+            hotkey: format::hotkey(self.settings.hotkey(), self.locale()),
             hotkey_state: self.hotkey_state.clone(),
             problems: problems(
                 self.save_report,
@@ -960,6 +961,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
     }
 
+    fn windows_settings_changed(&mut self) -> bool {
+        let locale = Locale::of_windows();
+        std::mem::replace(&mut self.windows_locale, locale) != locale
+    }
+
     fn act(&mut self, action: &Action) {
         if let Action::Dock(command) = action {
             match command {
@@ -1096,7 +1102,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             if self.hotkey_state != HotkeyState::Recording {
                 self.warn_about_hotkey(hotkey);
             }
-            self.hotkey_state = HotkeyState::Failed(hotkey.to_string());
+            self.hotkey_state = HotkeyState::Failed(format::hotkey(hotkey, self.locale()));
             return;
         }
         self.hotkey_state = HotkeyState::Idle;
@@ -1369,23 +1375,19 @@ impl View {
                 ),
                 tile(
                     snapshot.month_commits.total,
-                    format::commits_this_month(month, locale),
+                    format::commits_this_month(snapshot.month_commits.total, month, locale),
                     &profile,
                     false,
                 ),
                 tile(
                     snapshot.authored_pull_requests.total,
-                    locale
-                        .pick("PRs tuyas abiertas", "your open PRs")
-                        .to_owned(),
+                    format::open_pull_requests(snapshot.authored_pull_requests.total, locale),
                     PULLS_URL,
                     false,
                 ),
                 tile(
                     snapshot.review_requests.total,
-                    locale
-                        .pick("pendientes de tu revisión", "waiting for your review")
-                        .to_owned(),
+                    format::pending_reviews(snapshot.review_requests.total, locale),
                     REVIEWS_URL,
                     snapshot.review_requests.total > 0,
                 ),
@@ -1454,7 +1456,7 @@ impl View {
                 format::data_age(reading.age(now), locale)
             ),
             Some(_) => format::data_age(reading.age(now), locale),
-            None => format::commits_this_month_short(month, locale),
+            None => format::commits_this_month_short(snapshot.month_commits.total, month, locale),
         };
         let pill = ActivityPill {
             weeks: if failure.is_some() {
@@ -1472,7 +1474,7 @@ impl View {
             name: format!(
                 "{}: {count} {}",
                 locale.pick("Actividad en GitHub", "GitHub activity"),
-                format::commits_this_month(month, locale)
+                format::commits_this_month(snapshot.month_commits.total, month, locale)
             ),
         })
     }

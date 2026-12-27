@@ -4,6 +4,7 @@ use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, TextMetrics, Weight,
 };
 
+use crate::card_scenes::wrapped;
 use crate::language::{Language, LanguageChoice, Locale};
 use crate::panel_rows::{ROW_HEIGHT, SECTION_GAP, SWITCH_WIDTH, draw_switch, row_area};
 use crate::panel_scenes::Column;
@@ -235,7 +236,12 @@ fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState, locale
             palette.amber_text,
         ),
     };
-    column.line(&note, style(11.0, Weight::Regular, color));
+    let note_style = style(11.0, Weight::Regular, color);
+    for line in wrapped(&note, column.width(), |text| {
+        column.measure(text, note_style).width
+    }) {
+        column.line(&line, note_style);
+    }
 }
 
 fn language_row(column: &mut Column<'_>, choice: LanguageChoice, locale: Locale) {
@@ -508,9 +514,14 @@ mod tests {
             &FixedWidthText,
             SPANISH,
         );
+        let texts = texts(&failed);
         assert!(
-            texts(&failed)
-                .contains(&"No se pudo usar Ctrl+Alt+X. Puede que otra aplicación ya lo use.")
+            texts
+                .join(" ")
+                .contains("No se pudo usar Ctrl+Alt+X. Puede que otra aplicación ya lo use.")
+        );
+        assert!(
+            !texts.contains(&"No se pudo usar Ctrl+Alt+X. Puede que otra aplicación ya lo use.")
         );
     }
 }

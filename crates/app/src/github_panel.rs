@@ -309,7 +309,7 @@ fn repositories(
     locale: Locale,
 ) {
     let palette = column.palette;
-    let commits = commits_this_month(month, locale);
+    let commits = commits_this_month(0, month, locale);
     column.line(
         &format!(
             "{} {commits}",

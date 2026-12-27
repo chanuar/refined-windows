@@ -63,6 +63,11 @@ pub trait Presenter {
 
     fn clock_changed(&mut self) {}
 
+    /// Whether something drawn depends on what changed.
+    fn windows_settings_changed(&mut self) -> bool {
+        false
+    }
+
     fn act(&mut self, _action: &Action) {}
 
     fn take_cards(&mut self, _metrics: &dyn TextMetrics) -> Vec<PillView> {
