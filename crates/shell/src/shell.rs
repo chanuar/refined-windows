@@ -948,6 +948,17 @@ impl State {
                 .any(SecondaryBand::fullscreen_changed)
         {
             self.relayout();
+            self.show_new_cards();
+        }
+    }
+
+    fn close_panel_left_behind(&mut self) {
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|panel| !panel.is_in_front())
+        {
+            self.close_panel();
         }
     }
 
@@ -1874,6 +1885,7 @@ fn timer_fired(control: HWND, timer: usize) {
             with_state(|state| {
                 state.sync_autohide();
                 state.relayout();
+                state.show_new_cards();
             });
             schedule_dock_refresh(control);
         }
@@ -2045,7 +2057,10 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_FOREGROUND_CHANGED => {
-            with_state(State::refresh_fullscreen);
+            with_state(|state| {
+                state.refresh_fullscreen();
+                state.close_panel_left_behind();
+            });
             schedule_dock_refresh(hwnd);
             LRESULT(0)
         }
