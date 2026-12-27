@@ -11,15 +11,14 @@ use crate::status_area::{Network, Volume};
 use crate::theme::{Palette, icon_style, style};
 
 const PADDING_X: f32 = 14.0;
+const SECTION_PADDING: f32 = 12.0;
 const ICON_SIZE: f32 = 15.0;
 const ICON_GAP: f32 = 12.0;
-const GROUP_GAP: f32 = 16.0;
 const TIME_SIZE: f32 = 13.0;
 const DATE_SIZE: f32 = 11.0;
 const LINE_GAP: f32 = 0.0;
 const BADGE_HEIGHT: f32 = 18.0;
 const BADGE_PADDING: f32 = 5.5;
-const BADGE_GAP: f32 = 9.0;
 const BADGE_TEXT_SIZE: f32 = 11.0;
 const SHOW_TRAY: char = '\u{E70E}';
 const WIRELESS: char = '\u{E701}';
@@ -65,21 +64,25 @@ pub(crate) fn status_scene(
         metrics.measure(&lines[1], line_styles[1]),
     ];
     let column = line_sizes.iter().map(|size| size.width).fold(0.0, f32::max);
-    let icons_width = icon_sizes.iter().map(|size| size.width).sum::<f32>()
-        + ICON_GAP * (count_of(icons.len()) - 1.0).max(0.0);
-    let quick_end = PADDING_X + icons_width + GROUP_GAP / 2.0;
+    let chevron = icon_sizes.first().filter(|_| reading.has_tray);
+    let tray_end = chevron.map(|size| PADDING_X + size.width + SECTION_PADDING);
+    let quick_start = tray_end.map_or(PADDING_X, |end| end + SECTION_PADDING);
+    let quick_sizes = &icon_sizes[usize::from(reading.has_tray)..];
+    let quick_width = quick_sizes.iter().map(|size| size.width).sum::<f32>()
+        + ICON_GAP * (count_of(quick_sizes.len()) - 1.0).max(0.0);
+    let quick_end = quick_start + quick_width + SECTION_PADDING;
     let badge = count_label(reading.notifications)
-        .map(|label| Badge::new(label, quick_end + GROUP_GAP / 2.0, palette, metrics));
-    let badge_room = badge
-        .as_ref()
-        .map_or(0.0, |badge| badge.area.width + BADGE_GAP);
-    let width = PADDING_X * 2.0 + icons_width + GROUP_GAP + badge_room + column;
+        .map(|label| Badge::new(label, quick_end + SECTION_PADDING, palette, metrics));
+    let clock_start = badge.as_ref().map_or(quick_end, |badge| {
+        badge.area.left + badge.area.width + SECTION_PADDING
+    });
+    let width = clock_start + SECTION_PADDING + column + PADDING_X;
     let mut scene = Scene::new(Size {
         width,
         height: PILL_HEIGHT,
     });
-    let mut left = PADDING_X;
-    for (icon, size) in icons.into_iter().zip(&icon_sizes) {
+    let mut left = tray_end.map_or(quick_start, |_| PADDING_X);
+    for (index, (icon, size)) in icons.into_iter().zip(&icon_sizes).enumerate() {
         scene.shapes.push(Shape::Text {
             origin: Point {
                 x: left,
@@ -89,7 +92,11 @@ pub(crate) fn status_scene(
             style: icon_style,
             max_width: None,
         });
-        left += size.width + ICON_GAP;
+        left = if index == 0 && reading.has_tray {
+            quick_start
+        } else {
+            left + size.width + ICON_GAP
+        };
     }
     let spoken_time = lines.join(", ");
     let column_right = width - PADDING_X;
@@ -107,11 +114,9 @@ pub(crate) fn status_scene(
         });
         top += size.height + LINE_GAP;
     }
-    let chevron = icon_sizes.first().filter(|_| reading.has_tray);
-    push_icon_hits(&mut scene, chevron.map(|size| size.width), quick_end);
+    push_icon_hits(&mut scene, tray_end, quick_end);
     if let Some(badge) = badge {
-        let right = badge.area.left + badge.area.width + BADGE_GAP / 2.0;
-        let area = Area::new(quick_end, 0.0, right - quick_end, PILL_HEIGHT);
+        let area = Area::new(quick_end, 0.0, clock_start - quick_end, PILL_HEIGHT);
         scene.label(area, format!("Notificaciones: {}", badge.label));
         scene.hits.push(HitArea {
             area,
@@ -119,7 +124,7 @@ pub(crate) fn status_scene(
         });
         badge.draw(&mut scene, palette);
     }
-    push_clock_hit(&mut scene, quick_end, width, spoken_time);
+    push_clock_hit(&mut scene, clock_start, width, spoken_time);
     scene
 }
 
@@ -132,19 +137,17 @@ fn push_clock_hit(scene: &mut Scene, left: f32, right: f32, spoken_time: String)
     });
 }
 
-fn push_icon_hits(scene: &mut Scene, chevron_width: Option<f32>, end: f32) {
-    let tray_end = chevron_width.map_or(0.0, |width| PADDING_X + width + ICON_GAP / 2.0);
-    if chevron_width.is_some() {
-        scene.label(
-            Area::new(0.0, 0.0, tray_end, PILL_HEIGHT),
-            "Iconos de la bandeja",
-        );
+fn push_icon_hits(scene: &mut Scene, tray_end: Option<f32>, end: f32) {
+    if let Some(tray_end) = tray_end {
+        let tray = Area::new(0.0, 0.0, tray_end, PILL_HEIGHT);
+        scene.label(tray, "Iconos de la bandeja");
         scene.hits.push(HitArea {
-            area: Area::new(0.0, 0.0, tray_end, PILL_HEIGHT),
+            area: tray,
             action: Action::ShowTray,
         });
     }
-    let quick_settings = Area::new(tray_end, 0.0, end - tray_end, PILL_HEIGHT);
+    let start = tray_end.unwrap_or(0.0);
+    let quick_settings = Area::new(start, 0.0, end - start, PILL_HEIGHT);
     scene.label(quick_settings, "Red y volumen");
     scene.hits.push(HitArea {
         area: quick_settings,
@@ -223,6 +226,7 @@ const fn volume_glyph(volume: Volume) -> char {
 mod tests {
     use super::*;
     use crate::pill_scenes::tests::FixedWidthText;
+    use refined_windows_core::highlight::{Glass, highlight_at};
 
     fn reading(network: Network, volume: Option<Volume>) -> StatusReading {
         StatusReading {
@@ -366,6 +370,113 @@ mod tests {
         };
         assert_eq!(at(16.0), Some(Action::ShowTray));
         assert_eq!(at(44.0), Some(Action::Dock(DockCommand::OpenQuickSettings)));
+    }
+
+    fn every_state() -> Vec<StatusReading> {
+        let volume = Volume {
+            percent: 50,
+            muted: false,
+        };
+        let mut states = Vec::new();
+        for has_tray in [false, true] {
+            for volume in [None, Some(volume)] {
+                for notifications in [0, 1, 12, 120] {
+                    states.push(StatusReading {
+                        notifications,
+                        has_tray,
+                        ..reading(Network::Wired, volume)
+                    });
+                }
+            }
+        }
+        states
+    }
+
+    fn text_areas(scene: &Scene) -> Vec<Area> {
+        scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text {
+                    origin,
+                    text,
+                    style,
+                    ..
+                } => {
+                    let size = FixedWidthText.measure(text, *style);
+                    Some(Area::new(origin.x, origin.y, size.width, size.height))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_hover_wraps_its_content_with_the_same_margin_on_both_sides() {
+        for state in every_state() {
+            let scene = status_scene(&state, &Palette::dark(), &FixedWidthText);
+            let window = Size {
+                width: scene.size.width,
+                height: 42.0,
+            };
+            let origin = Point { x: 0.0, y: 3.0 };
+            for hit in &scene.hits {
+                let middle = Point {
+                    x: hit.area.left + hit.area.width / 2.0,
+                    y: 21.0,
+                };
+                let lit = highlight_at(&scene, origin, window, Glass::Capsule, middle)
+                    .expect("every part of the group lights up");
+                let content: Vec<Area> = text_areas(&scene)
+                    .into_iter()
+                    .filter(|text| {
+                        hit.area.contains(Point {
+                            x: text.left,
+                            y: 18.0,
+                        })
+                    })
+                    .collect();
+                let start = content
+                    .iter()
+                    .map(|text| text.left)
+                    .fold(f32::MAX, f32::min);
+                let end = content
+                    .iter()
+                    .map(|text| text.left + text.width)
+                    .fold(0.0, f32::max);
+                let before = start - lit.area.left;
+                let after = lit.area.left + lit.area.width - end;
+                assert!(
+                    (before - after).abs() < 0.1,
+                    "{:?}: {before} {after}",
+                    hit.action
+                );
+                assert!(before >= 8.0, "{:?}: {before}", hit.action);
+                for text in content {
+                    for x in [text.left, text.left + text.width] {
+                        for y in [text.top, text.top + text.height] {
+                            let corner = Point { x, y: y + origin.y };
+                            assert!(lit.contains(corner), "{:?}: {corner:?}", hit.action);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_parts_of_the_group_leave_no_gap_between_them() {
+        for state in every_state() {
+            let scene = status_scene(&state, &Palette::dark(), &FixedWidthText);
+            let mut areas: Vec<Area> = scene.hits.iter().map(|hit| hit.area).collect();
+            areas.sort_by(|first, second| first.left.total_cmp(&second.left));
+            let mut reached = 0.0;
+            for area in areas {
+                assert!((area.left - reached).abs() < 0.01);
+                reached = area.left + area.width;
+            }
+            assert!((reached - scene.size.width).abs() < 0.01);
+        }
     }
 
     #[test]
