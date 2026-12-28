@@ -95,6 +95,7 @@ What the panels show stays on your PC:
 - **Notifications** are read from Windows, kept in memory only and never saved.
 - **Search** asks the index of Windows, so it finds what Windows has indexed. The results come from your PC only, and what you type is not saved. To hide the recent files, turn off **Recent files in the Start menu** in the settings.
 - **Nearby networks** are listed by Windows only to apps with location access. The list is read while it is on screen and is not saved. The password of a network goes to Windows, which saves it only if the network accepts it.
+- **New versions** are looked for in the releases of this repository when the app starts and every 6 hours. The request goes to GitHub without your account and says only which version you have. The app tells you once and never installs anything by itself. To stop it, turn off **Tell me when there is a new version** in the settings; **Check now** still works.
 - **Errors** are written to `errors.log`, in `%LOCALAPPDATA%\Refined Windows`: when it happened, which part failed and the error code. It holds no answers from GitHub, GitLab, Codex or Claude, nothing you type and no names of networks, devices or files. The app never sends it.
 
 ## Claude usage limits
