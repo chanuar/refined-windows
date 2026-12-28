@@ -5,6 +5,7 @@ use crate::github::{CalendarDate, iso_date_time_utc};
 pub(super) const CALENDAR: &str =
     "query { currentUser { contributionCalendar { days { date count } } } }";
 pub(super) const EVENTS_PER_PAGE: usize = 100;
+const PIPELINES_PER_PROJECT: usize = 100;
 
 const MERGE_REQUESTS: &str = include_str!("merge_requests.graphql");
 
@@ -26,7 +27,7 @@ pub(super) fn merge_requests_and_pipelines(
     MERGE_REQUESTS.replace(
         "#projects",
         &format!(
-            "projects(ids: [{}], first: {}) {{ nodes {{ id fullPath webUrl pipelines(username: {username}, updatedAfter: \"{from}\", first: 10) {{ nodes {{ path ref status updatedAt }} }} }} }}",
+            "projects(ids: [{}], first: {}) {{ nodes {{ id fullPath webUrl pipelines(username: {username}, updatedAfter: \"{from}\", first: {PIPELINES_PER_PROJECT}) {{ nodes {{ path ref status updatedAt }} }} }} }}",
             ids.join(", "),
             projects.len(),
         ),
