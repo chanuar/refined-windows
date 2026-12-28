@@ -20,6 +20,7 @@ mod connection_scenes;
 mod connections;
 mod data_thread;
 mod default_output;
+mod do_not_disturb;
 mod dock_loader;
 mod dock_scenes;
 mod durable_file;
@@ -37,6 +38,7 @@ mod media_scenes;
 mod network;
 mod notifications;
 mod open_windows;
+mod own_process;
 mod package_logo;
 mod panel_rows;
 mod panel_scenes;
@@ -92,6 +94,7 @@ use refined_windows_core::time::SystemClock;
 
 use crate::connections::Connections;
 use crate::data_thread::{DataThread, Demand};
+use crate::do_not_disturb::DoNotDisturb;
 use crate::dock_loader::DockLoader;
 use crate::language::{Language, Locale};
 use crate::media::MediaWatcher;
@@ -121,6 +124,7 @@ fn main() -> ExitCode {
         (Some("statusline"), Some("install")) => claude_setup::install_command(),
         (Some("statusline"), Some("uninstall")) => claude_setup::uninstall_command(),
         (Some(default_output::COMMAND), Some(device)) => default_output::run(device),
+        (Some(do_not_disturb::COMMAND), Some(wanted)) => do_not_disturb::run(wanted),
         (Some("restore-taskbar"), None) => taskbar_guard::restore(),
         (Some(taskbar_guard::LAUNCH_COMMAND), Some(parent)) => taskbar_guard::launch(parent),
         (Some(taskbar_guard::COMMAND), Some(parent)) => taskbar_guard::run(parent),
@@ -216,12 +220,10 @@ fn start() -> Result<(), Box<dyn Error>> {
     }
     let (report, reports) = mpsc::channel();
     let store = SettingsStore::start(settings_path, {
-        let wake = Arc::clone(&wake_when_ready);
+        let wake = wakes(&wake_when_ready);
         move |outcome| {
             let _sent = report.send(outcome);
-            if let Some(notifier) = wake.get() {
-                notifier.notify();
-            }
+            wake();
         }
     })?;
     let saver = store.sender().ok_or("the settings store has no sender")?;
@@ -236,6 +238,10 @@ fn start() -> Result<(), Box<dyn Error>> {
     let start_notifications = {
         let wake = wakes(&wake_when_ready);
         move || NotificationWatcher::start(wake.clone())
+    };
+    let start_do_not_disturb = {
+        let wake = wakes(&wake_when_ready);
+        move || DoNotDisturb::start(wake.clone())
     };
     let start_taskbar_reader = {
         let wake = redraws_dock(&wake_when_ready);
@@ -263,6 +269,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_media(start_media)
                 .with_dock_loader(dock_loader)
                 .with_notifications(start_notifications)
+                .with_do_not_disturb(start_do_not_disturb)
                 .with_taskbar_reader(start_taskbar_reader)
                 .with_sound(start_sound)
                 .with_connections(start_connections)
@@ -289,8 +296,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     drop(shell);
     drop(store);
     data.stop();
-    result?;
-    Ok(())
+    Ok(result?)
 }
 
 fn material() -> Material {

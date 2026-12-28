@@ -41,7 +41,7 @@ impl RadialBrush {
     }
 }
 
-fn faded(color: Color, percent: u16) -> Color {
+pub(crate) fn faded(color: Color, percent: u16) -> Color {
     Color {
         A: u8::try_from(u16::from(color.A) * percent / 100).unwrap_or(u8::MAX),
         ..color

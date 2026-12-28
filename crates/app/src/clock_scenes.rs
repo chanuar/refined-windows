@@ -9,7 +9,7 @@ use refined_windows_core::notifications::{
 };
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{
-    Action, Area, HitArea, Point, Scene, Shape, TextMetrics, TextStyle, Weight, WheelArea,
+    Action, Area, HitArea, Point, Scene, Shape, TextMetrics, TextStyle, Wave, Weight, WheelArea,
 };
 use refined_windows_core::scroll::ListName;
 
@@ -58,6 +58,9 @@ const NEXT: char = '\u{E76C}';
 const FOLD: char = '\u{E70D}';
 const UNFOLD: char = '\u{E70E}';
 const LINK_GAP: f32 = 4.0;
+const MOON: char = '\u{E708}';
+const MOON_GLYPH: f32 = 16.0;
+const MOON_RADIUS: f32 = 15.0;
 
 pub(crate) enum Notices<'a> {
     Off,
@@ -76,6 +79,8 @@ pub(crate) struct ClockPanel<'a> {
     pub(crate) today: LocalDateTime,
     pub(crate) months_away: i32,
     pub(crate) show_calendar: bool,
+    /// Unknown when Windows does not tell.
+    pub(crate) do_not_disturb: Option<bool>,
     pub(crate) room: f32,
 }
 
@@ -91,7 +96,7 @@ pub(crate) fn clock_panel(
         &panel.notices,
         Notices::List { notifications, .. } if !notifications.is_empty()
     );
-    draw_header(&mut column, has_notifications, locale);
+    let wave = draw_header(&mut column, panel.do_not_disturb, has_notifications, locale);
     column.gap(HEADER_GAP);
     let mut wheels = Vec::new();
     let mut layout = ListLayout::default();
@@ -147,14 +152,15 @@ pub(crate) fn clock_panel(
     draw_link(
         &mut column,
         locale.pick(
-            "No molestar y concentración en Windows",
-            "Do not disturb and focus in Windows",
+            "Sesión de concentración en Windows",
+            "Focus session in Windows",
         ),
         Action::Dock(DockCommand::OpenNotifications),
     );
     let mut scene = column.into_scene(PANEL_WIDTH, PADDING_BOTTOM);
     scene.wheels = wheels;
     scene.list = layout.scroll;
+    scene.wave = wave;
     (scene, layout)
 }
 
@@ -170,28 +176,91 @@ fn height_below(show_calendar: bool) -> f32 {
     1.0 + calendar + 1.0 + LINK_GAP + ROW_HEIGHT + PADDING_BOTTOM
 }
 
-fn draw_header(column: &mut Column<'_>, can_dismiss: bool, locale: Locale) {
+fn draw_header(
+    column: &mut Column<'_>,
+    do_not_disturb: Option<bool>,
+    can_dismiss: bool,
+    locale: Locale,
+) -> Option<Wave> {
     let palette = column.palette;
     let title = style(16.0, Weight::Semibold, palette.text());
-    let heading = locale.pick("Notificaciones", "Notifications");
-    let dismiss_all = locale.pick("Borrar todas", "Clear all");
-    if !can_dismiss {
-        column.line(heading, title);
-        return;
-    }
-    let link = style(12.0, Weight::Regular, palette.link);
     let top = column.y;
-    let width = column.measure(dismiss_all, link).width;
-    column.spread(heading, title, dismiss_all, link);
-    column.hits.push(HitArea {
-        area: Area::new(
-            column.right - width - ROW_INSET,
-            top - ROW_INSET / 2.0,
-            width + ROW_INSET * 2.0,
-            column.y - top + ROW_INSET,
-        ),
-        action: Action::Notifications(NotificationCommand::DismissAll),
+    let height = column
+        .text_at(
+            locale.pick("Notificaciones", "Notifications"),
+            title,
+            column.left,
+            None,
+        )
+        .height;
+    let mut right = column.right;
+    let wave = do_not_disturb.and_then(|on| {
+        let area = Area::new(
+            column.right + ROW_INSET - MONTH_BUTTON,
+            top + (height - MONTH_BUTTON) / 2.0,
+            MONTH_BUTTON,
+            MONTH_BUTTON,
+        );
+        right = area.left - ROW_INSET;
+        draw_do_not_disturb(column, on, area, locale)
     });
+    if can_dismiss {
+        let dismiss_all = locale.pick("Borrar todas", "Clear all");
+        let link = style(12.0, Weight::Regular, palette.link);
+        let size = column.measure(dismiss_all, link);
+        let left = right - size.width;
+        column.y = top + (height - size.height) / 2.0;
+        column.text_at(dismiss_all, link, left, None);
+        column.hits.push(HitArea {
+            area: Area::new(
+                left - ROW_INSET,
+                top - ROW_INSET / 2.0,
+                size.width + ROW_INSET * 2.0,
+                height + ROW_INSET,
+            ),
+            action: Action::Notifications(NotificationCommand::DismissAll),
+        });
+    }
+    column.y = top + height;
+    wave
+}
+
+fn draw_do_not_disturb(
+    column: &mut Column<'_>,
+    on: bool,
+    area: Area,
+    locale: Locale,
+) -> Option<Wave> {
+    let palette = column.palette;
+    let center = Point {
+        x: area.left + area.width / 2.0,
+        y: area.top + area.height / 2.0,
+    };
+    let color = if on {
+        column.shapes.push(Shape::Circle {
+            center,
+            radius: MOON_RADIUS,
+            fill: palette.mint,
+        });
+        palette.on_accent
+    } else {
+        palette.secondary()
+    };
+    let glyph = icon_style(MOON_GLYPH, color);
+    centered(column, &MOON.to_string(), glyph, area);
+    column.labels.push(Label {
+        area,
+        text: locale.pick("No molestar", "Do not disturb").to_owned(),
+        checked: Some(on),
+    });
+    column.hits.push(HitArea {
+        area,
+        action: Action::ClockPanel(ClockPanelCommand::ToggleDoNotDisturb),
+    });
+    on.then_some(Wave {
+        center,
+        color: palette.mint,
+    })
 }
 
 fn draw_lines(column: &mut Column<'_>, lines: &[&str]) {
@@ -453,21 +522,6 @@ fn draw_month_bar(column: &mut Column<'_>, panel: &ClockPanel<'_>, month: &Month
     let size = column.measure(&title, heading);
     column.y = top + (MONTH_HEIGHT - size.height) / 2.0;
     column.text_at(&title, heading, column.left, None);
-    if panel.show_calendar && panel.months_away != 0 {
-        let area = Area::new(
-            column.left - ROW_INSET,
-            top,
-            size.width + ROW_INSET * 2.0,
-            MONTH_HEIGHT,
-        );
-        let name = locale.pick("volver a hoy", "back to today");
-        push_button(
-            column,
-            area,
-            format!("{title}, {name}"),
-            ClockPanelCommand::ShowThisMonth,
-        );
-    }
     let fold = if panel.show_calendar {
         (
             FOLD,
@@ -508,6 +562,29 @@ fn draw_month_bar(column: &mut Column<'_>, panel: &ClockPanel<'_>, month: &Month
         centered(column, &glyph.to_string(), glyph_style, area);
         push_button(column, area, name.to_owned(), command);
     }
+    let bar = Area::new(
+        column.left - ROW_INSET,
+        top,
+        left - column.left + ROW_INSET,
+        MONTH_HEIGHT,
+    );
+    let (name, command) = if panel.show_calendar && panel.months_away != 0 {
+        (
+            locale.pick("volver a hoy", "back to today"),
+            ClockPanelCommand::ShowThisMonth,
+        )
+    } else if panel.show_calendar {
+        (
+            locale.pick("plegar el calendario", "collapse the calendar"),
+            ClockPanelCommand::ToggleCalendar,
+        )
+    } else {
+        (
+            locale.pick("desplegar el calendario", "expand the calendar"),
+            ClockPanelCommand::ToggleCalendar,
+        )
+    };
+    push_button(column, bar, format!("{title}, {name}"), command);
     column.y = top + MONTH_HEIGHT;
 }
 
@@ -623,6 +700,7 @@ mod tests {
             today: LocalDateTime::at(2026, 12, 27, 16, 3),
             months_away: 0,
             show_calendar: true,
+            do_not_disturb: Some(false),
             room: PLENTY,
         }
     }
@@ -690,6 +768,57 @@ mod tests {
             x: area.left + area.width / 2.0,
             y: area.top + area.height / 2.0,
         }
+    }
+
+    #[test]
+    fn the_whole_date_folds_the_calendar_and_comes_back_from_another_month() {
+        let nothing = HashSet::new();
+        let pressed_on_date = |show_calendar, months_away| {
+            let panel = ClockPanel {
+                months_away,
+                show_calendar,
+                ..panel(&nothing)
+            };
+            let (scene, _) = drawn(&panel, SPANISH);
+            let area = elements(&scene)
+                .into_iter()
+                .find(|element| element.name.contains("calendario") || element.name.contains("hoy"))
+                .expect("the date")
+                .area;
+            assert!(area.width > 200.0, "{area:?}");
+            scene.hit(middle(area)).map(|hit| hit.action.clone())
+        };
+        let toggle = Some(Action::ClockPanel(ClockPanelCommand::ToggleCalendar));
+        assert_eq!(pressed_on_date(true, 0), toggle);
+        assert_eq!(pressed_on_date(false, 0), toggle);
+        assert_eq!(pressed_on_date(false, 3), toggle);
+        assert_eq!(
+            pressed_on_date(true, 3),
+            Some(Action::ClockPanel(ClockPanelCommand::ShowThisMonth))
+        );
+    }
+
+    #[test]
+    fn do_not_disturb_is_a_switch_that_sends_a_wave_only_while_on() {
+        let nothing = HashSet::new();
+        let shown = |do_not_disturb| {
+            let panel = ClockPanel {
+                do_not_disturb,
+                ..panel(&nothing)
+            };
+            let (scene, _) = drawn(&panel, ENGLISH);
+            let role = elements(&scene)
+                .into_iter()
+                .find(|element| element.name == "Do not disturb")
+                .map(|element| element.role);
+            (role, scene.wave.is_some())
+        };
+        assert_eq!(shown(None), (None, false));
+        assert_eq!(
+            shown(Some(false)),
+            (Some(Role::Switch { on: false }), false)
+        );
+        assert_eq!(shown(Some(true)), (Some(Role::Switch { on: true }), true));
     }
 
     #[test]

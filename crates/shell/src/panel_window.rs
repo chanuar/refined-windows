@@ -263,6 +263,9 @@ impl PanelWindow {
                 }
                 self.draw(glass)?;
             }
+            if let (None, Some(wave)) = (&before.wave, &self.scene.wave) {
+                self.visual.run_wave(glass, wave, dpi)?;
+            }
         }
         self.place(anchor)?;
         Ok(turns)

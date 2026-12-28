@@ -1,7 +1,5 @@
 use std::ffi::c_void;
-use std::process::{Command, ExitCode, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::ExitCode;
 
 use windows::Win32::Media::Audio::{
     ERole, IMMDeviceEnumerator, MMDeviceEnumerator, eCommunications, eConsole, eMultimedia, eRender,
@@ -15,8 +13,6 @@ use crate::open_windows::take_co_task_string;
 
 pub(crate) const COMMAND: &str = "use-output";
 const POLICY_CONFIG: GUID = GUID::from_u128(0x870a_f99c_171d_4f9e_af0d_e63d_f40c_2bc9);
-const LONGEST_WAIT: Duration = Duration::from_secs(3);
-const LOOK_EVERY: Duration = Duration::from_millis(15);
 
 /// Windows has no documented way to choose the output. This interface is internal and may change
 /// in any update, so it is only called from a process of its own that ends at once.
@@ -131,32 +127,6 @@ impl Defaults {
         }
         roles
     }
-}
-
-pub(crate) fn choose_in_own_process(device: &str) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let Ok(mut child) = Command::new(exe)
-        .args([COMMAND, device])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let deadline = Instant::now() + LONGEST_WAIT;
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) => thread::sleep(LOOK_EVERY),
-            Err(_) => break,
-        }
-    }
-    let _killed = child.kill();
-    let _ended = child.wait();
-    false
 }
 
 #[cfg(test)]

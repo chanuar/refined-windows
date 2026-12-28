@@ -47,7 +47,9 @@ impl Action {
                 | StartCommand::PinToTaskbar(_),
             )
             | Self::ClockPanel(
-                ClockPanelCommand::ShowThisMonth | ClockPanelCommand::ToggleApp(_),
+                ClockPanelCommand::ShowThisMonth
+                | ClockPanelCommand::ToggleApp(_)
+                | ClockPanelCommand::ToggleDoNotDisturb,
             )
             | Self::Notifications(_)
             | Self::Connections(ConnectionsCommand::Toggle(_))

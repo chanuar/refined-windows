@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface, Result};
 
-use refined_windows_core::scene::{Area, Point, Scene, Shape, Size};
+use refined_windows_core::scene::{Area, Point, Scene, Shape, Size, Wave};
 use refined_windows_core::scene_change::{CommonEnds, Turn};
 use refined_windows_core::scroll::ScrollList;
 
@@ -26,6 +26,7 @@ use crate::motion::Glide;
 use crate::paint::Painter;
 use crate::panel_scroll::PanelScroll;
 use crate::panel_turn::{Ends, Picture, TURN, turn_between};
+use crate::panel_wave::wave;
 
 pub(crate) const MARGIN_DIPS: f32 = 56.0;
 const HOVER_RADIUS_DIPS: f32 = 10.0;
@@ -96,6 +97,7 @@ pub(crate) struct PanelVisual {
     previous: Page,
     turning: Option<ContainerVisual>,
     scrolling: Option<PanelScroll>,
+    wave: Option<ContainerVisual>,
     border: CompositionDrawingSurface,
     border_brush: CompositionNineGridBrush,
     corner_dips: f32,
@@ -169,6 +171,7 @@ impl PanelVisual {
             previous: Page::new(glass)?,
             turning: None,
             scrolling: None,
+            wave: None,
             border,
             border_brush,
             corner_dips,
@@ -321,6 +324,21 @@ impl PanelVisual {
             draw_rows(scrolling, glass, scene, list, marked, dpi)?;
         }
         scrolling.go(&glass.compositor, list, marked.bar, glides, dpi)
+    }
+
+    /// It runs behind the content and is out of sight when it ends.
+    pub(crate) fn run_wave(&mut self, glass: &Glass, from: &Wave, dpi: u32) -> Result<()> {
+        if !animations_enabled() {
+            return Ok(());
+        }
+        let layers = self.pages.Parent()?.Children()?;
+        if let Some(before) = self.wave.take() {
+            layers.Remove(&before)?;
+        }
+        let rings = wave(&glass.compositor, from, self.content.size, scale_of(dpi))?;
+        layers.InsertBelow(&rings, &self.pages)?;
+        self.wave = Some(rings);
+        Ok(())
     }
 
     /// The page has to be drawn again after this, with the list in it.

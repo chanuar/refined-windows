@@ -30,7 +30,7 @@ impl ClockPanelState {
                     self.open_apps.insert(app.clone());
                 }
             }
-            ClockPanelCommand::ToggleCalendar => {}
+            ClockPanelCommand::ToggleCalendar | ClockPanelCommand::ToggleDoNotDisturb => {}
         }
     }
 
