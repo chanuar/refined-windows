@@ -496,11 +496,11 @@ impl State {
     }
 
     fn pill_spacing(&self) -> BandSpacing {
-        let dock_width = self
-            .dock_view
+        self.dock_view
             .as_ref()
-            .map_or(0, |view| dips_to_whole(view.scene.size.width));
-        BandSpacing::DEFAULT.leaving_center(dock_width)
+            .map_or(BandSpacing::DEFAULT, |view| {
+                BandSpacing::DEFAULT.leaving_center(dips_to_whole(view.scene.size.width))
+            })
     }
 
     fn dock_sent(&self, sender: WPARAM) -> Option<usize> {
