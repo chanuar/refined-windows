@@ -9,6 +9,7 @@ use refined_windows_core::usage::Level;
 use serde::{Deserialize, Serialize};
 
 use crate::card_scenes::{CardContent, UsageAlert};
+use crate::durable_file;
 use crate::format;
 use crate::language::Locale;
 use crate::local_time::to_local;
@@ -140,9 +141,7 @@ fn deliver(
 }
 
 fn save(path: &Path, records: &[Record]) -> io::Result<()> {
-    let draft = path.with_extension("json.new");
-    std::fs::write(&draft, serde_json::to_vec(records)?)?;
-    std::fs::rename(&draft, path)
+    durable_file::replace(path, &serde_json::to_vec(records)?)
 }
 
 pub(crate) fn message(

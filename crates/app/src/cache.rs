@@ -8,6 +8,8 @@ use refined_windows_core::usage::{Percent, UsageLimits, UsageWindow};
 use refined_windows_sources::github::GitHubSnapshot;
 use serde::{Deserialize, Serialize};
 
+use crate::durable_file;
+
 const VERSION: u32 = 1;
 pub(crate) const FILE_NAME: &str = "cache.json";
 
@@ -66,11 +68,7 @@ impl Cache {
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
-        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&temporary, self.encode()?)?;
-        std::fs::rename(&temporary, path).inspect_err(|_| {
-            let _removed = std::fs::remove_file(&temporary);
-        })
+        durable_file::replace(path, &self.encode()?)
     }
 
     fn encode(&self) -> io::Result<Vec<u8>> {
@@ -254,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_percent_drops_that_reading() {
+    fn a_file_with_the_wrong_kind_of_value_is_ignored() {
         let bytes = br#"{"version":1,"codex":{"read_at":1,"short":{"used":"x","length_seconds":1,"resets_at":2},"weekly":null},"github":null}"#;
         assert_eq!(Cache::decode(bytes), None);
     }
