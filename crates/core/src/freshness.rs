@@ -7,6 +7,7 @@ pub enum Source {
     Codex,
     Claude,
     GitHub,
+    GitLab,
 }
 
 impl Source {
@@ -14,7 +15,7 @@ impl Source {
         match self {
             Self::Codex => Duration::from_mins(15),
             Self::Claude => Duration::from_mins(30),
-            Self::GitHub => Duration::from_hours(1),
+            Self::GitHub | Self::GitLab => Duration::from_hours(1),
         }
     }
 }
@@ -86,7 +87,12 @@ mod tests {
 
     #[test]
     fn reading_exactly_at_the_threshold_is_still_fresh() {
-        for source in [Source::Codex, Source::Claude, Source::GitHub] {
+        for source in [
+            Source::Codex,
+            Source::Claude,
+            Source::GitHub,
+            Source::GitLab,
+        ] {
             let limit = i64::try_from(source.stale_after().as_secs()).expect("small threshold");
             assert_eq!(reading().freshness(source, after(limit)), Freshness::Fresh);
         }
@@ -94,7 +100,12 @@ mod tests {
 
     #[test]
     fn reading_one_second_past_the_threshold_is_stale() {
-        for source in [Source::Codex, Source::Claude, Source::GitHub] {
+        for source in [
+            Source::Codex,
+            Source::Claude,
+            Source::GitHub,
+            Source::GitLab,
+        ] {
             let limit = i64::try_from(source.stale_after().as_secs()).expect("small threshold");
             assert_eq!(
                 reading().freshness(source, after(limit + 1)),

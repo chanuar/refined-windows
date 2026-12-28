@@ -24,8 +24,15 @@ pub(crate) struct Gauge {
     pub(crate) stale: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActivityIcon {
+    Commit,
+    MergeRequest,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ActivityPill {
+    pub(crate) icon: ActivityIcon,
     pub(crate) weeks: Vec<[Option<u32>; DAYS]>,
     pub(crate) count: String,
     pub(crate) caption: String,
@@ -45,7 +52,7 @@ pub(crate) fn limits_pill(gauges: &[Gauge], palette: &Palette, metrics: &dyn Tex
     scene(x + 16.0, shapes)
 }
 
-pub(crate) fn github_pill(
+pub(crate) fn activity_pill(
     pill: &ActivityPill,
     palette: &Palette,
     metrics: &dyn TextMetrics,
@@ -56,11 +63,11 @@ pub(crate) fn github_pill(
         x: left + 9.0,
         y: MIDDLE,
     };
-    commit_icon(
-        &mut shapes,
-        icon_center,
-        dimmed(palette.text(), pill.dimmed),
-    );
+    let icon_color = dimmed(palette.text(), pill.dimmed);
+    match pill.icon {
+        ActivityIcon::Commit => commit_icon(&mut shapes, icon_center, icon_color),
+        ActivityIcon::MergeRequest => merge_request_icon(&mut shapes, icon_center, icon_color),
+    }
     if let Some(dot) = pill.dot {
         shapes.push(Shape::Circle {
             center: Point {
@@ -220,6 +227,34 @@ fn commit_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
     }
 }
 
+fn merge_request_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
+    let at = |x: f32, y: f32| Point {
+        x: center.x + x,
+        y: center.y + y,
+    };
+    for node in [at(-5.0, -5.5), at(-5.0, 5.5), at(5.0, 5.5)] {
+        shapes.push(Shape::CircleOutline {
+            center: node,
+            radius: 2.5,
+            stroke: 1.8,
+            color,
+        });
+    }
+    for (from, to) in [
+        (at(-5.0, -2.5), at(-5.0, 2.5)),
+        (at(5.0, 2.5), at(5.0, -2.0)),
+        (at(5.0, -2.0), at(1.5, -5.5)),
+        (at(1.5, -5.5), at(-1.5, -5.5)),
+    ] {
+        shapes.push(Shape::Line {
+            from,
+            to,
+            stroke: 1.8,
+            color,
+        });
+    }
+}
+
 fn clock_icon(shapes: &mut Vec<Shape>, center: Point, color: Color) {
     let radius = CLOCK_SIZE * 0.375;
     shapes.push(Shape::CircleOutline {
@@ -372,6 +407,7 @@ pub(crate) mod tests {
         let mut weeks = vec![[Some(3); DAYS]; 7];
         weeks.push([Some(1), Some(0), Some(40), None, None, None, None]);
         ActivityPill {
+            icon: ActivityIcon::Commit,
             weeks,
             count: "356".to_owned(),
             caption: "commits en dic.".to_owned(),
@@ -382,7 +418,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_grid_draws_one_cell_per_known_day() {
-        let scene = github_pill(&activity(None), &Palette::dark(), &FixedWidthText);
+        let scene = activity_pill(&activity(None), &Palette::dark(), &FixedWidthText);
         let cells = scene
             .shapes
             .iter()
@@ -401,7 +437,7 @@ pub(crate) mod tests {
                 .count()
         };
         assert_eq!(
-            filled(&github_pill(
+            filled(&activity_pill(
                 &activity(None),
                 &Palette::dark(),
                 &FixedWidthText
@@ -409,7 +445,7 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(
-            filled(&github_pill(
+            filled(&activity_pill(
                 &activity(Some(AMBER)),
                 &Palette::dark(),
                 &FixedWidthText
@@ -420,7 +456,7 @@ pub(crate) mod tests {
 
     #[test]
     fn light_mode_draws_dark_text_on_the_pill() {
-        let scene = github_pill(&activity(None), &Palette::light(), &FixedWidthText);
+        let scene = activity_pill(&activity(None), &Palette::light(), &FixedWidthText);
         let colors: Vec<Color> = scene
             .shapes
             .iter()

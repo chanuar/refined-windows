@@ -21,7 +21,7 @@ pub fn launch(target: impl FnOnce() -> Option<String> + Send + 'static) {
 }
 
 pub(crate) fn launch_in_browser(url: &str) {
-    if url.starts_with("https://") {
+    if url.starts_with("https://") || url.starts_with("http://") {
         let url = url.to_owned();
         launch(move || Some(url));
     }

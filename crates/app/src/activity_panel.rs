@@ -1,12 +1,12 @@
 use refined_windows_core::scene::{Area, Color, Point, Scene, Shape, Weight};
 
-use crate::format::{commits_this_month, weekday_short_name};
+use crate::format::weekday_short_name;
 use crate::language::Locale;
 use crate::local_time::Weekday;
 use crate::panel_scenes::{BAR_HEIGHT_DIPS, Column};
 use crate::theme::{Palette, style};
 
-pub(crate) const GITHUB_PANEL_WIDTH: f32 = 772.0;
+pub(crate) const ACTIVITY_PANEL_WIDTH: f32 = 772.0;
 pub(crate) const MAX_ROWS: usize = 4;
 const PADDING_X: f32 = 22.0;
 const PADDING_Y: f32 = 20.0;
@@ -30,7 +30,8 @@ const FAINT_ALPHA: u8 = 179;
 const COUNT_ALPHA: u8 = 191;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct GitHubPanel {
+pub(crate) struct ActivityPanel {
+    pub(crate) title: &'static str,
     pub(crate) status: String,
     pub(crate) status_warning: bool,
     pub(crate) tiles: Vec<Tile>,
@@ -38,7 +39,8 @@ pub(crate) struct GitHubPanel {
     pub(crate) months: Vec<MonthStart>,
     pub(crate) left_lists: Vec<RowList>,
     pub(crate) right_lists: Vec<RowList>,
-    pub(crate) month: u8,
+    pub(crate) repositories_title: String,
+    pub(crate) no_repositories: String,
     pub(crate) repositories: Vec<RepositoryBar>,
 }
 
@@ -75,18 +77,18 @@ pub(crate) struct Row {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RepositoryBar {
     pub(crate) name: String,
-    pub(crate) commits: u32,
+    pub(crate) count: u32,
     pub(crate) url: String,
 }
 
-pub(crate) fn github_panel(
-    panel: &GitHubPanel,
+pub(crate) fn activity_panel(
+    panel: &ActivityPanel,
     palette: &Palette,
     metrics: &dyn refined_windows_core::scene::TextMetrics,
     locale: Locale,
 ) -> Scene {
-    let mut column = Column::new(metrics, palette, GITHUB_PANEL_WIDTH, PADDING_X, PADDING_Y);
-    header(&mut column, panel, locale);
+    let mut column = Column::new(metrics, palette, ACTIVITY_PANEL_WIDTH, PADDING_X, PADDING_Y);
+    header(&mut column, panel);
     column.gap(BLOCK_GAP);
     tiles(&mut column, &panel.tiles);
     column.gap(BLOCK_GAP);
@@ -98,11 +100,11 @@ pub(crate) fn github_panel(
     column.gap(BLOCK_GAP);
     column.divider();
     column.gap(DIVIDER_GAP);
-    repositories(&mut column, panel.month, &panel.repositories, locale);
-    column.into_scene(GITHUB_PANEL_WIDTH, PADDING_Y)
+    repositories(&mut column, panel);
+    column.into_scene(ACTIVITY_PANEL_WIDTH, PADDING_Y)
 }
 
-fn header(column: &mut Column<'_>, panel: &GitHubPanel, locale: Locale) {
+fn header(column: &mut Column<'_>, panel: &ActivityPanel) {
     let palette = column.palette;
     let title_style = style(16.0, Weight::Semibold, palette.text());
     let status_color = if panel.status_warning {
@@ -111,13 +113,12 @@ fn header(column: &mut Column<'_>, panel: &GitHubPanel, locale: Locale) {
         palette.secondary()
     };
     let status_style = style(12.0, Weight::Regular, status_color);
-    let title_text = locale.pick("Actividad en GitHub", "GitHub activity");
-    let title = column.measure(title_text, title_style);
+    let title = column.measure(panel.title, title_style);
     let status = column.measure(&panel.status, status_style);
     let left = column.left;
     let right = column.right;
     let top = column.y;
-    column.text_at(title_text, title_style, left, None);
+    column.text_at(panel.title, title_style, left, None);
     column.y = top + (title.height - status.height).max(0.0);
     let room = right - left - title.width - 16.0;
     let x = right - status.width.min(room);
@@ -302,32 +303,24 @@ fn draw_row(column: &mut Column<'_>, row: &Row) {
     column.y = top + height;
 }
 
-fn repositories(
-    column: &mut Column<'_>,
-    month: u8,
-    repositories: &[RepositoryBar],
-    locale: Locale,
-) {
+fn repositories(column: &mut Column<'_>, panel: &ActivityPanel) {
     let palette = column.palette;
-    let commits = commits_this_month(0, month, locale);
+    let repositories = &panel.repositories;
     column.line(
-        &format!(
-            "{} {commits}",
-            locale.pick("Repos con más", "Repositories with the most")
-        ),
+        &panel.repositories_title,
         style(13.0, Weight::Semibold, palette.text()),
     );
     if repositories.is_empty() {
         column.gap(8.0);
         column.line(
-            &format!("{} {commits}", locale.pick("Sin", "No")),
+            &panel.no_repositories,
             style(13.0, Weight::Regular, palette.ink(FAINT_ALPHA)),
         );
         return;
     }
     let most = repositories
         .iter()
-        .map(|repository| repository.commits)
+        .map(|repository| repository.count)
         .max()
         .unwrap_or(1)
         .max(1);
@@ -336,7 +329,7 @@ fn repositories(
     for repository in repositories {
         column.gap(8.0);
         let top = column.y;
-        let count = repository.commits.to_string();
+        let count = repository.count.to_string();
         let count_size = column.measure(&count, count_style);
         let name = column.text_at(
             &repository.name,
@@ -354,7 +347,7 @@ fn repositories(
             bar_right - bar_left,
             BAR_HEIGHT_DIPS,
         );
-        column.bar_at(track, share(repository.commits, most), palette.mint);
+        column.bar_at(track, share(repository.count, most), palette.mint);
         column.link(
             Area::new(
                 column.left - ROW_BLEED,
@@ -403,8 +396,9 @@ mod tests {
         }
     }
 
-    fn panel(rows: Vec<Row>) -> GitHubPanel {
-        GitHubPanel {
+    fn panel(rows: Vec<Row>) -> ActivityPanel {
+        ActivityPanel {
+            title: "Actividad en GitHub",
             status: "octocat · actualizado a las 19:20".to_owned(),
             status_warning: false,
             tiles: vec![Tile {
@@ -420,10 +414,11 @@ mod tests {
             }],
             left_lists: vec![list(rows)],
             right_lists: Vec::new(),
-            month: 12,
+            repositories_title: "Repos con más commits en diciembre".to_owned(),
+            no_repositories: "Sin commits en diciembre".to_owned(),
             repositories: vec![RepositoryBar {
                 name: "octocat/hello".to_owned(),
-                commits: 12,
+                count: 12,
                 url: "https://github.com/octocat/hello".to_owned(),
             }],
         }
@@ -449,7 +444,7 @@ mod tests {
 
     #[test]
     fn every_row_tile_and_repository_opens_its_page() {
-        let scene = github_panel(
+        let scene = activity_panel(
             &panel(vec![row("Fix", "https://github.com/a/b/pull/7")]),
             &Palette::dark(),
             &FixedWidthText,
@@ -478,7 +473,7 @@ mod tests {
 
     #[test]
     fn an_empty_list_says_so() {
-        let scene = github_panel(
+        let scene = activity_panel(
             &panel(Vec::new()),
             &Palette::dark(),
             &FixedWidthText,
@@ -489,7 +484,7 @@ mod tests {
 
     #[test]
     fn only_known_days_get_a_cell() {
-        let scene = github_panel(
+        let scene = activity_panel(
             &panel(Vec::new()),
             &Palette::dark(),
             &FixedWidthText,
@@ -505,13 +500,13 @@ mod tests {
 
     #[test]
     fn the_panel_keeps_its_width_and_fits_its_content() {
-        let scene = github_panel(
+        let scene = activity_panel(
             &panel(vec![row("Fix", "https://github.com/a/b/pull/7")]),
             &Palette::dark(),
             &FixedWidthText,
             SPANISH,
         );
-        assert_eq!(scene.size.width, GITHUB_PANEL_WIDTH);
+        assert_eq!(scene.size.width, ACTIVITY_PANEL_WIDTH);
         let lowest = scene
             .hits
             .iter()

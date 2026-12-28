@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod account_view;
+mod activity_panel;
 mod app_icons;
 mod app_names;
 mod app_search;
@@ -28,7 +29,7 @@ mod durable_file;
 mod failure;
 mod file_search;
 mod format;
-mod github_panel;
+mod gitlab_view;
 mod icon_cache;
 mod installed_apps;
 mod joining_scenes;
