@@ -18,6 +18,8 @@ const PROJECT_COUNT: usize = 30;
 /// Read again each time, for the events that GitLab writes down late.
 const EVENT_OVERLAP_SECONDS: i64 = 3_600;
 const SHORT_ANSWER: usize = 2048;
+/// Counting the events of a year instead can take dozens of calls, so one failure is not enough.
+const CALENDAR_FAILURES_ALLOWED: u8 = 3;
 
 pub trait Glab {
     fn run(&self, arguments: &[&str]) -> Result<Printed, GitLabError>;
@@ -55,7 +57,9 @@ struct Session {
 }
 
 enum Calendar {
-    Unknown,
+    Unknown {
+        failures: u8,
+    },
     NotOffered,
     Read {
         days: Vec<ContributionDay>,
@@ -132,7 +136,7 @@ impl<G: Glab> GitLabClient<G> {
         })?;
         Ok(Session {
             account,
-            calendar: Calendar::Unknown,
+            calendar: Calendar::Unknown { failures: 0 },
             has_news: false,
             history: History::default(),
         })
@@ -146,9 +150,17 @@ impl<G: Glab> GitLabClient<G> {
     ) -> Result<GitLabSnapshot, GitLabError> {
         let today = day_of(now);
         let year_from = today.days_before(DAYS_BEFORE_TODAY);
-        let is_first_time = matches!(session.calendar, Calendar::Unknown);
-        if is_first_time {
-            session.calendar = self.calendar(&session.account, today)?;
+        let is_first_time = matches!(session.calendar, Calendar::Unknown { .. });
+        if let Calendar::Unknown { failures } = session.calendar {
+            session.calendar = match self.calendar(&session.account, today)? {
+                Calendar::Unknown { .. } if failures + 1 == CALENDAR_FAILURES_ALLOWED => {
+                    Calendar::NotOffered
+                }
+                Calendar::Unknown { .. } => Calendar::Unknown {
+                    failures: failures + 1,
+                },
+                calendar => calendar,
+            };
         }
         let events_from = if matches!(session.calendar, Calendar::NotOffered) {
             year_from
@@ -174,7 +186,7 @@ impl<G: Glab> GitLabClient<G> {
         let work = self.work(session, &projects_to_ask(history, &month), now)?;
         Ok(match &session.calendar {
             Calendar::Read { days, .. } => snapshot(work, &month, days, year_from, today),
-            Calendar::Unknown | Calendar::NotOffered => snapshot(
+            Calendar::Unknown { .. } | Calendar::NotOffered => snapshot(
                 work,
                 &month,
                 &contributions_by_day(history, day_of),
@@ -189,6 +201,7 @@ impl<G: Glab> GitLabClient<G> {
         Ok(match answer {
             CalendarAnswer::Days(days) => Calendar::Read { days, on: today },
             CalendarAnswer::NotOffered => Calendar::NotOffered,
+            CalendarAnswer::Failed => Calendar::Unknown { failures: 0 },
         })
     }
 
@@ -589,6 +602,41 @@ mod tests {
             fetch(&mut client).expect("snapshot");
             assert!(!glab.take_asked().iter().any(asks_calendar));
         }
+    }
+
+    #[test]
+    fn a_first_calendar_that_fails_is_asked_for_again() {
+        let glab = FakeGlab::new(CALENDAR);
+        glab.answer_first(
+            "contributionCalendar",
+            printed(r#"{"errors":[{"message":"Internal server error"}]}"#),
+        );
+        let mut client = GitLabClient::new(&glab);
+        let meanwhile = fetch(&mut client).expect("snapshot");
+        assert!(!meanwhile.is_whole_year);
+        assert_eq!(meanwhile.calendar_from, date(12, 1));
+        assert_eq!(meanwhile.month.contributions, 3);
+        assert_eq!(glab.take_asked().len(), 5);
+
+        glab.rules.borrow_mut().remove(0);
+        let snapshot = fetch(&mut client).expect("snapshot");
+        assert!(snapshot.is_whole_year);
+        assert_eq!(snapshot.calendar.total, 11);
+    }
+
+    #[test]
+    fn a_calendar_that_always_fails_ends_up_counted_from_the_events() {
+        let glab = FakeGlab::new(r#"{"errors":[{"message":"Internal server error"}]}"#);
+        let mut client = GitLabClient::new(&glab);
+        for _ in 1..CALENDAR_FAILURES_ALLOWED {
+            assert!(!fetch(&mut client).expect("snapshot").is_whole_year);
+        }
+        let snapshot = fetch(&mut client).expect("snapshot");
+        assert!(snapshot.is_whole_year);
+        assert_eq!(snapshot.calendar.total, 3);
+        glab.take_asked();
+        fetch(&mut client).expect("snapshot");
+        assert_eq!(glab.take_asked().len(), 2);
     }
 
     #[test]
