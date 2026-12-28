@@ -51,6 +51,11 @@ impl CalendarDate {
         Self::from_days_since_unix_epoch(self.days_since_unix_epoch().saturating_sub(days))
     }
 
+    pub(crate) fn is_sunday(self) -> bool {
+        const FIRST_SUNDAY_AFTER_THE_EPOCH: i64 = 3;
+        (self.days_since_unix_epoch() - FIRST_SUNDAY_AFTER_THE_EPOCH).rem_euclid(7) == 0
+    }
+
     pub(crate) fn parse_iso(text: &str) -> Option<Self> {
         let mut parts = text.split('-');
         let year = parts.next()?.parse().ok()?;
@@ -173,6 +178,14 @@ mod tests {
     fn the_unix_epoch_is_the_first_of_january_1970() {
         assert_eq!(CalendarDate::containing_utc(at(0)), date(1970, 1, 1));
         assert_eq!(date(1970, 1, 1).start_utc(), at(0));
+    }
+
+    #[test]
+    fn sundays_are_known() {
+        let sundays: Vec<u8> = (1..=31)
+            .filter(|day| date(2026, 12, *day).is_sunday())
+            .collect();
+        assert_eq!(sundays, [6, 13, 20, 27]);
     }
 
     #[test]

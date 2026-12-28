@@ -1,0 +1,24 @@
+query {
+  currentUser {
+    username
+    webUrl
+    authoredMergeRequests(state: opened, first: 20, sort: UPDATED_DESC) {
+      count
+      nodes { ...Summary }
+    }
+    reviewRequestedMergeRequests(state: opened, first: 20, sort: UPDATED_DESC) {
+      count
+      nodes { ...Summary }
+    }
+  }
+  #projects
+}
+
+fragment Summary on MergeRequest {
+  title
+  iid
+  webUrl
+  updatedAt
+  project { fullPath }
+  headPipeline { status }
+}

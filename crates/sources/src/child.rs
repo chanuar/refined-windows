@@ -1,6 +1,6 @@
 use std::io::{self, Read};
 use std::os::windows::process::CommandExt;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
@@ -104,6 +104,10 @@ impl RunningChild<'_> {
         lock(&self.child).child.stdout.take()
     }
 
+    fn take_stderr(&self) -> Option<ChildStderr> {
+        lock(&self.child).child.stderr.take()
+    }
+
     pub(crate) fn shut_down(&self, grace: Duration) -> Option<ExitStatus> {
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
@@ -141,29 +145,68 @@ pub(crate) enum CaptureError {
 #[derive(Debug)]
 pub(crate) struct Captured {
     pub(crate) bytes: Vec<u8>,
+    pub(crate) complaints: Vec<u8>,
     pub(crate) succeeded: bool,
 }
 
 pub(crate) fn capture_output(
+    command: Command,
+    timeout: Duration,
+) -> Result<Captured, CaptureError> {
+    capture(command, timeout, Stdio::null())
+}
+
+pub(crate) fn capture_output_and_complaints(
+    command: Command,
+    timeout: Duration,
+) -> Result<Captured, CaptureError> {
+    capture(command, timeout, Stdio::piped())
+}
+
+fn capture(
     mut command: Command,
     timeout: Duration,
+    complaints: Stdio,
 ) -> Result<Captured, CaptureError> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(complaints)
         .creation_flags(CREATE_NO_WINDOW);
     let child = spawn(&mut command).map_err(CaptureError::Spawn)?;
-    let output = output_before_deadline(&child, timeout);
+    let complaints = child.take_stderr().map(read_aside).transpose();
+    let output = complaints
+        .map_err(CaptureError::Spawn)
+        .and_then(|complaints| {
+            output_before_deadline(&child, timeout).map(|bytes| (bytes, complaints))
+        });
     let grace = match output {
         Err(CaptureError::TimedOut) => Duration::ZERO,
         _ => EXIT_GRACE,
     };
     let status = child.shut_down(grace);
-    output.map(|bytes| Captured {
+    output.map(|(bytes, complaints)| Captured {
         bytes,
+        complaints: complaints
+            .and_then(|reader| reader.recv_timeout(EXIT_GRACE).ok()?.ok())
+            .unwrap_or_default(),
         succeeded: status.is_some_and(|status| status.success()),
     })
+}
+
+fn read_aside(pipe: impl Read + Send + 'static) -> io::Result<mpsc::Receiver<io::Result<Vec<u8>>>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name("child-output".to_owned())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let read = pipe
+                .take(OUTPUT_LIMIT)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes);
+            sender.send(read).ok();
+        })?;
+    Ok(receiver)
 }
 
 fn output_before_deadline(
@@ -175,18 +218,7 @@ fn output_before_deadline(
             "the output pipe was not created",
         )));
     };
-    let (sender, receiver) = mpsc::channel();
-    thread::Builder::new()
-        .name("child-output".to_owned())
-        .spawn(move || {
-            let mut bytes = Vec::new();
-            let read = stdout
-                .take(OUTPUT_LIMIT)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes);
-            sender.send(read).ok();
-        })
-        .map_err(CaptureError::Spawn)?;
+    let receiver = read_aside(stdout).map_err(CaptureError::Spawn)?;
     match receiver.recv_timeout(timeout) {
         Ok(read) => read.map_err(CaptureError::Output),
         Err(RecvTimeoutError::Timeout) => Err(CaptureError::TimedOut),

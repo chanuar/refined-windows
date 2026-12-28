@@ -1,0 +1,585 @@
+use std::collections::HashMap;
+
+use refined_windows_core::time::Timestamp;
+
+use super::error::GitLabError;
+use super::model::{GitLabSnapshot, MonthActivity, ProjectActivity};
+use super::parse::{self, CalendarAnswer, Event, Project, Work};
+use super::query;
+use super::status::{Account, account_in_use};
+use crate::github::{CalendarDate, ContributionCalendar, ContributionDay, ContributionWeek};
+
+const DAYS_BEFORE_TODAY: i64 = 364;
+const PIPELINE_LOOKBACK_SECONDS: i64 = 7 * 86_400;
+const EVENT_PAGE_LIMIT: usize = 60;
+const TOP_PROJECT_COUNT: usize = 5;
+const PROJECT_COUNT: usize = 10;
+const SHORT_ANSWER: usize = 2048;
+
+pub trait Glab {
+    fn run(&self, arguments: &[&str]) -> Result<Printed, GitLabError>;
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Printed {
+    pub output: Vec<u8>,
+    pub complaints: String,
+    pub succeeded: bool,
+}
+
+impl Printed {
+    fn error(&self) -> GitLabError {
+        let start = &self.output[..self.output.len().min(SHORT_ANSWER)];
+        GitLabError::from_complaint(&format!(
+            "{} {}",
+            self.complaints,
+            String::from_utf8_lossy(start)
+        ))
+    }
+}
+
+pub struct GitLabClient<G> {
+    glab: G,
+    session: Option<Session>,
+}
+
+struct Session {
+    account: Account,
+    offers_calendar: bool,
+    history: History,
+}
+
+/// The events read so far, so that each reading only asks for the new ones.
+#[derive(Default)]
+struct History {
+    events: Vec<Event>,
+    asked_from: Option<CalendarDate>,
+    known_from: Option<CalendarDate>,
+    read_on: Option<CalendarDate>,
+}
+
+impl<G: Glab> GitLabClient<G> {
+    pub const fn new(glab: G) -> Self {
+        Self {
+            glab,
+            session: None,
+        }
+    }
+
+    /// `day_of` gives the local day of a moment, which is the one GitLab counts it in.
+    pub fn fetch(
+        &mut self,
+        now: Timestamp,
+        day_of: impl Fn(Timestamp) -> CalendarDate,
+    ) -> Result<GitLabSnapshot, GitLabError> {
+        let mut session = match self.session.take() {
+            Some(session) => session,
+            None => self.sign_in()?,
+        };
+        let mut outcome = self.read(&mut session, now, &day_of);
+        if matches!(&outcome, Ok(snapshot) if snapshot.username != session.account.username) {
+            session = self.sign_in()?;
+            outcome = self.read(&mut session, now, &day_of);
+        }
+        if !matches!(outcome, Err(GitLabError::NotSignedIn)) {
+            self.session = Some(session);
+        }
+        outcome
+    }
+
+    fn sign_in(&self) -> Result<Session, GitLabError> {
+        let printed = self.glab.run(&["auth", "status"])?;
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&printed.output),
+            printed.complaints
+        );
+        let account = account_in_use(&text).ok_or_else(|| match printed.error() {
+            GitLabError::Refused => GitLabError::NotSignedIn,
+            error => error,
+        })?;
+        Ok(Session {
+            account,
+            offers_calendar: true,
+            history: History::default(),
+        })
+    }
+
+    fn read(
+        &self,
+        session: &mut Session,
+        now: Timestamp,
+        day_of: &impl Fn(Timestamp) -> CalendarDate,
+    ) -> Result<GitLabSnapshot, GitLabError> {
+        let today = day_of(now);
+        let year_from = today.days_before(DAYS_BEFORE_TODAY);
+        let calendar = self.calendar(session)?;
+        let events_from = if calendar.is_some() {
+            today.first_of_month()
+        } else {
+            year_from
+        };
+        self.read_events(session, events_from, today, day_of)?;
+        let history = &session.history;
+        let month = projects_by_contributions(history, today.first_of_month(), day_of);
+        let work = self.work(session, &projects_to_ask(history, &month), now)?;
+        let (known_from, days) = match calendar {
+            Some(days) => (year_from, days),
+            None => (
+                history.known_from.unwrap_or(year_from).max(year_from),
+                contributions_by_day(history, day_of),
+            ),
+        };
+        Ok(snapshot(work, &month, &days, known_from, today))
+    }
+
+    fn calendar(&self, session: &mut Session) -> Result<Option<Vec<ContributionDay>>, GitLabError> {
+        if !session.offers_calendar {
+            return Ok(None);
+        }
+        let answer = self.graphql(&session.account, query::CALENDAR, parse::calendar)?;
+        Ok(match answer {
+            CalendarAnswer::Days(days) => Some(days),
+            CalendarAnswer::NotOffered => {
+                session.offers_calendar = false;
+                None
+            }
+        })
+    }
+
+    fn read_events(
+        &self,
+        session: &mut Session,
+        wanted_from: CalendarDate,
+        today: CalendarDate,
+        day_of: &impl Fn(Timestamp) -> CalendarDate,
+    ) -> Result<(), GitLabError> {
+        let history = &session.history;
+        let covers = history.asked_from.is_some_and(|from| from <= wanted_from);
+        let from = match history.read_on {
+            Some(read_on) if covers => read_on.days_before(1).max(wanted_from),
+            _ => wanted_from,
+        };
+        let mut fresh = Vec::new();
+        let mut is_complete = false;
+        for page in 1..=EVENT_PAGE_LIMIT {
+            let read = self.api(
+                &session.account,
+                &[&query::events(from, page)],
+                parse::events,
+            )?;
+            if read.is_empty {
+                is_complete = true;
+                break;
+            }
+            fresh.extend(read.events);
+        }
+        let oldest = fresh.iter().map(|event| event.at).min();
+        let history = &mut session.history;
+        history.events.retain(|event| {
+            let day = day_of(event.at);
+            covers && day >= wanted_from && day < from
+        });
+        history
+            .events
+            .extend(fresh.into_iter().filter(|event| day_of(event.at) >= from));
+        history
+            .events
+            .sort_by_key(|event| std::cmp::Reverse(event.at));
+        if !is_complete {
+            history.known_from = oldest.map(day_of);
+        } else if !covers {
+            history.known_from = Some(wanted_from);
+        }
+        history.asked_from = Some(wanted_from);
+        history.read_on = Some(today);
+        Ok(())
+    }
+
+    fn work(
+        &self,
+        session: &Session,
+        projects: &[u64],
+        now: Timestamp,
+    ) -> Result<Work, GitLabError> {
+        let account = &session.account;
+        if !projects.is_empty() {
+            let pipelines_from = Timestamp::from_unix_seconds(
+                now.unix_seconds().saturating_sub(PIPELINE_LOOKBACK_SECONDS),
+            );
+            let query =
+                query::merge_requests_and_pipelines(&account.username, projects, pipelines_from);
+            match self.graphql(account, &query, parse::work) {
+                Err(GitLabError::Refused) => {}
+                outcome => return outcome,
+            }
+        }
+        let work = self.graphql(account, &query::merge_requests(), parse::work)?;
+        Ok(Work {
+            has_errors: work.has_errors || !projects.is_empty(),
+            ..work
+        })
+    }
+
+    fn graphql<T>(
+        &self,
+        account: &Account,
+        query: &str,
+        parse: impl Fn(&[u8]) -> Result<T, GitLabError>,
+    ) -> Result<T, GitLabError> {
+        self.api(
+            account,
+            &["graphql", "--raw-field", &format!("query={query}")],
+            parse,
+        )
+    }
+
+    /// `glab` fails when the answer carries an error, also when it brings data with it.
+    fn api<T>(
+        &self,
+        account: &Account,
+        request: &[&str],
+        parse: impl Fn(&[u8]) -> Result<T, GitLabError>,
+    ) -> Result<T, GitLabError> {
+        let mut arguments = vec!["api", "--hostname", &account.host];
+        arguments.extend(request);
+        let printed = self.glab.run(&arguments)?;
+        parse(&printed.output).map_err(|error| match error {
+            GitLabError::Malformed if !printed.succeeded => printed.error(),
+            error => error,
+        })
+    }
+}
+
+fn projects_by_contributions(
+    history: &History,
+    month_from: CalendarDate,
+    day_of: &impl Fn(Timestamp) -> CalendarDate,
+) -> Vec<(u64, u32)> {
+    let mut counts: HashMap<u64, u32> = HashMap::new();
+    history
+        .events
+        .iter()
+        .filter(|event| day_of(event.at) >= month_from)
+        .filter_map(|event| event.project)
+        .for_each(|project| *counts.entry(project).or_default() += 1);
+    let mut projects: Vec<(u64, u32)> = counts.into_iter().collect();
+    projects.sort_by_key(|&(project, count)| (std::cmp::Reverse(count), project));
+    projects
+}
+
+fn projects_to_ask(history: &History, month: &[(u64, u32)]) -> Vec<u64> {
+    let mut projects: Vec<u64> = month
+        .iter()
+        .take(TOP_PROJECT_COUNT)
+        .map(|&(project, _)| project)
+        .collect();
+    for project in history.events.iter().filter_map(|event| event.project) {
+        if projects.len() == PROJECT_COUNT {
+            break;
+        }
+        if !projects.contains(&project) {
+            projects.push(project);
+        }
+    }
+    projects
+}
+
+fn contributions_by_day(
+    history: &History,
+    day_of: &impl Fn(Timestamp) -> CalendarDate,
+) -> Vec<ContributionDay> {
+    let mut counts: HashMap<CalendarDate, u32> = HashMap::new();
+    for event in &history.events {
+        *counts.entry(day_of(event.at)).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(date, count)| ContributionDay { date, count })
+        .collect()
+}
+
+fn snapshot(
+    work: Work,
+    month: &[(u64, u32)],
+    days: &[ContributionDay],
+    known_from: CalendarDate,
+    today: CalendarDate,
+) -> GitLabSnapshot {
+    let month_from = today.first_of_month();
+    GitLabSnapshot {
+        calendar: calendar(days, known_from, today),
+        calendar_from: known_from,
+        is_whole_year: known_from <= today.days_before(DAYS_BEFORE_TODAY),
+        month: MonthActivity {
+            contributions: days
+                .iter()
+                .filter(|day| day.date >= month_from && day.date <= today)
+                .map(|day| day.count)
+                .sum(),
+            top_projects: top_projects(month, &work.projects),
+        },
+        username: work.username,
+        site_url: work.site_url,
+        authored_merge_requests: work.authored,
+        review_requests: work.reviews,
+        pipelines: work.pipelines,
+        is_partial: work.has_errors,
+    }
+}
+
+fn top_projects(month: &[(u64, u32)], known: &HashMap<u64, Project>) -> Vec<ProjectActivity> {
+    month
+        .iter()
+        .take(TOP_PROJECT_COUNT)
+        .filter_map(|&(id, contributions)| {
+            let project = known.get(&id)?;
+            Some(ProjectActivity {
+                project: project.path.clone(),
+                url: project.url.clone(),
+                contributions,
+            })
+        })
+        .collect()
+}
+
+fn calendar(
+    days: &[ContributionDay],
+    known_from: CalendarDate,
+    today: CalendarDate,
+) -> ContributionCalendar {
+    let counts: HashMap<CalendarDate, u32> = days.iter().map(|day| (day.date, day.count)).collect();
+    let mut weeks: Vec<ContributionWeek> = Vec::new();
+    let mut total = 0;
+    for date in (0..=DAYS_BEFORE_TODAY)
+        .rev()
+        .map(|days| today.days_before(days))
+        .filter(|date| *date >= known_from)
+    {
+        let day = ContributionDay {
+            date,
+            count: counts.get(&date).copied().unwrap_or(0),
+        };
+        total += day.count;
+        match weeks.last_mut() {
+            Some(week) if !date.is_sunday() => week.days.push(day),
+            _ => weeks.push(ContributionWeek { days: vec![day] }),
+        }
+    }
+    ContributionCalendar { total, weeks }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    const NOW: i64 = 1_798_203_723;
+    const WORK: &str = include_str!("../../fixtures/gitlab/work.json");
+    const EVENTS: &str = include_str!("../../fixtures/gitlab/events.json");
+    const SIGNED_IN: &str =
+        "gitlab.example.com\n  ✓ Logged in to gitlab.example.com as ana.sample (keyring)\n";
+    const NO_CALENDAR: &str =
+        r#"{"errors":[{"message":"Field 'contributionCalendar' doesn't exist"}]}"#;
+    const CALENDAR: &str = r#"{"data":{"currentUser":{"contributionCalendar":{"days":[
+        {"date":"2026-11-30","count":4},{"date":"2026-12-24","count":5},{"date":"2026-12-25","count":2}
+    ]}}}}"#;
+
+    /// Answers each command with the first rule whose text it contains.
+    struct FakeGlab {
+        rules: RefCell<Vec<(&'static str, Printed)>>,
+        asked: RefCell<Vec<String>>,
+    }
+
+    impl FakeGlab {
+        fn new(calendar: &str) -> Self {
+            let fake = Self {
+                rules: RefCell::new(Vec::new()),
+                asked: RefCell::new(Vec::new()),
+            };
+            fake.rules.borrow_mut().extend([
+                (
+                    "auth status",
+                    Printed {
+                        complaints: SIGNED_IN.to_owned(),
+                        succeeded: true,
+                        ..Printed::default()
+                    },
+                ),
+                ("contributionCalendar", printed(calendar)),
+                ("&page=1", printed(EVENTS)),
+                ("events?", printed("[]")),
+                ("currentUser", printed(WORK)),
+            ]);
+            fake
+        }
+
+        fn answer_first(&self, to: &'static str, answer: Printed) {
+            self.rules.borrow_mut().insert(0, (to, answer));
+        }
+
+        fn take_asked(&self) -> Vec<String> {
+            self.asked.take()
+        }
+    }
+
+    impl Glab for &FakeGlab {
+        fn run(&self, arguments: &[&str]) -> Result<Printed, GitLabError> {
+            let command = arguments.join(" ");
+            let answer = self
+                .rules
+                .borrow()
+                .iter()
+                .find(|(text, _)| command.contains(text))
+                .map(|(_, answer)| answer.clone())
+                .expect("a rule for the command");
+            self.asked.borrow_mut().push(command);
+            Ok(answer)
+        }
+    }
+
+    fn printed(output: &str) -> Printed {
+        Printed {
+            output: output.as_bytes().to_vec(),
+            complaints: String::new(),
+            succeeded: true,
+        }
+    }
+
+    fn failed(complaints: &str) -> Printed {
+        Printed {
+            complaints: complaints.to_owned(),
+            ..Printed::default()
+        }
+    }
+
+    fn fetch(client: &mut GitLabClient<&FakeGlab>) -> Result<GitLabSnapshot, GitLabError> {
+        client.fetch(
+            Timestamp::from_unix_seconds(NOW),
+            CalendarDate::containing_utc,
+        )
+    }
+
+    fn date(month: u8, day: u8) -> CalendarDate {
+        CalendarDate::new(2026, month, day).expect("valid date")
+    }
+
+    #[test]
+    fn the_calendar_of_gitlab_is_used_when_it_has_one() {
+        let glab = FakeGlab::new(CALENDAR);
+        let snapshot = fetch(&mut GitLabClient::new(&glab)).expect("snapshot");
+        assert_eq!(snapshot.calendar.total, 11);
+        assert_eq!(snapshot.month.contributions, 7);
+        assert!(snapshot.is_whole_year);
+        assert!(!snapshot.is_partial);
+        assert!(snapshot.has_failing_merge_request());
+        let asked = glab.take_asked();
+        assert!(asked[1].starts_with("api --hostname gitlab.example.com graphql"));
+        assert!(asked[2].ends_with("events?after=2026-11-29&per_page=100&page=1"));
+    }
+
+    #[test]
+    fn an_old_gitlab_counts_the_events_of_a_year() {
+        let glab = FakeGlab::new(NO_CALENDAR);
+        let mut client = GitLabClient::new(&glab);
+        let snapshot = fetch(&mut client).expect("snapshot");
+        assert_eq!(snapshot.calendar.total, 3);
+        assert_eq!(snapshot.month.contributions, 3);
+        assert!(snapshot.is_whole_year);
+        let days = snapshot.calendar.weeks.iter().flat_map(|week| &week.days);
+        assert_eq!(days.count(), 365);
+        assert!(glab.take_asked()[2].contains("after=2025-12-24"));
+
+        assert_eq!(fetch(&mut client).expect("snapshot"), snapshot);
+        let asked = glab.take_asked();
+        assert!(asked[0].contains("after=2026-12-22"), "{asked:?}");
+        assert!(!asked.iter().any(|command| command.contains("auth status")));
+        assert!(!asked.iter().any(|command| command.contains("Calendar")));
+    }
+
+    #[test]
+    fn a_page_without_contributions_is_not_the_last_one() {
+        let glab = FakeGlab::new(NO_CALENDAR);
+        let joined =
+            r#"[{"project_id":12,"action_name":"joined","created_at":"2026-12-25T10:00:00Z"}]"#;
+        glab.answer_first("&page=1", printed(joined));
+        glab.answer_first("&page=2", printed(EVENTS));
+        let snapshot = fetch(&mut GitLabClient::new(&glab)).expect("snapshot");
+        assert_eq!(snapshot.calendar.total, 3);
+    }
+
+    #[test]
+    fn a_year_with_too_many_events_starts_where_they_end() {
+        let glab = FakeGlab::new(NO_CALENDAR);
+        glab.answer_first("events?", printed(EVENTS));
+        let snapshot = fetch(&mut GitLabClient::new(&glab)).expect("snapshot");
+        assert!(!snapshot.is_whole_year);
+        assert_eq!(snapshot.calendar_from, date(12, 22));
+        assert_eq!(snapshot.calendar.weeks.len(), 1);
+    }
+
+    #[test]
+    fn projects_are_sorted_by_their_contributions_of_the_month() {
+        let glab = FakeGlab::new(CALENDAR);
+        let snapshot = fetch(&mut GitLabClient::new(&glab)).expect("snapshot");
+        let projects: Vec<(&str, u32)> = snapshot
+            .month
+            .top_projects
+            .iter()
+            .map(|project| (project.project.as_str(), project.contributions))
+            .collect();
+        assert_eq!(projects, [("lantern/app", 2), ("lantern/search", 1)]);
+    }
+
+    #[test]
+    fn a_gitlab_that_refuses_the_pipelines_still_gives_the_merge_requests() {
+        let glab = FakeGlab::new(CALENDAR);
+        let refused = r#"{"errors":[{"message":"Field 'pipelines' doesn't accept 'username'"}]}"#;
+        glab.answer_first("projects(ids", printed(refused));
+        let snapshot = fetch(&mut GitLabClient::new(&glab)).expect("snapshot");
+        assert_eq!(snapshot.authored_merge_requests.total, 3);
+        assert!(snapshot.is_partial);
+    }
+
+    #[test]
+    fn another_account_starts_from_nothing() {
+        let glab = FakeGlab::new(CALENDAR);
+        let mut client = GitLabClient::new(&glab);
+        fetch(&mut client).expect("snapshot");
+        let other = |text: &str| text.replace("ana.sample", "leo.sample");
+        glab.answer_first("currentUser {\n", printed(&other(WORK)));
+        glab.answer_first("auth status", failed(&other(SIGNED_IN)));
+        glab.take_asked();
+        assert_eq!(fetch(&mut client).expect("snapshot").username, "leo.sample");
+        assert!(glab.take_asked().contains(&"auth status".to_owned()));
+    }
+
+    #[test]
+    fn signing_out_is_noticed_and_signing_in_again_too() {
+        let glab = FakeGlab::new(CALENDAR);
+        let mut client = GitLabClient::new(&glab);
+        fetch(&mut client).expect("snapshot");
+        glab.answer_first("api", failed("glab: 401 Unauthorized (HTTP 401)"));
+        assert!(matches!(fetch(&mut client), Err(GitLabError::NotSignedIn)));
+        glab.rules.borrow_mut().remove(0);
+        fetch(&mut client).expect("snapshot");
+    }
+
+    #[test]
+    fn nobody_signed_in_and_no_connection_are_told_apart() {
+        for (complaint, signed_out) in [
+            ("No GitLab instance has been authenticated with glab.", true),
+            (
+                "gitlab.example.com\n  x gitlab.example.com: API call failed: dial tcp: lookup gitlab.example.com: no such host\n",
+                false,
+            ),
+        ] {
+            let glab = FakeGlab::new(CALENDAR);
+            glab.answer_first("auth status", failed(complaint));
+            let error = fetch(&mut GitLabClient::new(&glab)).expect_err("no account");
+            assert_eq!(matches!(error, GitLabError::NotSignedIn), signed_out);
+            assert_eq!(matches!(error, GitLabError::Unreachable), !signed_out);
+        }
+    }
+}

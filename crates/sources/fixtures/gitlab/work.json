@@ -1,0 +1,72 @@
+{
+  "data": {
+    "currentUser": {
+      "username": "ana.sample",
+      "webUrl": "https://gitlab.example.com/code/ana.sample",
+      "authoredMergeRequests": {
+        "count": 3,
+        "nodes": [
+          {
+            "title": "Add dark theme toggle",
+            "iid": "42",
+            "webUrl": "https://gitlab.example.com/code/lantern/app/-/merge_requests/42",
+            "updatedAt": "2026-12-25T11:00:00Z",
+            "project": { "fullPath": "lantern/app" },
+            "headPipeline": { "status": "FAILED" }
+          },
+          {
+            "title": "Cache the search index",
+            "iid": "9",
+            "webUrl": "https://gitlab.example.com/code/lantern/search/-/merge_requests/9",
+            "updatedAt": "2026-12-24T18:30:00Z",
+            "project": { "fullPath": "lantern/search" },
+            "headPipeline": { "status": "RUNNING" }
+          },
+          {
+            "title": "Draft: Rewrite the onboarding guide",
+            "iid": "3",
+            "webUrl": "https://gitlab.example.com/code/lantern/docs/-/merge_requests/3",
+            "updatedAt": "2026-12-20T08:00:00Z",
+            "project": { "fullPath": "lantern/docs" },
+            "headPipeline": null
+          }
+        ]
+      },
+      "reviewRequestedMergeRequests": {
+        "count": 1,
+        "nodes": [
+          {
+            "title": "Split the billing module",
+            "iid": "51",
+            "webUrl": "https://gitlab.example.com/code/lantern/app/-/merge_requests/51",
+            "updatedAt": "2026-12-25T08:15:00Z",
+            "project": { "fullPath": "lantern/app" },
+            "headPipeline": { "status": "SUCCESS" }
+          }
+        ]
+      }
+    },
+    "projects": {
+      "nodes": [
+        {
+          "id": "gid://gitlab/Project/7",
+          "fullPath": "lantern/app",
+          "webUrl": "https://gitlab.example.com/code/lantern/app",
+          "pipelines": {
+            "nodes": [
+              { "path": "/code/lantern/app/-/pipelines/903", "ref": "main", "status": "SUCCESS", "updatedAt": "2026-12-25T11:30:00Z" },
+              { "path": "/code/lantern/app/-/pipelines/902", "ref": "refs/merge-requests/42/head", "status": "FAILED", "updatedAt": "2026-12-25T11:10:00Z" },
+              { "path": "/code/lantern/app/-/pipelines/899", "ref": "main", "status": "FAILED", "updatedAt": "2026-12-24T10:00:00Z" }
+            ]
+          }
+        },
+        {
+          "id": "gid://gitlab/Project/12",
+          "fullPath": "lantern/search",
+          "webUrl": "https://gitlab.example.com/code/lantern/search",
+          "pipelines": { "nodes": [] }
+        }
+      ]
+    }
+  }
+}
