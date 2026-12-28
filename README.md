@@ -24,11 +24,13 @@ It needs Windows 11 and no administrator rights.
 
 ### Numbers on the taskbar
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/pills-dark.webp"><img src="assets/pills-light.webp" width="100%" alt="The left end of the taskbar: 86 commits in December, Codex at 38 percent, Claude at 56 percent, processor, memory, graphics card temperature, and the song that is playing"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/pills-dark.webp"><img src="assets/pills-light.webp" width="100%" alt="The left end of the taskbar: 86 commits on GitHub and 124 contributions on GitLab in December, Codex at 38 percent, Claude at 56 percent, processor, memory, graphics card temperature, and the song that is playing"></picture>
 
 Click a pill to open its panel.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/github-dark.webp"><img src="assets/github-light.webp" width="64%" alt="GitHub panel with a year of contributions, pull requests waiting for review, open pull requests with their checks, the latest workflow run and the repositories with the most commits"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/limits-dark.webp"><img src="assets/limits-light.webp" width="32%" alt="Usage limits panel with the five-hour and weekly windows of Codex and Claude Code, and when each one resets"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/gitlab-dark.webp"><img src="assets/gitlab-light.webp" width="64%" alt="GitLab panel with a year of contributions, merge requests waiting for review, open merge requests with their pipelines, the failed pipelines and the projects with the most activity"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/settings-dark.webp"><img src="assets/settings-light.webp" width="32%" alt="Settings panel with a switch for each option and for each pill"></picture>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/system-dark.webp"><img src="assets/system-light.webp" width="32%" alt="System panel with processor, memory, graphics card temperature and video memory"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/media-dark.webp"><img src="assets/media-light.webp" width="32%" alt="Media panel with the cover, the song, its progress and the playback buttons"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tray-dark.webp"><img src="assets/tray-light.webp" width="32%" alt="List of the tray icons of the open apps"></picture>
 
@@ -41,16 +43,16 @@ Click a pill to open its panel.
 
 It replaces the Windows taskbar with a centered dock of pinned apps and open windows, on every monitor. It follows light and dark mode and auto-hide. With **Islands when no window touches the bar**, in the settings, the bar splits into separate pills over a free desktop.
 
-- **Dock**: unread counts, and live previews on hover. Right click an app to open, pin, unpin or close it, and drag it to reorder: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu, and an empty part of the bar for the Task Manager and the settings.
+- **Dock**: unread counts, and live previews on hover. A click on an app with several windows shows them to choose one. Right click an app to open, pin, unpin or close it, and drag it to reorder: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu, and an empty part of the bar for the Task Manager and the settings.
 - **Tray icons**: the arrow next to the clock lists them. Click one to open it, right click for its menu.
 - **Sound**: the general volume, the output in use (click it to choose another) and the volume of each app that has sound open. The wheel over the icon changes the volume and a middle click mutes it. Windows has no documented way for an app to change the output, so that part uses an internal one; if a Windows update breaks it, the sound settings of Windows open instead.
 - **Connections**: Wi-Fi and Bluetooth on and off, the networks nearby, the paired devices and the brightness of the monitors that let programs change it. Choose a network to join it, with its password if it needs one, or **Add a device** to pair a Bluetooth one. Paired headphones and speakers connect from the list; company networks and the other Bluetooth devices open in Windows.
 
 ### Start menu, notifications and calendar
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/start-dark.webp"><img src="assets/start-light.webp" width="64%" alt="The Start menu with the pinned apps and the recent files"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/notifications-dark.webp"><img src="assets/notifications-light.webp" width="32%" alt="Notifications grouped by app, above a calendar of the month"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/start-dark.webp"><img src="assets/start-light.webp" width="64%" alt="The Start menu with the pinned apps and the recent files"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/notifications-dark.webp"><img src="assets/notifications-light.webp" width="32%" alt="Notifications grouped by app, with a button for do not disturb, above a calendar of the month"></picture>
 
-- **Start**: opens with the Windows key or its button. It has the pinned apps, all the installed ones, recent files and a search of apps and files. Just type to search, and right click an app to pin it, open its folder or uninstall it from Windows. The pinned apps are copied once from the Start menu of Windows and kept apart after that. `Ctrl+Esc` still opens the Start menu of Windows, and a switch in the settings gives it the Windows key back.
+- **Start**: opens with the Windows key or its button. It has the pinned apps, all the installed ones, recent files and a search of apps and files. Just type to search, and right click an app to pin it, open its folder or uninstall it from Windows. Drag a pinned app to move it. The pinned apps are copied once from the Start menu of Windows and kept apart after that. `Ctrl+Esc` still opens the Start menu of Windows, and a switch in the settings gives it the Windows key back.
 - **Clock**: click it for the notifications and the calendar. The wheel or the arrows change the month, and a click on the date folds the calendar. The moon turns do not disturb of Windows on and off. Turn on **Count notifications next to the clock**, in the settings or in that panel, to read, open or delete your notifications, grouped by app, and to see how many there are. Opening one opens its app: Windows does not tell other programs which conversation it came from, nor its buttons or pictures. `Win+N` still opens the panel of Windows.
 
 When Windows has an update waiting, the power menu does not offer to update and shut down. Press `Ctrl+Esc` and use the Start menu of Windows for that.
@@ -65,6 +67,7 @@ When Windows has an update waiting, the power menu does not offer to update and 
 | `Tab` `Up` `Down` | Move inside a panel |
 | `Enter` `Space` | Press |
 | `Shift+F10` | Opens the menu of a tray icon or of an app in the Start menu |
+| `Alt+Shift+arrows` | Move the selected pinned app of the Start menu |
 | `Esc` | Closes the panel |
 
 The taskbar and its panels can be read with Narrator and other screen readers. They follow the contrast themes of Windows, and the panels and alerts grow with its text size. The bar itself keeps its height.
