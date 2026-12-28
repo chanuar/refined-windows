@@ -308,6 +308,13 @@ pub struct HoverLayer {
     pub shapes: Vec<Shape>,
 }
 
+/// Something was turned on here. It runs over the panel once, when the scene starts to have it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wave {
+    pub center: Point,
+    pub color: Color,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
     pub size: Size,
@@ -319,6 +326,7 @@ pub struct Scene {
     pub labels: Vec<Label>,
     pub sliders: Vec<Slider>,
     pub list: Option<ScrollList>,
+    pub wave: Option<Wave>,
     /// What an open menu covers. A right click there opens another menu instead.
     pub covered: Vec<HitArea>,
     /// What the user wrote in the search field, if there is one.
@@ -337,6 +345,7 @@ impl Scene {
             labels: Vec::new(),
             sliders: Vec::new(),
             list: None,
+            wave: None,
             covered: Vec::new(),
             typed: None,
         }

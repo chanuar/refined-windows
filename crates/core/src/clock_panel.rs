@@ -3,5 +3,6 @@ pub enum ClockPanelCommand {
     MoveMonths(i32),
     ShowThisMonth,
     ToggleCalendar,
+    ToggleDoNotDisturb,
     ToggleApp(String),
 }

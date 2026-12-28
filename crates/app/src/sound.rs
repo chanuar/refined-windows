@@ -14,6 +14,7 @@ use crate::audio::{
 };
 use crate::default_output;
 use crate::open_windows::{AppSource, window_process};
+use crate::own_process;
 use crate::taskbar_dock::SOUND_SETTINGS;
 use crate::{app_icons, app_names};
 
@@ -353,7 +354,7 @@ impl<F: Fn()> Worker<F> {
     }
 
     fn use_output(&mut self, id: &str) {
-        let chosen = default_output::choose_in_own_process(id);
+        let chosen = own_process::succeeds([default_output::COMMAND, id]);
         self.read_devices();
         let in_use = self.in_use.as_ref().is_some_and(|(used, _)| used == id);
         if !(chosen && in_use) {

@@ -28,6 +28,7 @@ use crate::clock_scenes::{ClockPanel, Notices, clock_panel};
 use crate::connection_scenes::connections_panel;
 use crate::connections::Connections;
 use crate::data_thread::{Demand, Update};
+use crate::do_not_disturb::DoNotDisturb;
 use crate::dock_loader::DockLoader;
 use crate::dock_scenes::band_menu_scene;
 use crate::format;
@@ -110,6 +111,7 @@ type StartTaskbarReader = Box<dyn Fn() -> Option<TaskbarReader>>;
 type StartConnections = Box<dyn Fn() -> Option<Connections>>;
 type StartSound = Box<dyn Fn() -> Option<SoundMixer>>;
 type StartStartLoader = Box<dyn Fn() -> Option<StartLoader>>;
+type StartDoNotDisturb = Box<dyn Fn() -> Option<DoNotDisturb>>;
 type StartNotifications = Box<dyn Fn() -> Option<NotificationWatcher>>;
 
 #[derive(Default)]
@@ -134,6 +136,8 @@ pub(crate) struct AppPresenter<C> {
     start_media: Option<StartMedia>,
     notifications: Option<NotificationWatcher>,
     start_notifications: Option<StartNotifications>,
+    do_not_disturb: Option<DoNotDisturb>,
+    start_do_not_disturb: Option<StartDoNotDisturb>,
     clock_panel: ClockPanelState,
     taskbar_reader: Option<TaskbarReader>,
     start_taskbar_reader: Option<StartTaskbarReader>,
@@ -187,6 +191,8 @@ impl<C: Clock> AppPresenter<C> {
             start_media: None,
             notifications: None,
             start_notifications: None,
+            do_not_disturb: None,
+            start_do_not_disturb: None,
             clock_panel: ClockPanelState::default(),
             taskbar_reader: None,
             start_taskbar_reader: None,
@@ -312,6 +318,24 @@ impl<C: Clock> AppPresenter<C> {
         }
     }
 
+    pub(crate) fn with_do_not_disturb(
+        mut self,
+        start: impl Fn() -> Option<DoNotDisturb> + 'static,
+    ) -> Self {
+        self.start_do_not_disturb = Some(Box::new(start));
+        self.follow_do_not_disturb_if_replaced();
+        self
+    }
+
+    fn follow_do_not_disturb_if_replaced(&mut self) {
+        if !self.settings.own_taskbar {
+            self.do_not_disturb = None;
+        } else if self.do_not_disturb.is_none() {
+            let start = self.start_do_not_disturb.as_ref();
+            self.do_not_disturb = start.and_then(|start| start());
+        }
+    }
+
     pub(crate) fn with_taskbar_reader(
         mut self,
         start: impl Fn() -> Option<TaskbarReader> + 'static,
@@ -414,6 +438,7 @@ impl<C: Clock> AppPresenter<C> {
                     self.guard.start_by_hand();
                 }
                 self.watch_notifications_if_counted();
+                self.follow_do_not_disturb_if_replaced();
                 self.read_taskbar_if_replaced();
                 self.follow_sound_if_replaced();
                 self.follow_connections_if_replaced();
@@ -560,11 +585,17 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn act_on_clock_panel(&mut self, command: &ClockPanelCommand) {
-        if *command == ClockPanelCommand::ToggleCalendar {
-            self.settings.show_calendar = !self.settings.show_calendar;
-            self.save_settings();
-        } else {
-            self.clock_panel.run(command);
+        match command {
+            ClockPanelCommand::ToggleCalendar => {
+                self.settings.show_calendar = !self.settings.show_calendar;
+                self.save_settings();
+            }
+            ClockPanelCommand::ToggleDoNotDisturb => {
+                if let Some(state) = &mut self.do_not_disturb {
+                    state.toggle();
+                }
+            }
+            _ => self.clock_panel.run(command),
         }
     }
 
@@ -1139,6 +1170,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 today,
                 months_away: self.clock_panel.months_away,
                 show_calendar: self.settings.show_calendar,
+                do_not_disturb: self.do_not_disturb.as_ref().and_then(DoNotDisturb::is_on),
                 room,
             },
             |notification| {
