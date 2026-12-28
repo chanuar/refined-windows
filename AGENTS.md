@@ -63,7 +63,8 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - What GitLab answers can belong to a company, so it stays in memory: never in the cache or a log.
 - `glab` runs in the folder of Windows, because inside a repository it would pick the site of that repository. With several sites signed in, the one of a company goes before GitLab.com.
 - The site of a company can be years old. The calendar and the pipelines are asked for apart, and what it refuses is left out: without `contributionCalendar` (GitLab 19.5) the events of a year are counted once and then only the new ones.
-- A page of events can be shorter than asked for and not be the last one. Only an empty page ends the list.
+- Each call to `glab` starts a program and takes a request from the site, so keep them few: after the first reading, two every 15 minutes, and three when there are new events (the calendar is only asked for again then, or on a new day). `glab` is not asked while the bar is covered.
+- A page of events can be shorter than asked for and not be the last one. Only an empty page, or one that reaches the events already read, ends the list.
 
 ## Contracts: text and access
 
