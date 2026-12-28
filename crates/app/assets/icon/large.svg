@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128">
+<defs><linearGradient id="green" x2=".7" y2="1"><stop offset="0" stop-color="#b6fbe9"/><stop offset=".45" stop-color="#58eebf"/><stop offset="1" stop-color="#0f9f94"/></linearGradient><linearGradient id="blue" x2=".7" y2="1"><stop offset="0" stop-color="#a7f9ff"/><stop offset=".5" stop-color="#48a9fc"/><stop offset="1" stop-color="#3f63dc"/></linearGradient><linearGradient id="pill" x2="0" y2="1"><stop offset="0" stop-color="#2b3956"/><stop offset="1" stop-color="#0d1629"/></linearGradient><linearGradient id="light" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#cdf5ec"/></linearGradient><clipPath id="window"><rect x="8" y="8" width="112" height="112" rx="27"/></clipPath></defs>
+<g clip-path="url(#window)"><rect x="8" y="8" width="112" height="112" fill="url(#blue)"/><path d="M8 62C44 48 58 10 120 36V60C74 40 48 88 8 82Z" fill="#fff" opacity=".2"/><path d="M8 80Q36 82 60 56T120 34V120H8Z" fill="url(#green)"/>
+</g>
+<rect x="19" y="76" width="90" height="31" rx="15.5" fill="url(#pill)" stroke="#d6fff5" stroke-opacity=".55" stroke-width="1.5"/>
+<circle cx="36" cy="91.5" r="6.5" fill="#74f6c6"/>
+<rect x="50" y="85" width="44" height="13" rx="6.5" fill="url(#light)"/>
+</svg>
