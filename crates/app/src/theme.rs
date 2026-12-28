@@ -106,6 +106,11 @@ impl Palette {
         self.ink.with_alpha(u8::try_from(scaled).unwrap_or(u8::MAX))
     }
 
+    /// The contrast themes of Windows have no faint text.
+    pub(crate) const fn has_faint_ink(&self) -> bool {
+        !self.solid_ink
+    }
+
     pub(crate) fn text(&self) -> Color {
         self.ink(TEXT_ALPHA)
     }

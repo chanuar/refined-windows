@@ -75,8 +75,8 @@ const fn open_network_text(locale: Locale) -> &'static str {
 pub(crate) const fn join_problem_text(problem: JoinProblem, locale: Locale) -> &'static str {
     match problem {
         JoinProblem::ImpossiblePassword => locale.pick(
-            "La contraseña tiene 8 caracteres o más",
-            "The password has 8 characters or more",
+            "Usa de 8 a 63 caracteres, sin tildes ni ñ",
+            "Use 8 to 63 characters, without accents",
         ),
         JoinProblem::WrongPassword => locale.pick("Contraseña incorrecta", "Wrong password"),
         JoinProblem::OutOfRange => locale.pick("Fuera de alcance", "Out of range"),
@@ -117,10 +117,14 @@ pub(crate) fn draw_new_devices(
         }
         Some((device, PairingStep::AskCode)) => {
             let ask = match locale.language {
-                Language::Spanish => format!("Código de {}, suele ser 0000 o 1234", device.name),
-                Language::English => format!("Code of {}, often 0000 or 1234", device.name),
+                Language::Spanish => format!("Código de {}", device.name),
+                Language::English => format!("Code for {}", device.name),
             };
             draw_note(column, &ask);
+            draw_note(
+                column,
+                locale.pick("Suele ser 0000 o 1234", "Often 0000 or 1234"),
+            );
             draw_field(column, form, locale.pick("Código", "Code"), locale);
             draw_answers(
                 column,
@@ -134,7 +138,7 @@ pub(crate) fn draw_new_devices(
     draw_link(
         column,
         locale.pick(
-            "Ajustes de Bluetooth de Windows",
+            "Configuración de Bluetooth de Windows",
             "Windows Bluetooth settings",
         ),
         Action::Dock(DockCommand::OpenBluetoothSettings),

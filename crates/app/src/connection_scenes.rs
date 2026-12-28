@@ -243,7 +243,7 @@ fn draw_wifi(column: &mut Column<'_>, reading: &ConnectionsReading, locale: Loca
     column.gap(4.0);
     draw_link(
         column,
-        locale.pick("Ajustes de wifi de Windows", "Windows Wi-Fi settings"),
+        locale.pick("Configuración de wifi de Windows", "Windows Wi-Fi settings"),
         Action::Dock(DockCommand::OpenWifiSettings),
     );
 }
@@ -362,7 +362,7 @@ fn draw_bluetooth(column: &mut Column<'_>, reading: &ConnectionsReading, locale:
     draw_link(
         column,
         locale.pick(
-            "Ajustes de Bluetooth de Windows",
+            "Configuración de Bluetooth de Windows",
             "Windows Bluetooth settings",
         ),
         Action::Dock(DockCommand::OpenBluetoothSettings),

@@ -617,6 +617,9 @@ fn draw_initials(column: &mut Column<'_>, locale: Locale) {
 fn draw_week(column: &mut Column<'_>, week: &[Day]) {
     let palette = column.palette;
     for (day, area) in week.iter().zip(cells(column, DAY_HEIGHT)) {
+        if !day.in_month && !palette.has_faint_ink() {
+            continue;
+        }
         let (weight, color) = match (day.in_month, day.is_today) {
             (true, true) => (Weight::Semibold, palette.on_accent),
             (true, false) => (Weight::Regular, palette.text()),

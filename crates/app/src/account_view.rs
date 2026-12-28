@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::scene::{Color, Scene, TextMetrics};
 use refined_windows_core::time::Timestamp;
@@ -30,9 +32,9 @@ const EPOCH_WEEKDAY_FROM_SUNDAY: i64 = 4;
 const PULLS_URL: &str = "https://github.com/pulls";
 const REVIEWS_URL: &str = "https://github.com/pulls/review-requested";
 const NO_CHECKS_ALPHA: u8 = 89;
-const FIVE_HOURS: std::time::Duration = std::time::Duration::from_hours(5);
-const DAY: std::time::Duration = std::time::Duration::from_hours(24);
-const HALF_DAY: std::time::Duration = std::time::Duration::from_hours(12);
+const FIVE_HOURS: Duration = Duration::from_hours(5);
+const DAY: Duration = Duration::from_hours(24);
+const HALF_DAY: Duration = Duration::from_hours(12);
 
 #[derive(Debug, Default)]
 pub(crate) struct AccountView {
@@ -229,9 +231,7 @@ impl AccountView {
             tiles: vec![
                 tile(
                     snapshot.calendar.total,
-                    locale
-                        .pick("contribuciones en un año", "contributions in a year")
-                        .to_owned(),
+                    format::contributions_in_a_year(snapshot.calendar.total, locale).to_owned(),
                     &profile,
                     false,
                 ),
@@ -365,12 +365,39 @@ impl AccountView {
         Some(PillView {
             scene: activity_pill(&pill, palette, metrics),
             name: format!(
-                "{}: {count} {}",
+                "{}: {count} {}{}",
                 locale.pick("Actividad en GitHub", "GitHub activity"),
-                format::commits_this_month(snapshot.month_commits.total, month, locale)
+                format::commits_this_month(snapshot.month_commits.total, month, locale),
+                spoken_marks(
+                    has_failed_checks(snapshot)
+                        .then(|| locale.pick("hay checks fallidos", "some checks failed")),
+                    snapshot.review_requests.total,
+                    stale.then(|| reading.age(now)),
+                    locale
+                )
             ),
         })
     }
+}
+
+/// What the dot of a pill and its dimmed look say to who sees them.
+pub(crate) fn spoken_marks(
+    failing: Option<&str>,
+    reviews: u32,
+    old: Option<Duration>,
+    locale: Locale,
+) -> String {
+    let reviews =
+        (reviews > 0).then(|| format!("{reviews} {}", format::pending_reviews(reviews, locale)));
+    let marks = [
+        failing.map(str::to_owned),
+        reviews,
+        old.map(|age| format::data_age(age, locale)),
+    ];
+    marks
+        .into_iter()
+        .flatten()
+        .fold(String::new(), |spoken, mark| spoken + ", " + &mark)
 }
 
 fn no_data(failure: Option<Cause>, source: Source, locale: Locale) -> Vec<String> {
@@ -782,7 +809,7 @@ pub(crate) fn run_meta(run: &WorkflowRun, now: Timestamp, locale: Locale) -> Str
     let outcome = match run.conclusion {
         RunConclusion::Success => locale.pick("correcta", "passed"),
         RunConclusion::Failure => locale.pick("falló", "failed"),
-        RunConclusion::Cancelled => locale.pick("cancelada", "cancelled"),
+        RunConclusion::Cancelled => locale.pick("cancelada", "canceled"),
         RunConclusion::Skipped => locale.pick("omitida", "skipped"),
         RunConclusion::InProgress => locale.pick("en curso", "in progress"),
         RunConclusion::Other => locale.pick("terminada", "finished"),
@@ -825,12 +852,15 @@ const fn check_text(checks: CheckState, locale: Locale) -> Option<&'static str> 
     }
 }
 
-fn attention_dot(snapshot: &GitHubSnapshot, palette: &Palette) -> Option<Color> {
-    if snapshot
+fn has_failed_checks(snapshot: &GitHubSnapshot) -> bool {
+    snapshot
         .default_branches
         .iter()
         .any(|branch| branch.checks == CheckState::Failure)
-    {
+}
+
+fn attention_dot(snapshot: &GitHubSnapshot, palette: &Palette) -> Option<Color> {
+    if has_failed_checks(snapshot) {
         Some(palette.red)
     } else if snapshot.review_requests.total > 0 {
         Some(palette.amber)
