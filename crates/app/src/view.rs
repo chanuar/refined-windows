@@ -40,6 +40,7 @@ use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
 use crate::network::Network;
 use crate::notifications::{self, NotificationWatcher};
+use crate::on_demand::OnDemand;
 use crate::power;
 use crate::settings::Settings;
 use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
@@ -117,13 +118,7 @@ struct PillText {
     english: &'static str,
 }
 
-type StartMedia = Box<dyn Fn() -> Option<MediaWatcher>>;
-type StartTaskbarReader = Box<dyn Fn() -> Option<TaskbarReader>>;
-type StartConnections = Box<dyn Fn() -> Option<Connections>>;
-type StartSound = Box<dyn Fn() -> Option<SoundMixer>>;
 type StartStartLoader = Box<dyn Fn() -> Option<StartLoader>>;
-type StartDoNotDisturb = Box<dyn Fn() -> Option<DoNotDisturb>>;
-type StartNotifications = Box<dyn Fn() -> Option<NotificationWatcher>>;
 
 #[derive(Default)]
 struct OwnTaskbar {
@@ -143,19 +138,13 @@ pub(crate) struct AppPresenter<C> {
     usage: Option<SystemUsage>,
     sampled_at: Option<Instant>,
     system_in_sight: bool,
-    media: Option<MediaWatcher>,
-    start_media: Option<StartMedia>,
-    notifications: Option<NotificationWatcher>,
-    start_notifications: Option<StartNotifications>,
-    do_not_disturb: Option<DoNotDisturb>,
-    start_do_not_disturb: Option<StartDoNotDisturb>,
+    media: OnDemand<MediaWatcher>,
+    notifications: OnDemand<NotificationWatcher>,
+    do_not_disturb: OnDemand<DoNotDisturb>,
     clock_panel: ClockPanelState,
-    taskbar_reader: Option<TaskbarReader>,
-    start_taskbar_reader: Option<StartTaskbarReader>,
-    sound: Option<SoundMixer>,
-    start_sound: Option<StartSound>,
-    connections: Option<Connections>,
-    start_connections: Option<StartConnections>,
+    taskbar_reader: OnDemand<TaskbarReader>,
+    sound: OnDemand<SoundMixer>,
+    connections: OnDemand<Connections>,
     start_menu: StartMenuState,
     start_start_loader: Option<StartStartLoader>,
     own_taskbar: OwnTaskbar,
@@ -198,19 +187,13 @@ impl<C: Clock> AppPresenter<C> {
             usage: None,
             sampled_at: None,
             system_in_sight: true,
-            media: None,
-            start_media: None,
-            notifications: None,
-            start_notifications: None,
-            do_not_disturb: None,
-            start_do_not_disturb: None,
+            media: OnDemand::default(),
+            notifications: OnDemand::default(),
+            do_not_disturb: OnDemand::default(),
             clock_panel: ClockPanelState::default(),
-            taskbar_reader: None,
-            start_taskbar_reader: None,
-            sound: None,
-            start_sound: None,
-            connections: None,
-            start_connections: None,
+            taskbar_reader: OnDemand::default(),
+            sound: OnDemand::default(),
+            connections: OnDemand::default(),
             start_menu: StartMenuState::default(),
             start_start_loader: None,
             own_taskbar: OwnTaskbar::default(),
@@ -308,7 +291,7 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     pub(crate) fn with_media(mut self, start: impl Fn() -> Option<MediaWatcher> + 'static) -> Self {
-        self.start_media = Some(Box::new(start));
+        self.media = OnDemand::started_by(start);
         self.watch_media_if_shown();
         self
     }
@@ -317,84 +300,67 @@ impl<C: Clock> AppPresenter<C> {
         mut self,
         start: impl Fn() -> Option<NotificationWatcher> + 'static,
     ) -> Self {
-        self.start_notifications = Some(Box::new(start));
+        self.notifications = OnDemand::started_by(start);
         self.watch_notifications_if_counted();
         self
     }
 
     fn watch_notifications_if_counted(&mut self) {
-        if !(self.settings.own_taskbar && self.settings.count_notifications) {
-            self.notifications = None;
-        } else if self.notifications.is_none() {
-            self.notifications = self.start_notifications.as_ref().and_then(|start| start());
-        }
+        self.notifications
+            .run_while(self.settings.own_taskbar && self.settings.count_notifications);
     }
 
     pub(crate) fn with_do_not_disturb(
         mut self,
         start: impl Fn() -> Option<DoNotDisturb> + 'static,
     ) -> Self {
-        self.start_do_not_disturb = Some(Box::new(start));
+        self.do_not_disturb = OnDemand::started_by(start);
         self.follow_do_not_disturb_if_replaced();
         self
     }
 
     fn follow_do_not_disturb_if_replaced(&mut self) {
-        if !self.settings.own_taskbar {
-            self.do_not_disturb = None;
-        } else if self.do_not_disturb.is_none() {
-            let start = self.start_do_not_disturb.as_ref();
-            self.do_not_disturb = start.and_then(|start| start());
-        }
+        self.do_not_disturb.run_while(self.settings.own_taskbar);
     }
 
     pub(crate) fn with_taskbar_reader(
         mut self,
         start: impl Fn() -> Option<TaskbarReader> + 'static,
     ) -> Self {
-        self.start_taskbar_reader = Some(Box::new(start));
+        self.taskbar_reader = OnDemand::started_by(start);
         self.read_taskbar_if_replaced();
         self
     }
 
     fn read_taskbar_if_replaced(&mut self) {
-        if !self.settings.own_taskbar {
-            self.taskbar_reader = None;
-        } else if self.taskbar_reader.is_none() {
-            self.taskbar_reader = self.start_taskbar_reader.as_ref().and_then(|start| start());
+        let was_running = self.taskbar_reader.running.is_some();
+        self.taskbar_reader.run_while(self.settings.own_taskbar);
+        if !was_running {
             self.tell_taskbar_reader();
         }
     }
 
     pub(crate) fn with_sound(mut self, start: impl Fn() -> Option<SoundMixer> + 'static) -> Self {
-        self.start_sound = Some(Box::new(start));
+        self.sound = OnDemand::started_by(start);
         self.follow_sound_if_replaced();
         self
     }
 
     fn follow_sound_if_replaced(&mut self) {
-        if !self.settings.own_taskbar {
-            self.sound = None;
-        } else if self.sound.is_none() {
-            self.sound = self.start_sound.as_ref().and_then(|start| start());
-        }
+        self.sound.run_while(self.settings.own_taskbar);
     }
 
     pub(crate) fn with_connections(
         mut self,
         start: impl Fn() -> Option<Connections> + 'static,
     ) -> Self {
-        self.start_connections = Some(Box::new(start));
+        self.connections = OnDemand::started_by(start);
         self.follow_connections_if_replaced();
         self
     }
 
     fn follow_connections_if_replaced(&mut self) {
-        if !self.settings.own_taskbar {
-            self.connections = None;
-        } else if self.connections.is_none() {
-            self.connections = self.start_connections.as_ref().and_then(|start| start());
-        }
+        self.connections.run_while(self.settings.own_taskbar);
     }
 
     pub(crate) fn with_start_menu(
@@ -535,20 +501,20 @@ impl<C: Clock> AppPresenter<C> {
 
     fn set_level(&mut self, level: &Level, percent: u8) {
         if let Level::Brightness(screen) = level {
-            if let Some(connections) = self.connections.as_mut() {
+            if let Some(connections) = self.connections.running.as_mut() {
                 connections.set_brightness(screen, percent);
             }
-        } else if let Some(sound) = self.sound.as_mut() {
+        } else if let Some(sound) = self.sound.running.as_mut() {
             sound.set_level(level, percent);
         }
     }
 
     fn step_level(&mut self, level: &Level, step: i8) {
         if let Level::Brightness(screen) = level {
-            if let Some(connections) = self.connections.as_mut() {
+            if let Some(connections) = self.connections.running.as_mut() {
                 connections.step_brightness(screen, step);
             }
-        } else if let Some(sound) = self.sound.as_mut() {
+        } else if let Some(sound) = self.sound.running.as_mut() {
             sound.step_level(level, step);
         }
     }
@@ -561,7 +527,7 @@ impl<C: Clock> AppPresenter<C> {
             DockCommand::OpenNotifications => SystemButton::Clock,
             _ => return false,
         };
-        let Some(reader) = &self.taskbar_reader else {
+        let Some(reader) = &self.taskbar_reader.running else {
             return false;
         };
         let needed = system_flyouts::front_window_ignores_our_keys();
@@ -572,21 +538,21 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn tell_taskbar_reader(&self) {
-        if let Some(reader) = &self.taskbar_reader {
+        if let Some(reader) = &self.taskbar_reader.running {
             reader.set_visible(self.own_taskbar.shown && self.own_taskbar.in_place);
             reader.set_main_bar_seen(!self.own_taskbar.main_bar_unseen);
         }
     }
 
     fn count_notifications(&mut self) -> usize {
-        self.notifications.as_mut().map_or(0, |watcher| {
+        self.notifications.running.as_mut().map_or(0, |watcher| {
             watcher.read_if_due();
             watcher.list().map_or(0, |list| list.notifications.len())
         })
     }
 
     fn act_on_notifications(&mut self, command: &NotificationCommand) {
-        let Some(watcher) = &mut self.notifications else {
+        let Some(watcher) = &mut self.notifications.running else {
             return;
         };
         match command {
@@ -608,7 +574,7 @@ impl<C: Clock> AppPresenter<C> {
                 self.save_settings();
             }
             ClockPanelCommand::ToggleDoNotDisturb => {
-                if let Some(state) = &mut self.do_not_disturb {
+                if let Some(state) = &mut self.do_not_disturb.running {
                     state.toggle();
                 }
             }
@@ -617,11 +583,7 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn watch_media_if_shown(&mut self) {
-        if !self.shows(MEDIA_PILL) {
-            self.media = None;
-        } else if self.media.is_none() {
-            self.media = self.start_media.as_ref().and_then(|start| start());
-        }
+        self.media.run_while(self.shows(MEDIA_PILL));
     }
 
     pub(crate) fn with_alerts(mut self, alerts: AlertMemory, sender: Option<AlertSender>) -> Self {
@@ -642,7 +604,10 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn now_playing(&self) -> Option<NowPlaying> {
-        self.media.as_ref().and_then(MediaWatcher::now_playing)
+        self.media
+            .running
+            .as_ref()
+            .and_then(MediaWatcher::now_playing)
     }
 
     fn sample_system(&mut self) {
@@ -723,7 +688,8 @@ impl<C: Clock> AppPresenter<C> {
     }
 
     fn tell_what_did_not_answer(&self) {
-        let (Some(reader), Some(sender)) = (&self.taskbar_reader, &self.alert_sender) else {
+        let (Some(reader), Some(sender)) = (&self.taskbar_reader.running, &self.alert_sender)
+        else {
             return;
         };
         for unanswered in reader.take_unanswered() {
@@ -878,6 +844,7 @@ impl<C: Clock> AppPresenter<C> {
             show_recent_files: self.settings.show_recent_files,
             notifications_denied: self
                 .notifications
+                .running
                 .as_ref()
                 .is_some_and(NotificationWatcher::is_denied),
             pills: PILL_SWITCHES
@@ -1000,7 +967,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             return Vec::new();
         }
         self.load_pins();
-        if let Some(reader) = &self.taskbar_reader {
+        if let Some(reader) = &self.taskbar_reader.running {
             if self.flashing != flashing {
                 flashing.clone_into(&mut self.flashing);
                 reader.read_soon();
@@ -1031,10 +998,15 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let reading = StatusReading {
             now: to_local(self.clock.now())?,
             network: self.network(),
-            volume: self.sound.as_mut().and_then(SoundMixer::main_volume),
+            volume: self
+                .sound
+                .running
+                .as_mut()
+                .and_then(SoundMixer::main_volume),
             notifications: self.count_notifications(),
             has_tray: self
                 .taskbar_reader
+                .running
                 .as_ref()
                 .is_some_and(|reader| !reader.latest().tray.is_empty()),
         };
@@ -1125,14 +1097,14 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn tray(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
-        let reading = self.taskbar_reader.as_ref()?.latest();
+        let reading = self.taskbar_reader.running.as_ref()?.latest();
         (!reading.tray.is_empty())
             .then(|| tray_panel(&reading.tray, &self.palette, metrics, self.locale()))
     }
 
     fn sound(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
         let locale = self.locale();
-        let sound = self.sound.as_mut()?;
+        let sound = self.sound.running.as_mut()?;
         let outputs_open = sound.outputs_open();
         let reading = sound.reading();
         let main = reading.main?;
@@ -1147,14 +1119,14 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn sound_panel_shown(&mut self, shown: bool) {
-        if let Some(sound) = self.sound.as_mut() {
+        if let Some(sound) = self.sound.running.as_mut() {
             sound.panel_shown(shown);
         }
     }
 
     fn connections(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {
         let locale = self.locale();
-        let connections = self.connections.as_mut()?;
+        let connections = self.connections.running.as_mut()?;
         let reading = connections.reading();
         Some(connections_panel(
             &reading,
@@ -1167,7 +1139,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn connections_panel_shown(&mut self, shown: bool) {
-        if let Some(connections) = self.connections.as_mut() {
+        if let Some(connections) = self.connections.running.as_mut() {
             connections.watch(shown);
         }
     }
@@ -1179,7 +1151,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let today = to_local(self.clock.now())?;
         self.clock_panel.follow_today(today.year(), today.month());
         let locale = self.locale();
-        let notices = match self.notifications.as_mut() {
+        let notices = match self.notifications.running.as_mut() {
             None => Notices::Off,
             Some(watcher) => {
                 let _latest = watcher.list();
@@ -1203,7 +1175,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 today,
                 months_away: self.clock_panel.months_away,
                 show_calendar: self.settings.show_calendar,
-                do_not_disturb: self.do_not_disturb.as_ref().and_then(DoNotDisturb::is_on),
+                do_not_disturb: self
+                    .do_not_disturb
+                    .running
+                    .as_ref()
+                    .and_then(DoNotDisturb::is_on),
                 room,
             },
             |notification| {
@@ -1268,7 +1244,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn typed_in_connections(&mut self, edit: &TextEdit) {
-        if let Some(connections) = self.connections.as_mut() {
+        if let Some(connections) = self.connections.running.as_mut() {
             connections.typed(edit);
         }
     }
@@ -1303,12 +1279,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 _ => self.dock.run(command),
             },
             Action::Media(command) => {
-                if let Some(media) = &self.media {
+                if let Some(media) = &self.media.running {
                     media.send(*command);
                 }
             }
             Action::Tray(command) => {
-                if let Some(reader) = &self.taskbar_reader {
+                if let Some(reader) = &self.taskbar_reader.running {
                     reader.act(command.gesture, TrayKey(command.icon.clone()));
                 }
             }
@@ -1320,12 +1296,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             Action::SetLevel(level, percent) => self.set_level(level, *percent),
             Action::StepLevel(level, step) => self.step_level(level, *step),
             Action::Connections(command) => {
-                if let Some(connections) = self.connections.as_mut() {
+                if let Some(connections) = self.connections.running.as_mut() {
                     connections.run(command.clone());
                 }
             }
             Action::Sound(command) => {
-                if let Some(sound) = self.sound.as_mut() {
+                if let Some(sound) = self.sound.running.as_mut() {
                     sound.run(command);
                 }
             }
