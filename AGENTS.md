@@ -73,6 +73,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - While the main bar is out of sight (a fullscreen window, autohide or the display off), what starts a program or asks another process waits longer: the limits, the tray icons and the unread counts. They catch up as soon as the bar is back.
 - A few seconds after a panel closes, `SpareMemory` gives back what drawing it left behind. The drawing device runs on the processor, so its caches are memory of the app.
 - An open panel never jumps. When its height changes or `Action::turn` gives a turn, what both scenes share at the top and at the bottom stays whole and the rest fades. Its window keeps the taller size until the panel has shrunk. Without the animations of Windows it changes at once.
+- A long list glides: its rows are drawn once, with one view more on each side, and the compositor moves them (`PanelScroll`). Nothing is drawn per frame, so keep it that way.
 
 ## Contracts: Windows taskbar and tray
 
@@ -90,6 +91,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - What the user types and the files found are kept in memory only while it is open. The recent files stay in memory while their setting is on, so the menu opens complete. None of it is written or logged.
 - File search asks the index of Windows with letters and digits only, so the text cannot change the query.
 - Its pins are imported once, with `Export-StartLayout`, and never written to Windows.
+- While a menu is open, a right click on another app opens that one and anything else outside it only closes it.
 - Its power commands never force apps to close.
 
 ## Contracts: notifications
@@ -97,6 +99,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - Notifications from other apps are read only while the user turns the count on. They are kept in memory and never written or logged.
 - The list is read again when the notification log of Windows changes size or date; its contents are never opened.
 - The clock opens the panel with the calendar also when notifications are not read.
+- Do not disturb is read and followed with `ToastNotificationManagerForUser`, which is documented. It is changed with `IQuietHoursSettings`, which is not, so only from the short `do-not-disturb` process. When Windows does not tell its state there is no button.
 
 ## Contracts: sound and connections
 
