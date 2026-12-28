@@ -31,10 +31,10 @@ If something cannot be tested locally, do not push it; say what is missing. `mai
 One executable, five crates. Keep these boundaries.
 
 - `crates/core`: domain types and rules, no `windows` dependency.
-- `crates/sources`: one module per data source, no UI.
+- `crates/sources`: GitHub, GitLab, Codex and Claude: asks their tools and reads the answers. No UI.
 - `crates/shell`: windows, composition, drawing, placement, visibility, hotkeys. No file or network I/O.
 - `crates/net`: HTTPS over WinHTTP. The only crate besides `shell` and `app` allowed to use `unsafe`.
-- `crates/app`: binary, settings, single instance, `statusline` subcommand.
+- `crates/app`: the binary. What it reads from Windows (sound, networks, notifications, media, tray icons, installed apps, file search), what each pill and panel draws, the settings and the subcommands.
 - The UI thread never blocks on I/O.
 
 ## Code style
@@ -53,7 +53,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
   - `statusLine` stdin JSON: `rate_limits.five_hour` and `rate_limits.seven_day`.
   - The text of `claude -p /usage --output-format json`: lines `Current session:` and `Current week (all models):`, with reset times in local time.
 - `/usage` runs directly, without a shell, with `--tools "" --model haiku` as a second guard and `--strict-mcp-config` so it starts no MCP servers. If its JSON reports `num_turns` or `total_cost_usd` other than 0, the app stops polling `/usage` until restart.
-- `/usage` starts a program of about 150 MB, so while the status line keeps the reading fresh it runs every 15 minutes instead of every 5.
+- `/usage` starts a program of about 150 MB, so while the status line keeps the reading fresh it runs every 15 minutes instead of every 5. `codex app-server` waits the same way while the session files do.
 - When running `/usage` by hand in Git Bash, set `MSYS_NO_PATHCONV=1`. Otherwise it turns into a path and reaches the model as a prompt.
 - Never read `credential_expires_at`.
 - `statusline install` keeps one previous status line per folder of Claude Code. The previous command runs with `REFINED_WINDOWS_STATUSLINE` set so ours can never call itself.
@@ -61,7 +61,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - Saved GitHub data is shown only once `gh` says that the same account is still in use.
 - GitLab is only asked through `glab api`, never with its token: its sessions renew with tokens that work once, so two programs renewing them would sign the user out. Never run `glab auth status --show-token` or read its configuration.
 - What GitLab answers can belong to a company, so it stays in memory: never in the cache or a log.
-- `glab` runs in the folder of Windows, because inside a repository it would pick the site of that repository. With several sites signed in, the one of a company goes before GitLab.com.
+- `glab` runs in the folder of Windows, because inside a repository it would pick the site of that repository. With several sites signed in, the one of a company goes before GitLab.com. While it does not answer, GitLab.com is shown and `glab auth status` is asked again with each reading.
 - The site of a company can be years old. The calendar and the pipelines are asked for apart, and what it refuses is left out: without `contributionCalendar` (GitLab 19.5) the events of a year are counted once and then only the new ones.
 - Each call to `glab` starts a program and takes a request from the site, so keep them few: after the first reading, two every 15 minutes, and three when there are new events (the calendar is only asked for again then, or on a new day). Opening the panel asks again only when its data is over a minute old. `glab` is not asked while the bar is covered.
 - A branch fails when its newest pipeline failed, by number and not by date, because an older one can end later. Canceled and skipped ones do not count.
@@ -76,8 +76,9 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 ## Contracts: visibility and motion
 
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
+- A pill whose content changes without changing its size is only drawn again where it is. The whole bar is laid out when a size changes, when Windows tells about a change, and every 10 seconds.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
-- While the main bar is out of sight (a fullscreen window, autohide or the display off), what starts a program or asks another process waits longer: the limits, GitLab, the tray icons and the unread counts. They catch up as soon as the bar is back.
+- While the main bar is out of sight (a fullscreen window, autohide or the display off), what starts a program or asks another process waits longer: the limits, GitHub, GitLab, the tray icons and the unread counts. They catch up as soon as the bar is back.
 - A few seconds after a panel closes, `SpareMemory` gives back what drawing it left behind. The drawing device runs on the processor, so its caches are memory of the app.
 - An open panel never jumps. When its height changes or `Action::turn` gives a turn, what both scenes share at the top and at the bottom stays whole and the rest fades. Its window keeps the taller size until the panel has shrunk. Without the animations of Windows it changes at once.
 - A long list glides: its rows are drawn once, with one view more on each side, and the compositor moves them (`PanelScroll`). Nothing is drawn per frame, so keep it that way.

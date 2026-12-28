@@ -62,7 +62,7 @@ When Windows has an update waiting, the power menu does not offer to update and 
 | Key | What it does |
 | --- | --- |
 | `Win` | Opens and closes the Start menu. The shortcuts of Windows, such as `Win+R`, stay the same. |
-| `Ctrl+Alt+B` | Opens the panels from anywhere. You can change it in the settings. |
+| `Ctrl+Alt+B` | Opens the first panel from anywhere. You can change it in the settings. |
 | `Left` `Right` | Move between panels: the pills, the tray icons, the connections, the sound, the notifications with the calendar and the settings. On a slider, change its value. |
 | `Tab` `Up` `Down` | Move inside a panel |
 | `Enter` `Space` | Press |
@@ -89,14 +89,14 @@ Refined Windows itself only talks to the GitHub API; the GitLab, Codex and Claud
 What the panels show stays on your PC:
 
 - **Notifications** are read from Windows, kept in memory only and never saved.
-- **Search** asks the index of Windows, so it finds what Windows has indexed. The results come from your PC only, and what you type is not saved. **Recent files in the Start menu**, in the settings, hides the recent files.
+- **Search** asks the index of Windows, so it finds what Windows has indexed. The results come from your PC only, and what you type is not saved. To hide the recent files, turn off **Recent files in the Start menu** in the settings.
 - **Nearby networks** are listed by Windows only to apps with location access. The list is read while it is on screen and is not saved. The password of a network goes to Windows, which saves it only if the network accepts it.
 
 ## Claude usage limits
 
 The Claude pill shows the newest of two readings:
 
-- Every 5 minutes, and every minute while the limits panel is open, Refined Windows runs Claude Code's own `/usage` command in the background. Claude Code answers it locally with its own sign-in; Refined Windows never reads your credentials. While the status line below keeps the numbers fresh, it asks every 15 minutes instead. This works with the Claude Code CLI or with the Claude desktop app, which bundles Claude Code. It needs a Claude subscription: with an API key, `/usage` shows no limits.
+- Every 5 minutes, and every minute while the limits panel is open, Refined Windows runs Claude Code's own `/usage` command in the background. Claude Code answers it locally with its own sign-in; Refined Windows never reads your credentials. While the status line below keeps the numbers fresh, it asks every 15 minutes instead, and it asks less often while the bar is out of sight. This works with the Claude Code CLI or with the Claude desktop app, which bundles Claude Code. It needs a Claude subscription: with an API key, `/usage` shows no limits.
 - Open a terminal in the app folder and run `.\refined-windows.exe statusline install` once, and the pill also updates each time Claude Code redraws its status line in a terminal. Any status line you already had keeps working: its output is shown as before. If you move the app folder, run the command again.
 
 If a Claude Code version ever sends `/usage` to a model instead of answering it locally, Refined Windows notices it in the answer and stops asking until it restarts. That first question may count toward your usage.
