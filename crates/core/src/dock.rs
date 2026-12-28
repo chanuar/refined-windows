@@ -102,6 +102,8 @@ impl DockItem {
 pub enum DockCommand {
     Launch(AppId),
     Activate(WindowId),
+    /// Shows the windows of the app, to choose one.
+    ChooseWindow(AppId),
     Minimize(WindowId),
     OpenStart,
     OpenStartTools,
@@ -274,15 +276,13 @@ pub fn on_click(item: &DockItem, foreground: Option<WindowId>) -> DockCommand {
     let Some(&first) = item.windows.first() else {
         return DockCommand::Launch(item.app.clone());
     };
-    let Some(current) = foreground
-        .and_then(|foreground| item.windows.iter().position(|window| *window == foreground))
-    else {
-        return DockCommand::Activate(first);
-    };
-    if item.windows.len() == 1 {
-        return DockCommand::Minimize(first);
+    if item.windows.len() > 1 {
+        DockCommand::ChooseWindow(item.app.clone())
+    } else if foreground == Some(first) {
+        DockCommand::Minimize(first)
+    } else {
+        DockCommand::Activate(first)
     }
-    DockCommand::Activate(item.windows[(current + 1) % item.windows.len()])
 }
 
 #[cfg(test)]
@@ -608,7 +608,7 @@ mod tests {
     #[test]
     fn clicking_a_background_app_brings_its_window_forward() {
         assert_eq!(
-            on_click(&item(&[4, 5]), Some(WindowId(9))),
+            on_click(&item(&[4]), Some(WindowId(9))),
             DockCommand::Activate(WindowId(4))
         );
     }
@@ -622,15 +622,13 @@ mod tests {
     }
 
     #[test]
-    fn clicking_the_foreground_app_cycles_through_its_windows() {
-        assert_eq!(
-            on_click(&item(&[4, 5, 6]), Some(WindowId(5))),
-            DockCommand::Activate(WindowId(6))
-        );
-        assert_eq!(
-            on_click(&item(&[4, 5, 6]), Some(WindowId(6))),
-            DockCommand::Activate(WindowId(4))
-        );
+    fn clicking_an_app_with_several_windows_lets_you_choose() {
+        for foreground in [None, Some(WindowId(5)), Some(WindowId(9))] {
+            assert_eq!(
+                on_click(&item(&[4, 5, 6]), foreground),
+                DockCommand::ChooseWindow(AppId::new("browser"))
+            );
+        }
     }
 
     #[test]

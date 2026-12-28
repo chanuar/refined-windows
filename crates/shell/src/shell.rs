@@ -209,6 +209,10 @@ struct State {
     preview: Option<PreviewWindow>,
     hover_point: Option<Point>,
     preview_source: Option<(usize, Point)>,
+    /// Where a click opened the preview.
+    chosen_from: Option<(usize, Area)>,
+    /// Where a click closed it. It stays closed until the pointer goes to another app.
+    dismissed_from: Option<(usize, Area)>,
     dock_menu_point: Option<Point>,
     band_click: Option<BandClick>,
     status: Option<PillWindow>,
@@ -720,6 +724,7 @@ impl State {
         if left {
             if dock == self.hover_dock {
                 self.hover_point = None;
+                self.dismissed_from = None;
                 self.cancel(PREVIEW_SHOW_TIMER);
                 self.schedule(PREVIEW_HIDE_TIMER, PREVIEW_HIDE_MS);
             }
@@ -732,6 +737,11 @@ impl State {
             .dock_spot(dock)
             .and_then(|spot| spot.window.scene_point(client_point(lparam)));
         self.cancel(PREVIEW_HIDE_TIMER);
+        let slot = self.hovered_slot().map(|slot| (dock, slot));
+        if self.dismissed_from.is_some() && self.dismissed_from == slot {
+            return;
+        }
+        self.dismissed_from = None;
         let Some(anchor) = self.preview_anchor() else {
             let fading_out = self.preview.as_ref().is_some_and(PreviewWindow::is_shown);
             if self.hover_point.is_some() && fading_out {
@@ -771,6 +781,7 @@ impl State {
     }
 
     fn show_preview(&mut self) {
+        self.chosen_from = None;
         let dock = self.hover_dock;
         let source = self.hover_point.map(|point| (dock, point));
         let preview = source.and_then(|(dock, point)| self.presenter.dock_preview(dock, point));
@@ -780,6 +791,26 @@ impl State {
         }
         self.preview_source = source;
         self.place_preview(dock, preview);
+    }
+
+    /// The windows stay in sight when the pointer already showed them. Another click hides them.
+    fn choose_window(&mut self, dock: usize, client: (i32, i32)) {
+        self.close_panel();
+        let window = self.dock_window(dock);
+        let point = window.and_then(|window| window.scene_point(client));
+        let slot = point.and_then(|point| window?.slot_at(point));
+        let clicked = slot.map(|slot| (dock, slot));
+        if self.chosen_from.is_some() && self.chosen_from == clicked {
+            self.hide_preview();
+            self.dismissed_from = clicked;
+            return;
+        }
+        self.hover_dock = dock;
+        self.hover_point = point;
+        self.dismissed_from = None;
+        self.cancel(PREVIEW_HIDE_TIMER);
+        self.show_preview();
+        self.chosen_from = clicked;
     }
 
     fn place_preview(&mut self, dock: usize, preview: Option<DockPreview>) {
@@ -829,6 +860,7 @@ impl State {
     }
 
     fn end_preview(&mut self, start_fade: fn(&mut PreviewWindow) -> bool) {
+        self.chosen_from = None;
         self.cancel(PREVIEW_SHOW_TIMER);
         self.cancel(PREVIEW_HIDE_TIMER);
         let fading = animations_enabled() && self.preview.as_mut().is_some_and(start_fade);
@@ -858,6 +890,7 @@ impl State {
         self.cancel(PREVIEW_HIDE_TIMER);
         self.cancel(PREVIEW_FADE_TIMER);
         self.preview_source = None;
+        self.chosen_from = None;
         let was_open = self.preview.as_ref().is_some_and(PreviewWindow::is_shown);
         if let Some(preview) = self.preview.as_mut() {
             preview.hide();
@@ -1141,9 +1174,14 @@ impl State {
             return;
         }
         if let Some(dock) = self.dock_sent(sender) {
+            let client = client_point(lparam);
             let action = self
                 .dock_window(dock)
-                .and_then(|window| window.action_at(client_point(lparam)));
+                .and_then(|window| window.action_at(client));
+            if matches!(action, Some(Action::Dock(DockCommand::ChooseWindow(_)))) {
+                self.choose_window(dock, client);
+                return;
+            }
             self.hide_preview();
             if action == Some(Action::Dock(DockCommand::OpenStart))
                 && self.presenter.has_start_menu()
@@ -1875,6 +1913,8 @@ impl Shell {
             preview: None,
             hover_point: None,
             preview_source: None,
+            chosen_from: None,
+            dismissed_from: None,
             dock_menu_point: None,
             band_click: None,
             status: None,

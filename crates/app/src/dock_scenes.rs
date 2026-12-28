@@ -40,7 +40,9 @@ const CARD_HIGHLIGHT_MARGIN: f32 = 6.0;
 const CLOSE_DIAMETER: f32 = 20.0;
 const CLOSE_RAISE: f32 = 2.0;
 const CLOSE_TITLE_GAP: f32 = 6.0;
-pub(crate) const MAX_PREVIEWS: usize = 6;
+const PREVIEWS_PER_ROW: usize = 6;
+pub(crate) const MAX_PREVIEWS: usize = PREVIEWS_PER_ROW * 3;
+const PREVIEW_ROW: f32 = TITLE_HEIGHT + THUMBNAIL_HEIGHT;
 pub(crate) const START_SLOTS: usize = 1;
 const START_TILE: f32 = 8.0;
 const START_TILE_GAP: f32 = 2.0;
@@ -320,19 +322,23 @@ pub(crate) fn preview_scene(
     if windows.is_empty() {
         return None;
     }
-    let count = f32::from(u16::try_from(windows.len()).unwrap_or(u16::MAX));
+    let columns = slots_to_f32(windows.len().min(PREVIEWS_PER_ROW));
+    let rows = slots_to_f32(windows.len().div_ceil(PREVIEWS_PER_ROW));
     let mut scene = Scene::new(Size {
-        width: PREVIEW_PADDING * 2.0 + CARD_WIDTH * count + CARD_GAP * (count - 1.0),
-        height: PREVIEW_PADDING * 2.0 + TITLE_HEIGHT + THUMBNAIL_HEIGHT,
+        width: PREVIEW_PADDING * 2.0 + CARD_WIDTH * columns + CARD_GAP * (columns - 1.0),
+        height: PREVIEW_PADDING * 2.0 + PREVIEW_ROW * rows + CARD_GAP * (rows - 1.0),
     });
     add_left_out(&mut scene, left_out, palette, locale);
     let mut thumbnails = Vec::with_capacity(windows.len());
-    let mut left = PREVIEW_PADDING;
-    for window in windows {
+    for (index, window) in windows.iter().enumerate() {
+        let left =
+            PREVIEW_PADDING + (CARD_WIDTH + CARD_GAP) * slots_to_f32(index % PREVIEWS_PER_ROW);
+        let top =
+            PREVIEW_PADDING + (PREVIEW_ROW + CARD_GAP) * slots_to_f32(index / PREVIEWS_PER_ROW);
         scene.shapes.push(Shape::Text {
             origin: Point {
                 x: left + 2.0,
-                y: PREVIEW_PADDING,
+                y: top,
             },
             text: window.title.clone(),
             style: style(12.0, Weight::Regular, palette.text()),
@@ -340,24 +346,19 @@ pub(crate) fn preview_scene(
         });
         let card = Area::new(
             left - CARD_HIGHLIGHT_MARGIN,
-            PREVIEW_PADDING - CARD_HIGHLIGHT_MARGIN,
+            top - CARD_HIGHLIGHT_MARGIN,
             CARD_WIDTH + CARD_HIGHLIGHT_MARGIN * 2.0,
-            TITLE_HEIGHT + THUMBNAIL_HEIGHT + CARD_HIGHLIGHT_MARGIN * 2.0,
+            PREVIEW_ROW + CARD_HIGHLIGHT_MARGIN * 2.0,
         );
         add_close_button(
             &mut scene,
             card,
-            close_button_area(left),
+            close_button_area(left, top),
             window.id,
             palette,
             locale,
         );
-        let area = Area::new(
-            left,
-            PREVIEW_PADDING + TITLE_HEIGHT,
-            CARD_WIDTH,
-            THUMBNAIL_HEIGHT,
-        );
+        let area = Area::new(left, top + TITLE_HEIGHT, CARD_WIDTH, THUMBNAIL_HEIGHT);
         thumbnails.push(Thumbnail {
             window: window.id,
             area,
@@ -366,7 +367,6 @@ pub(crate) fn preview_scene(
             area: card,
             action: Action::Dock(DockCommand::Activate(window.id)),
         });
-        left += CARD_WIDTH + CARD_GAP;
     }
     Some((scene, thumbnails))
 }
@@ -389,10 +389,10 @@ fn add_left_out(scene: &mut Scene, count: usize, palette: &Palette, locale: Loca
     scene.size.height += LEFT_OUT_HEIGHT;
 }
 
-fn close_button_area(card_left: f32) -> Area {
+fn close_button_area(card_left: f32, card_top: f32) -> Area {
     Area::new(
         card_left + CARD_WIDTH - CLOSE_DIAMETER,
-        PREVIEW_PADDING - CLOSE_RAISE,
+        card_top - CLOSE_RAISE,
         CLOSE_DIAMETER,
         CLOSE_DIAMETER,
     )
@@ -648,6 +648,23 @@ mod tests {
     }
 
     #[test]
+    fn many_windows_fill_several_rows() {
+        let windows: Vec<PreviewWindow> = (0..8)
+            .map(|id| PreviewWindow {
+                id: WindowId(id),
+                title: "Notes".to_owned(),
+            })
+            .collect();
+        let (scene, thumbnails) =
+            preview_scene(&windows, 0, &Palette::dark(), SPANISH).expect("a preview");
+        let (first, last) = (thumbnails[0].area, thumbnails[7].area);
+        assert!((thumbnails[1].area.left - last.left).abs() < 0.01);
+        assert!((last.top - first.top - PREVIEW_ROW - CARD_GAP).abs() < 0.01);
+        assert!((scene.size.height - last.top - last.height - PREVIEW_PADDING).abs() < 0.01);
+        assert!(scene.size.width > thumbnails[5].area.left + CARD_WIDTH);
+    }
+
+    #[test]
     fn previews_place_one_card_per_window_and_activate_it() {
         let windows = [
             PreviewWindow {
@@ -729,7 +746,7 @@ mod tests {
     #[test]
     fn the_close_button_closes_its_window_and_the_rest_of_the_card_activates_it() {
         let (scene, thumbnails) = two_window_preview();
-        let button = close_button_area(thumbnails[1].area.left);
+        let button = close_button_area(thumbnails[1].area.left, PREVIEW_PADDING);
         let action_at = |point: Point| scene.hit(point).map(|hit| hit.action.clone());
         assert_eq!(
             action_at(center_of(button)),
@@ -743,7 +760,10 @@ mod tests {
             Some(Action::Dock(DockCommand::Activate(WindowId(9))))
         );
         assert_eq!(
-            action_at(center_of(close_button_area(thumbnails[0].area.left))),
+            action_at(center_of(close_button_area(
+                thumbnails[0].area.left,
+                PREVIEW_PADDING
+            ))),
             Some(Action::Dock(DockCommand::CloseWindow(WindowId(7))))
         );
         assert_eq!(
@@ -758,7 +778,7 @@ mod tests {
     fn the_close_button_sits_in_the_title_row_inside_its_card() {
         let (scene, thumbnails) = two_window_preview();
         for thumbnail in &thumbnails {
-            let button = close_button_area(thumbnail.area.left);
+            let button = close_button_area(thumbnail.area.left, PREVIEW_PADDING);
             assert!(button.top + button.height <= thumbnail.area.top);
             assert!(
                 (button.left + button.width - (thumbnail.area.left + thumbnail.area.width)).abs()
@@ -779,7 +799,7 @@ mod tests {
     #[test]
     fn the_close_button_shows_while_its_card_is_hovered_and_turns_red_under_the_pointer() {
         let (scene, thumbnails) = two_window_preview();
-        let button = close_button_area(thumbnails[1].area.left);
+        let button = close_button_area(thumbnails[1].area.left, PREVIEW_PADDING);
         let resting = scene.hover_layers_at(center_of(thumbnails[1].area));
         assert_eq!(resting.len(), 1);
         let under_pointer = scene.hover_layers_at(center_of(button));
