@@ -100,7 +100,7 @@ impl BandSpacing {
     #[must_use]
     pub fn leaving_center(self, dock_width: u32) -> Self {
         Self {
-            reserved_center_width: self.reserved_center_width.max(dock_width + self.gap * 2),
+            reserved_center_width: dock_width + self.gap * 4,
             ..self
         }
     }
@@ -545,10 +545,10 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_dock_reserves_its_own_width_and_a_small_one_the_usual_center() {
+    fn a_dock_reserves_its_own_width_and_some_air() {
         let spacing = BandSpacing::DEFAULT;
-        assert_eq!(spacing.leaving_center(300), spacing);
-        assert_eq!(spacing.leaving_center(900).reserved_center_width, 916);
+        assert_eq!(spacing.leaving_center(300).reserved_center_width, 332);
+        assert_eq!(spacing.leaving_center(900).reserved_center_width, 932);
     }
 
     #[test]
@@ -567,6 +567,23 @@ mod tests {
             let status = at_band_end(band, dpi, spacing, 135);
             assert!(dock.right < status.left, "{width} {dpi:?}");
         }
+    }
+
+    #[test]
+    fn a_small_dock_leaves_room_for_every_pill() {
+        let pills = [176, 171, 169, 171, 220].map(|width| PillRequest { width, priority: 0 });
+        let band = Rect {
+            left: 0,
+            top: 1_392,
+            right: 2_560,
+            bottom: 1_440,
+        };
+        let shown = |spacing| {
+            let placed = place_pills(band, Dpi::STANDARD, spacing, &pills);
+            placed.iter().flatten().count()
+        };
+        assert_eq!(shown(BandSpacing::DEFAULT), 4);
+        assert_eq!(shown(BandSpacing::DEFAULT.leaving_center(320)), 5);
     }
 
     #[test]
