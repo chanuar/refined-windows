@@ -1317,6 +1317,23 @@ mod tests {
     }
 
     #[test]
+    fn codex_is_not_started_while_its_sessions_tell_the_limits() {
+        let (mut worker, _inbox) = worker("codex-sessions", &Cache::default());
+        let now = SystemClock.now();
+        let ago = |seconds| Timestamp::from_unix_seconds(now.unix_seconds() - seconds);
+        worker.cache.codex = Some(Reading::new(UsageLimits::default(), ago(20)));
+        assert!(!worker.sessions_keep_codex_fresh(now));
+        worker.codex_asked_at = Some(ago(400));
+        assert!(worker.sessions_keep_codex_fresh(now));
+        worker.demand.set_limits_panel_open(true);
+        assert!(!worker.sessions_keep_codex_fresh(now));
+        worker.demand.set_limits_panel_open(false);
+        worker.codex_asked_at = Some(ago(901));
+        assert!(!worker.sessions_keep_codex_fresh(now));
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
     fn a_bar_covered_for_a_moment_starts_no_extra_reading() {
         let (mut worker, _inbox) = worker("covered-briefly", &Cache::default());
         let now = SystemClock.now();
