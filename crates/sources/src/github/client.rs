@@ -42,6 +42,16 @@ impl HttpResponse {
     const fn is_success(&self) -> bool {
         self.status >= 200 && self.status < 300
     }
+
+    pub(super) fn check(&self) -> Result<(), FetchError> {
+        if self.is_rate_limited() {
+            Err(FetchError::RateLimited)
+        } else if self.is_success() {
+            Ok(())
+        } else {
+            Err(FetchError::HttpStatus(self.status))
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,12 +152,7 @@ impl<T: Transport, S: TokenSource> GitHubClient<T, S> {
 }
 
 fn interpret(response: &HttpResponse, runs_from: Timestamp) -> Result<GitHubSnapshot, FetchError> {
-    if response.is_rate_limited() {
-        return Err(FetchError::RateLimited);
-    }
-    if !response.is_success() {
-        return Err(FetchError::HttpStatus(response.status));
-    }
+    response.check()?;
     parse_response(&response.body, runs_from).map_err(|error| match error {
         ParseError::GraphQl { errors } if errors.iter().any(GraphQlError::is_rate_limit) => {
             FetchError::RateLimited

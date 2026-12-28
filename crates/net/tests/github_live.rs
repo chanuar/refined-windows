@@ -3,7 +3,7 @@ use std::time::Instant;
 use refined_windows_core::time::{Clock, SystemClock};
 use refined_windows_net::WinHttpTransport;
 use refined_windows_sources::github::{
-    CalendarDate, GhCli, GitHubClient, QueryWindow, Token, Transport, request_body,
+    CalendarDate, GhCli, GitHubClient, QueryWindow, Token, Transport, latest_release, request_body,
 };
 
 #[test]
@@ -48,4 +48,13 @@ fn an_invented_token_is_refused_with_401() {
         response.body.len(),
     );
     assert_eq!(response.status, 401);
+}
+
+#[test]
+#[ignore = "needs network"]
+fn the_latest_release_is_read_without_an_account() {
+    let transport = WinHttpTransport::new().expect("WinHTTP session should open");
+    let started = Instant::now();
+    let latest = latest_release(&transport).expect("GitHub should answer");
+    println!("{latest} in {:.2} s", started.elapsed().as_secs_f64());
 }
