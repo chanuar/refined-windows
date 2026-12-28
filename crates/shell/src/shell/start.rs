@@ -206,7 +206,7 @@ impl State {
 
     fn step_back_in_start(&mut self) {
         if !self.presenter.step_back_in_start() {
-            self.close_panel();
+            self.dismiss_panel();
             return;
         }
         self.turn_panel(&Action::Start(StartCommand::CloseMenu));

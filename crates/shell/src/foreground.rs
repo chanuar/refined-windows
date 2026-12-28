@@ -1,11 +1,14 @@
 use std::mem::size_of;
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN,
     VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+};
 
 use crate::win32::class_of;
 
@@ -17,6 +20,34 @@ pub(crate) fn windows_flyout_in_front() -> bool {
     // SAFETY: GetForegroundWindow has no preconditions.
     let front = unsafe { GetForegroundWindow() };
     FLYOUT_CLASSES.contains(&class_of(front).as_str())
+}
+
+/// The window of another program that has the keyboard, to give it back later.
+pub(crate) fn program_in_front() -> Option<HWND> {
+    // SAFETY: GetForegroundWindow has no preconditions.
+    let front = unsafe { GetForegroundWindow() };
+    let is_program = !front.is_invalid()
+        && !FLYOUT_CLASSES.contains(&class_of(front).as_str())
+        && process_of(front) != std::process::id();
+    is_program.then_some(front)
+}
+
+pub(crate) fn give_keyboard_to(window: HWND) {
+    // SAFETY: IsWindowVisible and IsIconic only read from the handle; a stale one answers false.
+    let can_have_it = unsafe { IsWindowVisible(window) }.as_bool()
+        // SAFETY: as above.
+        && !unsafe { IsIconic(window) }.as_bool();
+    if can_have_it {
+        // SAFETY: this only acts on the handle, and Windows may refuse.
+        let _given = unsafe { SetForegroundWindow(window) };
+    }
+}
+
+fn process_of(window: HWND) -> u32 {
+    let mut process = 0;
+    // SAFETY: `process` is a valid out pointer; a stale handle leaves it at zero.
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
+    process
 }
 
 /// Windows refuses the foreground to other programs while one of its panels has it, so the panel
