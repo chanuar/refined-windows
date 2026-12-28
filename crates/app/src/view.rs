@@ -1344,6 +1344,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.open_pill = None;
         if let Some(demand) = &self.demand {
             demand.set_limits_panel_open(false);
+            demand.set_gitlab_panel_open(false);
         }
     }
 
@@ -1351,6 +1352,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.open_pill = pill;
         if let Some(demand) = &self.demand {
             demand.set_limits_panel_open(pill == Some(LIMITS_PILL));
+            demand.set_gitlab_panel_open(pill == Some(GITLAB_PILL));
         }
         let Some(path) = self.timings_path.clone() else {
             return;

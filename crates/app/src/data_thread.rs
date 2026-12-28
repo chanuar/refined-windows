@@ -37,6 +37,8 @@ const LIMITS_EVERY_UNSEEN: Duration = Duration::from_mins(20);
 const MISSED_ANSWERS_ALLOWED: u32 = 3;
 const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
 const GITHUB_RETRY_OFFLINE: Duration = Duration::from_mins(2);
+/// Opening the panel asks again when what it shows is older than this.
+const GITLAB_FRESH_IN_PANEL: Duration = Duration::from_mins(1);
 const GITLAB_RETRY_OFFLINE: Duration = Duration::from_mins(5);
 const MISSING_TOOL_EVERY: Duration = Duration::from_hours(1);
 const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(10);
@@ -141,6 +143,7 @@ impl Queries {
 
 pub(crate) struct Demand {
     limits_panel_open: AtomicBool,
+    gitlab_panel_open: AtomicBool,
     limits_shown: AtomicBool,
     github_shown: AtomicBool,
     gitlab_shown: AtomicBool,
@@ -152,6 +155,7 @@ impl Demand {
     pub(crate) fn new() -> std::io::Result<Self> {
         Ok(Self {
             limits_panel_open: AtomicBool::new(false),
+            gitlab_panel_open: AtomicBool::new(false),
             limits_shown: AtomicBool::new(true),
             github_shown: AtomicBool::new(true),
             gitlab_shown: AtomicBool::new(true),
@@ -162,6 +166,10 @@ impl Demand {
 
     pub(crate) fn set_limits_panel_open(&self, open: bool) {
         self.store(&self.limits_panel_open, open);
+    }
+
+    pub(crate) fn set_gitlab_panel_open(&self, open: bool) {
+        self.store(&self.gitlab_panel_open, open);
     }
 
     pub(crate) fn set_shown(&self, limits: bool, github: bool, gitlab: bool) {
@@ -195,6 +203,7 @@ impl Demand {
             limits: self.wants_limits(),
             github: self.wants_github(),
             gitlab: self.wants_gitlab(),
+            gitlab_panel: self.gitlab_panel_open.load(Ordering::Relaxed),
             main_bar: self.is_main_bar_seen(),
         }
     }
@@ -225,6 +234,7 @@ struct Seen {
     limits: bool,
     github: bool,
     gitlab: bool,
+    gitlab_panel: bool,
     main_bar: bool,
 }
 
@@ -292,6 +302,7 @@ struct Worker {
     github_failure: Option<Cause>,
     gitlab: Option<GitLabClient<GlabCli>>,
     gitlab_waits_for_bar: bool,
+    gitlab_asked_at: Option<Timestamp>,
     claude_read_at: Option<Timestamp>,
     claude_usage_read_at: Option<Timestamp>,
     claude_usage_missed: u32,
@@ -346,6 +357,7 @@ impl Worker {
             github_failure: None,
             gitlab: None,
             gitlab_waits_for_bar: false,
+            gitlab_asked_at: None,
             claude_usage_read_at: None,
             claude_usage_missed: 0,
             sessions: None,
@@ -617,7 +629,12 @@ impl Worker {
             }
         }
         let bar_is_back = seen.main_bar && self.gitlab_waits_for_bar;
-        if seen.gitlab && (!before.gitlab || bar_is_back) {
+        let opened = seen.gitlab_panel && !before.gitlab_panel;
+        let looks_at_old_data = opened
+            && self
+                .gitlab_asked_at
+                .is_some_and(|asked| now.elapsed_since(asked) >= GITLAB_FRESH_IN_PANEL);
+        if seen.gitlab && (!before.gitlab || bar_is_back || looks_at_old_data) {
             self.scheduler.run_soon(Job::GitLab, now);
         }
         if !seen.limits {
@@ -770,6 +787,7 @@ impl Worker {
     /// What GitLab says about a company stays in memory, so none of it goes to the cache.
     fn gitlab_answered(&mut self, answer: GitLabAnswer) {
         self.gitlab = Some(answer.client);
+        self.gitlab_asked_at = Some(answer.asked_at);
         let now = SystemClock.now();
         match answer.outcome {
             Ok(snapshot) => {
@@ -1055,6 +1073,28 @@ mod tests {
         worker.save_cache();
         assert!(matches!(inbox.try_recv(), Ok(Update::GitLab(_))));
         assert_eq!(std::fs::read(worker.cache_path()).expect("saved"), before);
+        let _removed = std::fs::remove_dir_all(&worker.folder);
+    }
+
+    #[test]
+    fn opening_the_gitlab_panel_asks_again_only_when_its_data_is_old() {
+        let (mut worker, _inbox) = worker("gitlab-panel", &Cache::default());
+        let now = SystemClock.now();
+        worker.scheduler = Scheduler::default();
+        worker
+            .scheduler
+            .add(Job::GitLab, GITLAB_EVERY, now.plus(GITLAB_EVERY));
+        let ago = |seconds: i64| Timestamp::from_unix_seconds(now.unix_seconds() - seconds);
+        for (asked_at, asks) in [(ago(20), false), (ago(300), true)] {
+            worker.gitlab_asked_at = Some(asked_at);
+            worker.demand.set_gitlab_panel_open(true);
+            worker.demand_changed();
+            let due = worker.scheduler.take_due(SystemClock.now());
+            assert_eq!(due.contains(&Job::GitLab), asks);
+            worker.demand.set_gitlab_panel_open(false);
+            worker.demand_changed();
+            assert_eq!(worker.scheduler.take_due(SystemClock.now()), []);
+        }
         let _removed = std::fs::remove_dir_all(&worker.folder);
     }
 

@@ -86,6 +86,10 @@ pub(crate) fn panel(
     } else {
         ""
     };
+    let unread = locale.pick(
+        "GitLab no ha dejado leerlas todas",
+        "GitLab did not give all of them",
+    );
     let month = month_of(reading);
     let panel = ActivityPanel {
         title: title(locale),
@@ -123,7 +127,11 @@ pub(crate) fn panel(
             pipeline_list(
                 locale.pick("Pipelines fallidas", "Failed pipelines"),
                 &snapshot.pipelines.failed_runs,
-                locale.pick("Ninguna de tus ramas falla", "None of your branches fail"),
+                if snapshot.is_partial {
+                    unread
+                } else {
+                    locale.pick("Ninguna de tus ramas falla", "None of your branches fail")
+                },
                 now,
                 palette,
                 locale,
@@ -135,10 +143,14 @@ pub(crate) fn panel(
                     .latest_run
                     .as_deref()
                     .map_or(&[], std::slice::from_ref),
-                locale.pick(
-                    "Ninguna tuya en los últimos 7 días",
-                    "None of yours in the last 7 days",
-                ),
+                if snapshot.is_partial {
+                    unread
+                } else {
+                    locale.pick(
+                        "Ninguna tuya en los últimos 7 días",
+                        "None of yours in the last 7 days",
+                    )
+                },
                 now,
                 palette,
                 locale,
@@ -447,6 +459,10 @@ pub(crate) mod tests {
         ] {
             assert!(texts(&panel).contains(&text), "{text}");
         }
+        reading.value.is_partial = true;
+        let (_, panel) = draw(&reading, None, 0, SPANISH);
+        assert!(texts(&panel).contains(&"GitLab no ha dejado leerlas todas"));
+        assert!(!texts(&panel).contains(&"Ninguna de tus ramas falla"));
     }
 
     #[test]
