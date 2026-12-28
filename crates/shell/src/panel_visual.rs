@@ -406,18 +406,26 @@ impl PanelVisual {
         let moving_list = scene.list.as_ref().filter(|_| self.is_scrolling());
         let hole = self.dragging.as_ref().and_then(PanelDrag::hole);
         draw_on(&self.content.surface, to_f32_dpi(dpi), |context| {
-            if let Some(area) = marked.hovered {
-                fill_area(context, area, HOVER_RADIUS_DIPS, glass.chrome().hover)?;
-            }
             let painter = Painter::new(context, glass.text())?;
             let origin = Point { x: 0.0, y: 0.0 };
-            if moving_list.is_some() {
-                painter.paint_shapes(scene.around_list(), origin)?;
-            } else {
-                painter.paint(scene, origin)?;
-                if let Some(list) = &scene.list {
-                    painter.paint_shapes(&[bar_of(list, marked.bar)], origin)?;
+            let paint = |shapes| {
+                if moving_list.is_some() {
+                    painter.paint_shapes(scene.without_list(shapes), origin)
+                } else {
+                    painter.paint_shapes(shapes, origin)
                 }
+            };
+            if let Some(area) = marked.hovered {
+                let lit = scene.highlight(area);
+                paint(lit.below)?;
+                let radius = lit.radius.unwrap_or(HOVER_RADIUS_DIPS);
+                fill_area(context, area, radius, glass.chrome().hover)?;
+                paint(lit.above)?;
+            } else {
+                paint(&scene.shapes)?;
+            }
+            if let Some(list) = scene.list.as_ref().filter(|_| moving_list.is_none()) {
+                painter.paint_shapes(&[bar_of(list, marked.bar)], origin)?;
             }
             if let Some(hole) = hole {
                 clear_area(context, hole);

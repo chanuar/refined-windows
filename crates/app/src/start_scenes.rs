@@ -951,6 +951,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_rows_of_a_menu_light_up_over_its_background() {
+        let mut state = with_recent();
+        state.run(&StartCommand::ShowMenu(StartMenu::Power));
+        let scene = drawn(&state, 900.0, ENGLISH).scene;
+        for row in scene.hits.iter().filter(|hit| hit.action.lights_up()) {
+            let behind = scene.highlight(row.area).below;
+            assert!(matches!(
+                behind.last(),
+                Some(Shape::Box { fill, .. }) if *fill == Palette::dark().menu
+            ));
+        }
+    }
+
     fn place_of(scene: &Scene, name: &str) -> Point {
         let label = scene.labels.iter().find(|label| label.text == name);
         let area = label.expect("something with that name").area;
