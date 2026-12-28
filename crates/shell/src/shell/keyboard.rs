@@ -37,7 +37,7 @@ impl State {
         }
         let shift = modifiers.contains(Modifiers::SHIFT);
         match VIRTUAL_KEY(key) {
-            VK_ESCAPE => self.close_panel(),
+            VK_ESCAPE => self.dismiss_panel(),
             VK_TAB if shift => self.move_focus(FocusStep::Previous),
             VK_UP => self.move_focus(FocusStep::Previous),
             VK_TAB | VK_DOWN => self.move_focus(FocusStep::Next),

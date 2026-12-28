@@ -61,6 +61,7 @@ use crate::control::{
 };
 use crate::deferred;
 use crate::event_hook::EventHook;
+use crate::foreground::{give_keyboard_to, program_in_front};
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
 use crate::glass::{Glass, PillShape};
 use crate::launch::launch_in_browser;
@@ -226,6 +227,7 @@ struct State {
     panel: Option<PanelWindow>,
     closing_panel: Option<PanelWindow>,
     panel_closed: Option<(PanelContent, Instant)>,
+    program_before: Option<HWND>,
     wheel: WheelTurns,
     tray_menu: Option<tray_menu::OpenMenu>,
     closing_flyout: Option<flyouts::ClosingFlyout>,
@@ -1344,7 +1346,7 @@ impl State {
 
     fn hotkey_pressed(&mut self) {
         if self.panel.is_some() {
-            self.close_panel();
+            self.dismiss_panel();
             return;
         }
         self.reveal_band();
@@ -1361,7 +1363,7 @@ impl State {
             .as_ref()
             .is_some_and(|panel| panel.content == content)
         {
-            self.close_panel();
+            self.dismiss_panel();
             return;
         }
         if self
@@ -1452,6 +1454,7 @@ impl State {
             return;
         };
         let look = self.material.current_look();
+        self.program_before = program_in_front().or(self.program_before);
         if let Ok(panel) = PanelWindow::open(
             self.instance,
             owner,
@@ -1545,6 +1548,15 @@ impl State {
             && panel.settle(&self.glass).is_err()
         {
             self.close_panel();
+        }
+    }
+
+    /// Closes the panel and gives the keyboard back to the program that had it.
+    fn dismiss_panel(&mut self) {
+        let had_keyboard = self.panel.as_ref().is_some_and(PanelWindow::is_in_front);
+        self.close_panel();
+        if let Some(program) = self.program_before.take().filter(|_| had_keyboard) {
+            give_keyboard_to(program);
         }
     }
 
@@ -1861,6 +1873,7 @@ impl Shell {
             panel: None,
             closing_panel: None,
             panel_closed: None,
+            program_before: None,
             wheel: WheelTurns::default(),
             tray_menu: None,
             closing_flyout: None,
