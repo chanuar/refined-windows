@@ -66,7 +66,7 @@ impl Plan {
     }
 }
 
-pub fn parse_rate_limits_response(json: &str) -> Result<CodexLimits, CodexError> {
+pub(super) fn parse_rate_limits_response(json: &str) -> Result<CodexLimits, CodexError> {
     let response: Response = serde_json::from_str(json).map_err(CodexError::MalformedMessage)?;
     if let Some(error) = response.error {
         return Err(error.into());

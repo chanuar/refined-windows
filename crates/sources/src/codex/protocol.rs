@@ -5,12 +5,13 @@ use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
 use super::response::ServerError;
-use super::{CodexError, CodexLimits, parse_rate_limits_response};
+use super::response::parse_rate_limits_response;
+use super::{CodexError, CodexLimits};
 
 const INITIALIZE_ID: u64 = 1;
 const RATE_LIMITS_ID: u64 = 2;
 
-pub fn request_limits<R: BufRead, W: Write>(
+pub(super) fn request_limits<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
 ) -> Result<CodexLimits, CodexError> {

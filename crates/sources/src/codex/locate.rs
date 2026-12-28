@@ -26,7 +26,7 @@ fn targets_in_preference_order() -> [Target; 2] {
     }
 }
 
-pub fn locate_executable() -> Option<PathBuf> {
+pub(super) fn locate_executable() -> Option<PathBuf> {
     SearchPaths::from_environment()
         .candidates()
         .into_iter()

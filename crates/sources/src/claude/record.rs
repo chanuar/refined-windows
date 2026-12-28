@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use super::{ClaudeError, SHORT_WINDOW, WEEKLY_WINDOW};
 
 pub const RECORD_FILE_NAME: &str = "claude-limits.json";
-pub const RECORD_VERSION: u32 = 1;
+pub(super) const RECORD_VERSION: u32 = 1;
 
-pub fn encode_record(reading: &Reading<UsageLimits>) -> Result<Vec<u8>, ClaudeError> {
+pub(super) fn encode_record(reading: &Reading<UsageLimits>) -> Result<Vec<u8>, ClaudeError> {
     let record = StoredRecord {
         version: RECORD_VERSION,
         read_at: reading.read_at.unix_seconds(),
@@ -25,7 +25,7 @@ pub fn encode_record(reading: &Reading<UsageLimits>) -> Result<Vec<u8>, ClaudeEr
     Ok(bytes)
 }
 
-pub fn decode_record(bytes: &[u8]) -> Option<Reading<UsageLimits>> {
+pub(super) fn decode_record(bytes: &[u8]) -> Option<Reading<UsageLimits>> {
     let record: StoredRecord = serde_json::from_slice(bytes).ok()?;
     if record.version != RECORD_VERSION {
         return None;

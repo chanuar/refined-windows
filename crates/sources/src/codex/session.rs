@@ -17,7 +17,7 @@ pub struct SessionLimits {
     pub recorded_at: Timestamp,
 }
 
-pub fn parse_session_tail(tail: &[u8]) -> Result<SessionLimits, CodexError> {
+pub(super) fn parse_session_tail(tail: &[u8]) -> Result<SessionLimits, CodexError> {
     tail.split(|&byte| byte == b'\n')
         .rev()
         .find_map(parse_limits_line)
