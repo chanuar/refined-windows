@@ -1,6 +1,6 @@
 # Refined Windows
 
-A glass taskbar for Windows 11, with its own Start menu and the numbers you check all day: GitHub activity, Codex and Claude usage limits, system usage and what is playing.
+A glass taskbar for Windows 11, with its own Start menu and the numbers you check all day: GitHub and GitLab activity, Codex and Claude usage limits, system usage and what is playing.
 
 **[Download for Windows 11](https://github.com/chanuar/refined-windows/releases/latest)** · [Install](#install) · [What it does](#what-it-does) · [Keyboard](#keyboard) · [Privacy](#privacy)
 
@@ -74,11 +74,12 @@ The app is in English and Spanish. It follows the language of Windows, and **Lan
 ## Where the numbers come from
 
 - **GitHub**: the GitHub API, with the token of the [GitHub CLI](https://cli.github.com) (`gh auth login`). The token stays in memory.
+- **GitLab**: what the [GitLab CLI](https://docs.gitlab.com/cli/) answers, on GitLab.com or on the site of a company (`glab auth login`). Without it the pill does not appear. The app never sees the token, and these numbers stay in memory.
 - **Codex**: the Codex CLI's own `codex app-server`, or its session files when that is not available.
 - **Claude**: see below.
 - **System and media**: Windows itself.
 
-Refined Windows itself only talks to the GitHub API; the Codex and Claude tools use their own connections. Settings and a cache of the last readings are kept in `%LOCALAPPDATA%\Refined Windows`.
+Refined Windows itself only talks to the GitHub API; the GitLab, Codex and Claude tools use their own connections. Settings and a cache of the last readings, without those of GitLab, are kept in `%LOCALAPPDATA%\Refined Windows`.
 
 ## Privacy
 
