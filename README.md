@@ -44,7 +44,7 @@ It replaces the Windows taskbar with a centered dock of pinned apps and open win
 - **Dock**: unread counts, and live previews on hover. Right click an app to open, pin, unpin or close it, and drag it to reorder: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu, and an empty part of the bar for the Task Manager and the settings.
 - **Tray icons**: the arrow next to the clock lists them. Click one to open it, right click for its menu.
 - **Sound**: the general volume, the output in use (click it to choose another) and the volume of each app that has sound open. The wheel over the icon changes the volume and a middle click mutes it. Windows has no documented way for an app to change the output, so that part uses an internal one; if a Windows update breaks it, the sound settings of Windows open instead.
-- **Connections**: Wi-Fi and Bluetooth on and off, the networks nearby, the paired devices and the brightness of the monitors that let programs change it. Paired headphones and speakers connect from the list; joining a network, pairing and the other Bluetooth devices open in Windows.
+- **Connections**: Wi-Fi and Bluetooth on and off, the networks nearby, the paired devices and the brightness of the monitors that let programs change it. Choose a network to join it, with its password if it needs one, or **Add a device** to pair a Bluetooth one. Paired headphones and speakers connect from the list; company networks and the other Bluetooth devices open in Windows.
 
 ### Start menu, notifications and calendar
 
@@ -86,7 +86,7 @@ What the panels show stays on your PC:
 
 - **Notifications** are read from Windows, kept in memory only and never saved.
 - **Search** asks the index of Windows, so it finds what Windows has indexed. The results come from your PC only, and what you type is not saved. **Recent files in the Start menu**, in the settings, hides the recent files.
-- **Nearby networks** are listed by Windows only to apps with location access. The list is read while it is on screen and is not saved.
+- **Nearby networks** are listed by Windows only to apps with location access. The list is read while it is on screen and is not saved. The password of a network goes to Windows, which saves it only if the network accepts it.
 
 ## Claude usage limits
 
