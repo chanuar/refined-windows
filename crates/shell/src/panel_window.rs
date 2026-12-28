@@ -529,10 +529,6 @@ impl PanelWindow {
         self.scene.typed.as_deref().unwrap_or_default()
     }
 
-    pub(crate) const fn hwnd(&self) -> HWND {
-        self.hwnd
-    }
-
     fn focus(&mut self, glass: &Glass, hit: Option<usize>) {
         if hit != self.focused {
             self.focused = hit;

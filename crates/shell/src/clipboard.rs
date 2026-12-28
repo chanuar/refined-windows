@@ -1,11 +1,30 @@
-use windows::Win32::Foundation::{HGLOBAL, HWND};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+use windows::Win32::Foundation::HGLOBAL;
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 
-pub(crate) fn text(window: HWND) -> Option<String> {
-    // SAFETY: `window` is a window of this thread; the clipboard is closed below.
-    unsafe { OpenClipboard(Some(window)) }.ok()?;
+/// The program that copied may write the text only now, and nothing says how long that takes.
+pub(crate) fn read_text(on_read: impl FnOnce() + Send + 'static) -> Option<Receiver<String>> {
+    let (sender, text) = mpsc::channel();
+    thread::Builder::new()
+        .name("clipboard".to_owned())
+        .spawn(move || {
+            if let Some(text) = clipboard_text()
+                && sender.send(text).is_ok()
+            {
+                on_read();
+            }
+        })
+        .ok()?;
+    Some(text)
+}
+
+fn clipboard_text() -> Option<String> {
+    // SAFETY: no window is given, so the clipboard belongs to this thread; it is closed below.
+    unsafe { OpenClipboard(None) }.ok()?;
     let text = open_clipboard_text();
     // SAFETY: this thread opened the clipboard above.
     let _closed = unsafe { CloseClipboard() };
