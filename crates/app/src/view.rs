@@ -421,16 +421,11 @@ impl<C: Clock> AppPresenter<C> {
     fn take_start_loaded(&mut self) {
         self.start_menu
             .take_loaded(self.settings.start_pins.as_deref().unwrap_or_default());
-        let Some(mut pins) = self.start_menu.take_imported_pins() else {
+        let Some(pins) = self.start_menu.take_imported_pins() else {
             return;
         };
-        let pinned_meanwhile = self.settings.start_pins.take().unwrap_or_default();
-        for pin in pinned_meanwhile {
-            if !pins.contains(&pin) {
-                pins.push(pin);
-            }
-        }
-        self.settings.start_pins = Some(pins);
+        let pinned_meanwhile = self.settings.start_pins.take();
+        self.settings.start_pins = Some(with_later_pins(pins, pinned_meanwhile));
         self.settings.start_pins_pending = false;
         if !self.settings_file_broken {
             self.save_settings();
@@ -848,15 +843,13 @@ impl<C: Clock> AppPresenter<C> {
         if self.dock.take_import_failure() {
             self.import_pins_at = Some(Instant::now() + IMPORT_AGAIN_AFTER);
         }
-        let Some(mut pins) = self.dock.take_imported_pins() else {
+        let Some(imported) = self.dock.take_imported_pins() else {
             return;
         };
-        if let Some(pinned_meanwhile) = self.settings.pinned_apps.take() {
-            let new_pins: Vec<String> = pinned_meanwhile
-                .into_iter()
-                .filter(|pin| !pins.contains(pin))
-                .collect();
-            pins.extend(new_pins);
+        let pinned_meanwhile = self.settings.pinned_apps.take();
+        let has_later_pins = pinned_meanwhile.is_some();
+        let pins = with_later_pins(imported, pinned_meanwhile);
+        if has_later_pins {
             self.dock.set_pins(&pins);
         }
         self.settings.pinned_apps = Some(pins);
@@ -911,6 +904,18 @@ impl<C: Clock> AppPresenter<C> {
             ),
         }
     }
+}
+
+fn with_later_pins(
+    mut imported: Vec<String>,
+    pinned_meanwhile: Option<Vec<String>>,
+) -> Vec<String> {
+    for pin in pinned_meanwhile.into_iter().flatten() {
+        if !imported.contains(&pin) {
+            imported.push(pin);
+        }
+    }
+    imported
 }
 
 impl<C: Clock> Presenter for AppPresenter<C> {
