@@ -46,6 +46,8 @@ pub(super) struct EventPage {
 pub(super) enum CalendarAnswer {
     Days(Vec<ContributionDay>),
     NotOffered,
+    /// An error of the moment, such as a site that is too busy.
+    Failed,
 }
 
 pub(super) fn events(body: &[u8]) -> Result<EventPage, GitLabError> {
@@ -70,11 +72,17 @@ pub(super) fn calendar(body: &[u8]) -> Result<CalendarAnswer, GitLabError> {
     if answer.data.is_none() && answer.errors.is_empty() {
         return Err(GitLabError::Malformed);
     }
+    let without_days =
+        if answer.errors.iter().any(is_about_the_calendar) || answer.errors.is_empty() {
+            CalendarAnswer::NotOffered
+        } else {
+            CalendarAnswer::Failed
+        };
     let days = answer
         .data
         .and_then(|data| data.current_user?.contribution_calendar)
         .map(|calendar| calendar.days);
-    Ok(days.map_or(CalendarAnswer::NotOffered, |days| {
+    Ok(days.map_or(without_days, |days| {
         CalendarAnswer::Days(
             days.iter()
                 .filter_map(|day| {
@@ -86,6 +94,13 @@ pub(super) fn calendar(body: &[u8]) -> Result<CalendarAnswer, GitLabError> {
                 .collect(),
         )
     }))
+}
+
+/// A GitLab without the calendar says that it does not know its field.
+fn is_about_the_calendar(error: &Value) -> bool {
+    error["message"]
+        .as_str()
+        .is_some_and(|message| message.contains("contributionCalendar"))
 }
 
 /// Without data the query itself was refused, as an old GitLab does with a field it lacks.
@@ -538,5 +553,18 @@ mod tests {
         };
         assert_eq!(days.len(), 1);
         assert_eq!(days[0].count, 5);
+    }
+
+    #[test]
+    fn an_error_of_the_moment_does_not_mean_that_there_is_no_calendar() {
+        for body in [
+            r#"{"errors":[{"message":"Internal server error"}]}"#,
+            r#"{"data":{"currentUser":{"contributionCalendar":null}},"errors":[{"message":"Timeout on CurrentUser"}]}"#,
+        ] {
+            assert!(matches!(
+                calendar(body.as_bytes()),
+                Ok(CalendarAnswer::Failed)
+            ));
+        }
     }
 }
