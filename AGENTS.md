@@ -109,6 +109,8 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - The output is changed with `IPolicyConfig`, an undocumented interface, only from the short `use-output` process, so a change in Windows cannot reach the bar. The device for calls only moves along when it was the same one, and a change that fails halfway is undone.
 - Wi-Fi, Bluetooth and brightness are read on their own thread, once at start and then only while the connections panel is open.
 - Nearby networks need the location permission of Windows, so they are only asked for while the Wi-Fi view is open, and their names are never written or logged.
+- A new network is joined with a temporary profile, and Windows saves it only once it works, so a wrong password is never kept. The password lives in memory while its view is open, and it is never written or logged. Company networks (802.1X) open the settings of Windows.
+- New Bluetooth devices are looked for only while their view is open. Pairing follows what the device asks for (nothing, a code to compare or a code to type) and never accepts a code on its own.
 - Brightness goes over the cable of the monitor (DDC/CI) and takes tens of milliseconds, so never call it from the UI thread.
 - Paired headphones and speakers connect and disconnect through the documented `KSPROPSETID_BtAudio` properties. Windows offers nothing for other Bluetooth devices, so those open its settings.
 
