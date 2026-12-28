@@ -3,7 +3,9 @@ use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, TextMetrics, Weight,
 };
+use refined_windows_core::version::Version;
 
+use crate::app_updates::{CURRENT, DOWNLOAD_PAGE};
 use crate::card_scenes::wrapped;
 use crate::language::{Language, LanguageChoice, Locale};
 use crate::panel_rows::{ROW_HEIGHT, SECTION_GAP, SWITCH_WIDTH, draw_switch, row_area};
@@ -54,11 +56,20 @@ pub(crate) struct SettingsPanel {
     pub(crate) notifications_denied: bool,
     pub(crate) windows_key_opens_start: bool,
     pub(crate) show_recent_files: bool,
+    pub(crate) check_for_updates: bool,
+    pub(crate) version: VersionRows,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
     pub(crate) hotkey_state: HotkeyState,
     pub(crate) problems: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct VersionRows {
+    pub(crate) newer: Option<Version>,
+    pub(crate) note: Option<String>,
+    pub(crate) failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +206,10 @@ pub(crate) fn settings_panel(
     column.gap(SECTION_GAP);
     column.divider();
     column.gap(4.0);
+    version_rows(&mut column, panel, locale);
+    column.gap(4.0);
+    column.divider();
+    column.gap(4.0);
     action_row(
         &mut column,
         locale.pick("Salir de Refined Windows", "Quit Refined Windows"),
@@ -266,8 +281,74 @@ fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState, locale
             palette.amber_text,
         ),
     };
+    wrapped_note(column, &note, color);
+}
+
+fn version_rows(column: &mut Column<'_>, panel: &SettingsPanel, locale: Locale) {
+    let palette = column.palette;
+    let VersionRows {
+        newer,
+        note,
+        failed,
+    } = &panel.version;
+    switch_row(
+        column,
+        locale.pick(
+            "Avisar cuando haya una versión nueva",
+            "Tell me when there is a new version",
+        ),
+        panel.check_for_updates,
+        Preference::CheckForUpdates,
+    );
+    if let Some(newer) = newer {
+        let label = match locale.language {
+            Language::Spanish => format!("Versión {newer} disponible"),
+            Language::English => format!("Version {newer} is available"),
+        };
+        chip_row(
+            column,
+            &label,
+            locale.pick("Descargar", "Download"),
+            Action::OpenUrl(DOWNLOAD_PAGE.to_owned()),
+        );
+    }
+    let label = match (locale.language, newer) {
+        (Language::Spanish, None) => format!("Versión {CURRENT}"),
+        (Language::English, None) => format!("Version {CURRENT}"),
+        (Language::Spanish, Some(_)) => format!("Tienes la {CURRENT}"),
+        (Language::English, Some(_)) => format!("You have {CURRENT}"),
+    };
+    chip_row(
+        column,
+        &label,
+        locale.pick("Comprobar ahora", "Check now"),
+        Action::CheckForUpdates,
+    );
+    if let Some(note) = note {
+        let color = if *failed {
+            palette.amber_text
+        } else {
+            palette.secondary()
+        };
+        wrapped_note(column, note, color);
+    }
+}
+
+fn chip_row(column: &mut Column<'_>, label: &str, chip_text: &str, action: Action) {
+    let top = column.y;
+    row_label(column, label, top);
+    chip(column, chip_text, column.palette.text(), top);
+    column.labels.push(Label {
+        area: row_area(column, top, ROW_HEIGHT),
+        text: format!("{label}: {chip_text}"),
+        checked: None,
+    });
+    finish_row(column, top, action);
+}
+
+fn wrapped_note(column: &mut Column<'_>, note: &str, color: Color) {
     let note_style = style(11.0, Weight::Regular, color);
-    for line in wrapped(&note, column.width(), |text| {
+    for line in wrapped(note, column.width(), |text| {
         column.measure(text, note_style).width
     }) {
         column.line(&line, note_style);
@@ -275,17 +356,12 @@ fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState, locale
 }
 
 fn language_row(column: &mut Column<'_>, choice: LanguageChoice, locale: Locale) {
-    let top = column.y;
-    let label = locale.pick("Idioma", "Language");
-    let name = choice.name(locale);
-    row_label(column, label, top);
-    chip(column, name, column.palette.text(), top);
-    column.labels.push(Label {
-        area: row_area(column, top, ROW_HEIGHT),
-        text: format!("{label}: {name}"),
-        checked: None,
-    });
-    finish_row(column, top, Action::Toggle(Preference::Language));
+    chip_row(
+        column,
+        locale.pick("Idioma", "Language"),
+        choice.name(locale),
+        Action::Toggle(Preference::Language),
+    );
 }
 
 fn chip(column: &mut Column<'_>, text: &str, color: Color, top: f32) {
@@ -358,6 +434,8 @@ mod tests {
             notifications_denied: false,
             windows_key_opens_start: true,
             show_recent_files: true,
+            check_for_updates: true,
+            version: VersionRows::default(),
             pills: vec![
                 PillSwitch {
                     pill: 0,
@@ -409,6 +487,8 @@ mod tests {
                 &Action::RecordHotkey,
                 &Action::Toggle(Preference::ShowPill(0)),
                 &Action::Toggle(Preference::ShowPill(1)),
+                &Action::Toggle(Preference::CheckForUpdates),
+                &Action::CheckForUpdates,
                 &Action::Quit,
             ]
         );
@@ -474,8 +554,27 @@ mod tests {
             .collect();
         assert_eq!(
             tracks,
-            vec![dark.track(), MINT, dark.track(), MINT, dark.track()]
+            vec![dark.track(), MINT, dark.track(), MINT, dark.track(), MINT]
         );
+    }
+
+    #[test]
+    fn a_new_version_can_be_downloaded_from_its_page() {
+        let mut state = panel(HotkeyState::Idle);
+        let download = Action::OpenUrl(DOWNLOAD_PAGE.to_owned());
+        let drawn = |state: &SettingsPanel| {
+            settings_panel(state, &Palette::dark(), &FixedWidthText, SPANISH)
+        };
+        assert!(drawn(&state).hits.iter().all(|hit| hit.action != download));
+        state.version = VersionRows {
+            newer: Version::parse("999.0.0"),
+            note: Some("Comprobado a las 21:30.".to_owned()),
+            failed: false,
+        };
+        let scene = drawn(&state);
+        assert!(scene.hits.iter().any(|hit| hit.action == download));
+        assert!(texts(&scene).contains(&"Versión 999.0.0 disponible"));
+        assert!(texts(&scene).contains(&"Comprobado a las 21:30."));
     }
 
     #[test]

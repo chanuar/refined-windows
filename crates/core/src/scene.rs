@@ -229,6 +229,7 @@ pub enum Action {
     StepLevel(Level, i8),
     Sound(SoundCommand),
     Tray(TrayCommand),
+    CheckForUpdates,
     Quit,
     Media(MediaCommand),
     Dock(DockCommand),

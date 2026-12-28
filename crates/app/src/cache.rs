@@ -21,6 +21,7 @@ pub(crate) struct Cache {
     pub(crate) github: Option<Reading<GitHubSnapshot>>,
     /// How `gh` calls the account of that data. It keeps the old name of a renamed account.
     pub(crate) github_account: Option<String>,
+    pub(crate) announced_release: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -34,6 +35,8 @@ struct StoredCache {
     github: Option<StoredGitHub>,
     #[serde(default)]
     github_account: Option<String>,
+    #[serde(default)]
+    announced_release: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +85,7 @@ impl Cache {
                 snapshot: reading.value.clone(),
             }),
             github_account: self.github_account.clone(),
+            announced_release: self.announced_release.clone(),
         };
         serde_json::to_vec(&stored).map_err(io::Error::other)
     }
@@ -99,6 +103,7 @@ impl Cache {
                 )
             }),
             github_account: stored.github_account,
+            announced_release: stored.announced_release,
         })
     }
 }
@@ -197,6 +202,7 @@ mod tests {
             claude: Some(limits()),
             github: Some(github()),
             github_account: Some("octocat".to_owned()),
+            announced_release: Some("0.7.0".to_owned()),
         };
         cache.save(&path).expect("saved");
         assert_eq!(Cache::load(&path), cache);

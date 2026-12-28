@@ -179,6 +179,16 @@ pub(crate) fn updated_text(
     }
 }
 
+pub(crate) fn checked_text(now: LocalDateTime, at: LocalDateTime, locale: Locale) -> String {
+    let time = clock(at, locale);
+    match (locale.language, day_before_time(now, at, locale)) {
+        (Language::Spanish, None) => format!("Comprobado {}.", at_time(&time)),
+        (Language::Spanish, Some(day)) => format!("Comprobado {day} {}.", at_time(&time)),
+        (Language::English, None) => format!("Checked at {time}."),
+        (Language::English, Some(day)) => format!("Checked {day} at {time}."),
+    }
+}
+
 pub(crate) fn last_read(
     now: LocalDateTime,
     read_at: LocalDateTime,

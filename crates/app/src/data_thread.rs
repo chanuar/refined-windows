@@ -10,14 +10,16 @@ use refined_windows_core::scheduler::Scheduler;
 use refined_windows_core::session_limits::newer_session_reading;
 use refined_windows_core::time::{Clock, SystemClock, Timestamp};
 use refined_windows_core::usage::{Level, UsageLimits};
+use refined_windows_core::version::Version;
 use refined_windows_net::WinHttpTransport;
 use refined_windows_shell::Notifier;
 use refined_windows_sources::claude::{ClaudeError, UsageReport};
 use refined_windows_sources::codex::{CodexError, CodexLimits, LimitsSource, SourcedLimits};
-use refined_windows_sources::github::{GhCli, GitHubClient, GitHubSnapshot};
+use refined_windows_sources::github::{GhCli, GitHubClient, GitHubSnapshot, latest_release};
 use refined_windows_sources::gitlab::{GitLabClient, GitLabSnapshot, GlabCli};
 use refined_windows_sources::{claude, codex};
 
+use crate::app_updates::{self, ReleaseAnswer};
 use crate::cache::{self, Cache};
 use crate::claude_usage;
 use crate::error_log::{ErrorLog, Incidents};
@@ -42,11 +44,16 @@ const GITHUB_RETRY_OFFLINE: Duration = Duration::from_mins(2);
 /// Opening the panel asks again when what it shows is older than this.
 const GITLAB_FRESH_IN_PANEL: Duration = Duration::from_mins(1);
 const GITLAB_RETRY_OFFLINE: Duration = Duration::from_mins(5);
+const RELEASE_EVERY: Duration = Duration::from_hours(6);
+const RELEASE_RETRY: Duration = Duration::from_mins(30);
+/// GitHub can answer before anyone reads that the app is checking.
+const SHORTEST_CHECK: Duration = Duration::from_millis(700);
 const MISSING_TOOL_EVERY: Duration = Duration::from_hours(1);
 const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(10);
 const SESSION_READ_DEBOUNCE_WITH_PANEL: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(2);
 const CACHE: &str = "Cache";
+const UPDATES: &str = "Updates";
 
 const WOKEN_BY_TIMER: usize = 1;
 const WOKEN_BY_DEMAND: usize = 2;
@@ -61,6 +68,7 @@ pub(crate) enum Update {
     GitHub(Reading<GitHubSnapshot>),
     GitHubAccountChanged,
     GitLab(Reading<GitLabSnapshot>),
+    Release(ReleaseAnswer),
     Failed(Source, Cause),
 }
 
@@ -72,6 +80,7 @@ enum Job {
     GitLab,
     Claude,
     ClaudeUsage,
+    Release,
 }
 
 type Client = GitHubClient<WinHttpTransport, GhCli>;
@@ -82,6 +91,7 @@ enum Answer {
     GitHubAccount(Option<String>),
     GitLab(GitLabAnswer),
     ClaudeUsage(Result<UsageReport, ClaudeError>),
+    Release(Result<Version, Failure>),
 }
 
 struct GitHubAnswer {
@@ -150,6 +160,8 @@ pub(crate) struct Demand {
     limits_shown: AtomicBool,
     github_shown: AtomicBool,
     gitlab_shown: AtomicBool,
+    updates_wanted: AtomicBool,
+    release_asked: AtomicBool,
     main_bar_seen: AtomicBool,
     changed: OwnedHandle,
 }
@@ -162,6 +174,8 @@ impl Demand {
             limits_shown: AtomicBool::new(true),
             github_shown: AtomicBool::new(true),
             gitlab_shown: AtomicBool::new(true),
+            updates_wanted: AtomicBool::new(true),
+            release_asked: AtomicBool::new(false),
             main_bar_seen: AtomicBool::new(true),
             changed: kernel::auto_reset_event()?,
         })
@@ -179,6 +193,14 @@ impl Demand {
         self.store(&self.limits_shown, limits);
         self.store(&self.github_shown, github);
         self.store(&self.gitlab_shown, gitlab);
+    }
+
+    pub(crate) fn set_updates_wanted(&self, wanted: bool) {
+        self.store(&self.updates_wanted, wanted);
+    }
+
+    pub(crate) fn ask_for_release(&self) {
+        self.store(&self.release_asked, true);
     }
 
     /// Each reading starts a program, which is felt in the game that covers the bar.
@@ -207,6 +229,7 @@ impl Demand {
             github: self.wants_github(),
             gitlab: self.wants_gitlab(),
             gitlab_panel: self.gitlab_panel_open.load(Ordering::Relaxed),
+            updates: self.wants_updates(),
             main_bar: self.is_main_bar_seen(),
         }
     }
@@ -226,6 +249,14 @@ impl Demand {
     fn wants_gitlab(&self) -> bool {
         self.gitlab_shown.load(Ordering::Relaxed)
     }
+
+    fn wants_updates(&self) -> bool {
+        self.updates_wanted.load(Ordering::Relaxed)
+    }
+
+    fn take_release_request(&self) -> bool {
+        self.release_asked.swap(false, Ordering::Relaxed)
+    }
 }
 
 #[expect(
@@ -238,6 +269,7 @@ struct Seen {
     github: bool,
     gitlab: bool,
     gitlab_panel: bool,
+    updates: bool,
     main_bar: bool,
 }
 
@@ -518,6 +550,7 @@ impl Worker {
         self.scheduler.add(Job::GitHub, GITHUB_EVERY, now);
         self.scheduler.add(Job::GitLab, GITLAB_EVERY, now);
         self.scheduler.add(Job::Claude, CLAUDE_EVERY, now);
+        self.scheduler.add(Job::Release, RELEASE_EVERY, now);
         self.scheduler
             .add(Job::ClaudeUsage, self.claude_usage_every(), now);
     }
@@ -527,6 +560,7 @@ impl Worker {
             Job::Codex | Job::Claude | Job::ClaudeUsage => self.demand.wants_limits(),
             Job::GitHub | Job::GitHubAccount => self.demand.wants_github(),
             Job::GitLab => self.demand.wants_gitlab(),
+            Job::Release => self.demand.wants_updates(),
         };
         if !wanted {
             return;
@@ -542,6 +576,7 @@ impl Worker {
             Job::Claude => self.refresh_claude(),
             Job::ClaudeUsage if self.sessions_keep_claude_fresh(SystemClock.now()) => {}
             Job::ClaudeUsage => self.ask_claude_usage(),
+            Job::Release => self.ask_release(),
         }
     }
 
@@ -552,6 +587,7 @@ impl Worker {
             Answer::GitHubAccount(account) => self.github_account_answered(account.as_deref()),
             Answer::GitLab(answer) => self.gitlab_answered(answer),
             Answer::ClaudeUsage(outcome) => self.claude_usage_answered(outcome),
+            Answer::Release(outcome) => self.release_answered(outcome),
         }
     }
 
@@ -669,6 +705,9 @@ impl Worker {
                 .is_some_and(|asked| now.elapsed_since(asked) >= GITLAB_FRESH_IN_PANEL);
         if seen.gitlab && (!before.gitlab || bar_is_back || looks_at_old_data) {
             self.scheduler.run_soon(Job::GitLab, now);
+        }
+        if self.demand.take_release_request() || (seen.updates && !before.updates) {
+            self.ask_release();
         }
         if !seen.limits {
             self.sessions = None;
@@ -848,6 +887,54 @@ impl Worker {
                 self.fail(Source::GitLab, &failure);
             }
         }
+    }
+
+    fn ask_release(&mut self) {
+        self.queries.start(Job::Release, || {
+            let started = Instant::now();
+            let outcome = WinHttpTransport::new()
+                .map_err(|error| Failure {
+                    cause: Cause::Unreachable,
+                    detail: error.to_string(),
+                })
+                .and_then(|transport| {
+                    latest_release(&transport).map_err(|error| Failure::of(&error))
+                });
+            thread::sleep(SHORTEST_CHECK.saturating_sub(started.elapsed()));
+            Answer::Release(outcome)
+        });
+    }
+
+    fn release_answered(&mut self, outcome: Result<Version, Failure>) {
+        let at = SystemClock.now();
+        let every = if outcome.is_ok() {
+            RELEASE_EVERY
+        } else {
+            RELEASE_RETRY
+        };
+        self.scheduler.reschedule(Job::Release, every, at);
+        match &outcome {
+            Ok(_) => self.incidents.worked(UPDATES),
+            Err(failure) => self.incidents.failed(UPDATES, &failure.detail),
+        }
+        let announce = outcome
+            .as_ref()
+            .is_ok_and(|version| self.is_first_seen(*version));
+        self.outbox.send(Update::Release(ReleaseAnswer {
+            outcome: outcome.map_err(|failure| failure.cause),
+            at,
+            announce,
+        }));
+    }
+
+    fn is_first_seen(&mut self, version: Version) -> bool {
+        let name = Some(version.to_string());
+        if !app_updates::is_newer(version) || self.cache.announced_release == name {
+            return false;
+        }
+        self.cache.announced_release = name;
+        self.save_cache();
+        true
     }
 
     fn refresh_claude(&mut self) {
@@ -1192,6 +1279,54 @@ mod tests {
             ["GitLab: Refused", "GitLab: works again"]
         );
         let _removed = std::fs::remove_dir_all(&worker.folder);
+    }
+
+    #[test]
+    fn a_new_version_is_announced_once_even_after_a_restart() {
+        let (mut worker, inbox) = worker("release", &Cache::default());
+        let newest = Version::parse("999.0.0").expect("version");
+        let announced = |worker: &mut Worker| {
+            worker.release_answered(Ok(newest));
+            match inbox.try_recv() {
+                Ok(Update::Release(answer)) => answer.announce,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(announced(&mut worker));
+        assert!(!announced(&mut worker));
+        worker.cache = stored(&worker);
+        assert!(!announced(&mut worker));
+        let _removed = std::fs::remove_dir_all(&worker.folder);
+    }
+
+    #[test]
+    fn a_failed_check_for_updates_is_tried_again_sooner() {
+        let (mut worker, _inbox) = worker("release-retry", &Cache::default());
+        worker.scheduler = Scheduler::default();
+        let now = SystemClock.now();
+        worker.scheduler.add(Job::Release, RELEASE_EVERY, now);
+        let this_one = Version::parse(app_updates::CURRENT).expect("version");
+        for (outcome, wait) in [
+            (Ok(this_one), RELEASE_EVERY),
+            (Err(failure(Cause::Offline)), RELEASE_RETRY),
+        ] {
+            worker.release_answered(outcome);
+            let due = worker.scheduler.next_due().expect("scheduled");
+            let margin = due.elapsed_since(now).saturating_sub(wait);
+            assert!(due.elapsed_since(now) >= wait && margin < Duration::from_mins(1));
+        }
+        let _removed = std::fs::remove_dir_all(&worker.folder);
+    }
+
+    #[test]
+    fn checks_turned_off_leave_only_those_asked_for() {
+        let demand = Demand::new().expect("demand");
+        demand.set_updates_wanted(false);
+        assert!(!demand.seen().updates);
+        assert!(!demand.take_release_request());
+        demand.ask_for_release();
+        assert!(demand.take_release_request());
+        assert!(!demand.take_release_request());
     }
 
     #[test]

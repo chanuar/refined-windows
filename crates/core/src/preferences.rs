@@ -7,6 +7,7 @@ pub enum Preference {
     CountNotifications,
     WindowsKeyOpensStart,
     ShowRecentFiles,
+    CheckForUpdates,
     Language,
     ShowPill(usize),
 }

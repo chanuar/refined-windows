@@ -8,7 +8,7 @@ use crate::durable_file;
 use crate::language::LanguageChoice;
 
 const MAX_BROKEN_COPIES: u32 = 100;
-const FLAGS: [&str; 10] = [
+const FLAGS: [&str; 11] = [
     "start_with_windows",
     "usage_alerts",
     "own_taskbar",
@@ -17,6 +17,7 @@ const FLAGS: [&str; 10] = [
     "show_calendar",
     "windows_key_opens_start",
     "show_recent_files",
+    "check_for_updates",
     "windows_pins_pending",
     "start_pins_pending",
 ];
@@ -38,6 +39,7 @@ pub(crate) struct Settings {
     pub(crate) show_calendar: bool,
     pub(crate) windows_key_opens_start: bool,
     pub(crate) show_recent_files: bool,
+    pub(crate) check_for_updates: bool,
     pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
@@ -61,6 +63,7 @@ impl Default for Settings {
             show_calendar: true,
             windows_key_opens_start: true,
             show_recent_files: true,
+            check_for_updates: true,
             language: LanguageChoice::default(),
             hotkey: Hotkey::DEFAULT.to_string(),
             hidden_pills: Vec::new(),
@@ -144,7 +147,7 @@ impl Settings {
             format!("start_pins = [{}]\n{pending}", pins.join(", "))
         });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}{}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\ncheck_for_updates = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}{}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
@@ -153,6 +156,7 @@ impl Settings {
             self.show_calendar,
             self.windows_key_opens_start,
             self.show_recent_files,
+            self.check_for_updates,
             quoted(self.language.id()),
             quoted(&self.hotkey),
             hidden.join(", "),
@@ -209,6 +213,7 @@ impl Settings {
             &mut settings.windows_key_opens_start,
         );
         read_flag(table, "show_recent_files", &mut settings.show_recent_files);
+        read_flag(table, "check_for_updates", &mut settings.check_for_updates);
         if let Some(pins) = text_list(table, "start_pins") {
             settings.start_pins = Some(pins);
             settings.start_pins_pending = false;
@@ -397,6 +402,7 @@ mod tests {
             show_calendar: false,
             windows_key_opens_start: false,
             show_recent_files: false,
+            check_for_updates: false,
             language: LanguageChoice::English,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
             hidden_pills: Vec::new(),

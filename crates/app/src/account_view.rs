@@ -80,6 +80,7 @@ impl AccountView {
                 self.gitlab = Some(reading);
                 self.gitlab_failure = None;
             }
+            Update::Release(_) => {}
             Update::Failed(Source::Codex, cause) => self.codex_failure = Some(cause),
             Update::Failed(Source::Claude, cause) => self.claude_failure = Some(cause),
             Update::Failed(Source::GitHub, cause) => {

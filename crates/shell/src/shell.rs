@@ -1128,6 +1128,7 @@ impl State {
             Action::Media(_)
             | Action::Connections(_)
             | Action::ClockPanel(_)
+            | Action::CheckForUpdates
             | Action::Scroll(..) => {
                 self.presenter.act(action);
                 self.turn_panel(action);
