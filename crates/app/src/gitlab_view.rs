@@ -123,6 +123,7 @@ pub(crate) fn panel(
             pipeline_list(
                 locale.pick("Pipelines fallidas", "Failed pipelines"),
                 &snapshot.pipelines.failed_runs,
+                locale.pick("Ninguna de tus ramas falla", "None of your branches fail"),
                 now,
                 palette,
                 locale,
@@ -134,6 +135,10 @@ pub(crate) fn panel(
                     .latest_run
                     .as_deref()
                     .map_or(&[], std::slice::from_ref),
+                locale.pick(
+                    "Ninguna tuya en los últimos 7 días",
+                    "None of yours in the last 7 days",
+                ),
                 now,
                 palette,
                 locale,
@@ -207,6 +212,7 @@ fn merge_requests_url(snapshot: &GitLabSnapshot, role: &str) -> String {
 fn pipeline_list(
     title: &'static str,
     runs: &[WorkflowRun],
+    empty: &'static str,
     now: Timestamp,
     palette: &Palette,
     locale: Locale,
@@ -232,10 +238,7 @@ fn pipeline_list(
                 url: run.url.clone(),
             })
             .collect(),
-        empty: locale.pick(
-            "Ninguna tuya en los últimos 7 días",
-            "None of yours in the last 7 days",
-        ),
+        empty,
         more: None,
     }
 }
@@ -431,6 +434,19 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(urls.len(), 9);
         assert!(urls.iter().all(|url| url.starts_with(SITE)), "{urls:?}");
+    }
+
+    #[test]
+    fn each_empty_list_of_pipelines_says_what_it_means() {
+        let mut reading = gitlab();
+        reading.value.pipelines = ActionsSummary::default();
+        let (_, panel) = draw(&reading, None, 0, SPANISH);
+        for text in [
+            "Ninguna de tus ramas falla",
+            "Ninguna tuya en los últimos 7 días",
+        ] {
+            assert!(texts(&panel).contains(&text), "{text}");
+        }
     }
 
     #[test]
