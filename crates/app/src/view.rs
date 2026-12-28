@@ -67,6 +67,8 @@ pub(crate) const GITLAB_PILL: usize = 1;
 pub(crate) const LIMITS_PILL: usize = 2;
 pub(crate) const SYSTEM_PILL: usize = 3;
 pub(crate) const MEDIA_PILL: usize = 4;
+
+type DrawPill = fn(&AccountView, Timestamp, &Palette, &dyn TextMetrics, Locale) -> Option<PillView>;
 pub(crate) const PILL_PRIORITIES: [u8; 5] = [4, 3, 5, 2, 1];
 const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
@@ -919,18 +921,18 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.take_save_reports();
         self.take_start_loaded();
         let now = self.clock.now();
-        let limits = self
-            .view
-            .limits_pill(now, &self.palette, pills.metrics(), self.locale());
-        let github = self
-            .view
-            .github_pill(now, &self.palette, pills.metrics(), self.locale());
-        let gitlab = self
-            .view
-            .gitlab_pill(now, &self.palette, pills.metrics(), self.locale());
-        pills.set(LIMITS_PILL, limits.filter(|_| self.shows(LIMITS_PILL)));
-        pills.set(GITHUB_PILL, github.filter(|_| self.shows(GITHUB_PILL)));
-        pills.set(GITLAB_PILL, gitlab.filter(|_| self.shows(GITLAB_PILL)));
+        let (palette, locale) = (&self.palette, self.locale());
+        for (pill, view) in [
+            (LIMITS_PILL, AccountView::limits_pill as DrawPill),
+            (GITHUB_PILL, AccountView::github_pill),
+            (GITLAB_PILL, AccountView::gitlab_pill),
+        ] {
+            let drawn = self
+                .shows(pill)
+                .then(|| view(&self.view, now, palette, pills.metrics(), locale))
+                .flatten();
+            pills.set(pill, drawn);
+        }
         self.check_alerts(now);
         self.sample_system();
         pills.set(SYSTEM_PILL, self.system_pill(pills.metrics()));
