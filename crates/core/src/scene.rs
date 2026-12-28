@@ -60,6 +60,13 @@ impl Area {
             && point.y < self.top + self.height
     }
 
+    fn holds(self, other: Self) -> bool {
+        self.left <= other.left
+            && self.top <= other.top
+            && self.left + self.width >= other.left + other.width
+            && self.top + self.height >= other.top + other.height
+    }
+
     pub fn surface(self) -> f32 {
         self.width * self.height
     }
@@ -325,6 +332,15 @@ pub struct HitArea {
     pub action: Action,
 }
 
+/// Where the light of the pointer goes: over the boxes behind an area and under its text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Highlight<'s> {
+    pub below: &'s [Shape],
+    pub above: &'s [Shape],
+    /// The one of the box with the same shape, if there is one.
+    pub radius: Option<f32>,
+}
+
 /// What one notch of the wheel does anywhere over an area.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WheelArea {
@@ -475,7 +491,32 @@ impl Scene {
 
     /// Everything but the list.
     pub fn around_list(&self) -> impl Iterator<Item = &Shape> {
-        self.shapes.iter().filter(|shape| !self.is_list(shape))
+        self.without_list(&self.shapes)
+    }
+
+    pub fn without_list<'s>(&self, shapes: &'s [Shape]) -> impl Iterator<Item = &'s Shape> {
+        shapes.iter().filter(|shape| !self.is_list(shape))
+    }
+
+    pub fn highlight(&self, lit: Area) -> Highlight<'_> {
+        let behind = self
+            .shapes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, shape)| match shape {
+                Shape::Box { area, radius, .. } if area.holds(lit) => {
+                    Some((index + 1, (*area == lit).then_some(*radius)))
+                }
+                _ => None,
+            });
+        let (from, radius) = behind.unwrap_or_default();
+        let (below, above) = self.shapes.split_at(from);
+        Highlight {
+            below,
+            above,
+            radius,
+        }
     }
 
     pub fn wheel(&self, point: Point, notches: i32) -> Option<&Action> {
@@ -630,6 +671,32 @@ mod tests {
         assert_eq!(outermost(10.0), large);
         assert_eq!(outermost(50.0), large);
         assert_eq!(outermost(150.0), None);
+    }
+
+    #[test]
+    fn a_highlight_goes_over_the_boxes_behind_it_and_under_the_rest() {
+        let mut scene = Scene::new(Size {
+            width: 100.0,
+            height: 100.0,
+        });
+        let row = Area::new(10.0, 10.0, 80.0, 20.0);
+        assert_eq!(scene.highlight(row).below, []);
+        let filled = |area, radius| Shape::Box {
+            area,
+            radius,
+            fill: Color::rgb(0, 0, 0),
+        };
+        scene.shapes = vec![
+            filled(Area::new(0.0, 0.0, 100.0, 100.0), 14.0),
+            filled(Area::new(12.0, 12.0, 4.0, 4.0), 2.0),
+        ];
+        let highlight = scene.highlight(row);
+        assert_eq!((highlight.below.len(), highlight.above.len()), (1, 1));
+        assert_eq!(highlight.radius, None);
+        scene.shapes.insert(1, filled(row, 6.0));
+        let highlight = scene.highlight(row);
+        assert_eq!((highlight.below.len(), highlight.above.len()), (2, 1));
+        assert_eq!(highlight.radius, Some(6.0));
     }
 
     #[test]

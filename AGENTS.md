@@ -83,6 +83,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
 - A pill whose content changes without changing its size is only drawn again where it is. The whole bar is laid out when a size changes, when Windows tells about a change, and every 10 seconds.
+- In a panel, the light of the pointer is painted over the boxes behind a row and under its text (`Scene::highlight`), so a menu or a button with its own background lights up too.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
 - While the main bar is out of sight (a fullscreen window, autohide or the display off), what starts a program or asks another process waits longer: the limits, GitHub, GitLab, the tray icons and the unread counts. They catch up as soon as the bar is back.
 - A few seconds after a panel closes, `SpareMemory` gives back what drawing it left behind. The drawing device runs on the processor, so its caches are memory of the app.
