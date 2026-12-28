@@ -32,7 +32,8 @@ const CLAUDE_EVERY: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY: Duration = Duration::from_mins(5);
 const CLAUDE_USAGE_EVERY_WITH_PANEL: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS: Duration = Duration::from_mins(30);
-const CLAUDE_USAGE_ANYWAY_AFTER: Duration = Duration::from_mins(15);
+const LIMITS_ANYWAY_AFTER: Duration = Duration::from_mins(15);
+const SAME_LIMITS_SAVED_EVERY: Duration = Duration::from_mins(5);
 const LIMITS_EVERY_UNSEEN: Duration = Duration::from_mins(20);
 const MISSED_ANSWERS_ALLOWED: u32 = 3;
 const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
@@ -301,9 +302,12 @@ struct Worker {
     github_confirmed: bool,
     github_failure: Option<Cause>,
     gitlab: Option<GitLabClient<GlabCli>>,
-    gitlab_waits_for_bar: bool,
     github_waits_for_bar: bool,
+    gitlab_waits_for_bar: bool,
     gitlab_asked_at: Option<Timestamp>,
+    /// When Codex itself answered, not its session files.
+    codex_asked_at: Option<Timestamp>,
+    limits_saved_at: Option<Timestamp>,
     claude_read_at: Option<Timestamp>,
     claude_usage_read_at: Option<Timestamp>,
     claude_usage_missed: u32,
@@ -357,11 +361,13 @@ impl Worker {
             github_confirmed: false,
             github_failure: None,
             gitlab: None,
+            github_waits_for_bar: false,
             gitlab_waits_for_bar: false,
             gitlab_asked_at: None,
+            codex_asked_at: None,
+            limits_saved_at: None,
             claude_usage_read_at: None,
             claude_usage_missed: 0,
-            github_waits_for_bar: false,
             sessions: None,
             session_read_at: None,
             seen: demand.seen(),
@@ -522,7 +528,9 @@ impl Worker {
             return;
         }
         match job {
+            Job::Codex if self.sessions_keep_codex_fresh(SystemClock.now()) => {}
             Job::Codex => self.ask_codex(),
+            Job::GitHub if !self.demand.is_main_bar_seen() => self.github_waits_for_bar = true,
             Job::GitHub => self.ask_github(),
             Job::GitHubAccount => self.check_github_account(),
             Job::GitLab if !self.demand.is_main_bar_seen() => self.gitlab_waits_for_bar = true,
@@ -530,7 +538,6 @@ impl Worker {
             Job::Claude => self.refresh_claude(),
             Job::ClaudeUsage if self.sessions_keep_claude_fresh(SystemClock.now()) => {}
             Job::ClaudeUsage => self.ask_claude_usage(),
-            Job::GitHub if !self.demand.is_main_bar_seen() => self.github_waits_for_bar = true,
         }
     }
 
@@ -542,6 +549,20 @@ impl Worker {
             Answer::GitLab(answer) => self.gitlab_answered(answer),
             Answer::ClaudeUsage(outcome) => self.claude_usage_answered(outcome),
         }
+    }
+
+    /// While Codex works, its session files say the same without starting a program.
+    fn sessions_keep_codex_fresh(&self, now: Timestamp) -> bool {
+        let asked_lately = self
+            .codex_asked_at
+            .is_some_and(|at| now.elapsed_since(at) < LIMITS_ANYWAY_AFTER);
+        let told_since = self
+            .cache
+            .codex
+            .as_ref()
+            .filter(|reading| Some(reading.read_at) > self.codex_asked_at)
+            .is_some_and(|reading| reading.age(now) < CODEX_EVERY);
+        asked_lately && told_since && !self.demand.is_limits_panel_open()
     }
 
     fn ask_codex(&mut self) {
@@ -560,6 +581,7 @@ impl Worker {
                 read_at,
                 source: LimitsSource::AppServer,
             }) => {
+                self.codex_asked_at = Some(read_at);
                 let plan = plan_name(&limits);
                 if self.is_newer_than_cached_codex(read_at) {
                     self.accept_codex(limits.limits, plan, read_at);
@@ -721,10 +743,16 @@ impl Worker {
         let now = SystemClock.now();
         let every = self.codex_every(is_high(&limits, now));
         self.scheduler.set_interval(Job::Codex, every, now);
+        let same = self.cache.codex_plan == plan
+            && self
+                .cache
+                .codex
+                .as_ref()
+                .is_some_and(|known| known.value == limits);
         let reading = Reading::new(limits, read_at);
         self.cache.codex = Some(reading.clone());
         self.cache.codex_plan.clone_from(&plan);
-        self.save_cache();
+        self.save_limits(same, now);
         self.outbox.send(Update::Codex(reading));
         self.outbox.send(Update::CodexPlan(plan));
     }
@@ -733,6 +761,7 @@ impl Worker {
         if self.queries.is_running(Job::GitHub) {
             return;
         }
+        self.github_waits_for_bar = false;
         let client = self.github.take();
         let known = self
             .cache
@@ -761,7 +790,6 @@ impl Worker {
             }
             Err(cause) => {
                 let every = match cause {
-        self.github_waits_for_bar = false;
                     Cause::NotInstalled => MISSING_TOOL_EVERY,
                     Cause::Offline | Cause::Unreachable => GITHUB_RETRY_OFFLINE,
                     _ => GITHUB_EVERY,
@@ -833,7 +861,7 @@ impl Worker {
     fn sessions_keep_claude_fresh(&self, now: Timestamp) -> bool {
         let asked_lately = self
             .claude_usage_read_at
-            .is_some_and(|at| now.elapsed_since(at) < CLAUDE_USAGE_ANYWAY_AFTER);
+            .is_some_and(|at| now.elapsed_since(at) < LIMITS_ANYWAY_AFTER);
         let told_since = self
             .cache
             .claude
@@ -890,15 +918,27 @@ impl Worker {
 
     fn offer_claude(&mut self, reading: Reading<UsageLimits>) {
         if is_newer(reading.read_at, self.claude_read_at, SystemClock.now()) {
+            let known = self.cache.claude.replace(reading.clone());
+            let same = known.is_some_and(|known| known.value == reading.value);
             self.claude_read_at = Some(reading.read_at);
-            self.cache.claude = Some(reading.clone());
-            self.save_cache();
+            self.save_limits(same, SystemClock.now());
             self.outbox.send(Update::Claude(reading));
         }
     }
 
     fn fail(&self, source: Source, cause: Cause) {
         self.outbox.send(Update::Failed(source, cause));
+    }
+
+    /// Readings that repeat what is saved come every few seconds while an agent works.
+    fn save_limits(&mut self, same: bool, now: Timestamp) {
+        let saved_lately = self
+            .limits_saved_at
+            .is_some_and(|at| now.elapsed_since(at) < SAME_LIMITS_SAVED_EVERY);
+        if !(same && saved_lately) {
+            self.limits_saved_at = Some(now);
+            self.save_cache();
+        }
     }
 
     fn save_cache(&self) {
@@ -1111,6 +1151,9 @@ mod tests {
         worker.run_job(Job::GitLab);
         assert!(!worker.queries.is_running(Job::GitLab));
         assert!(worker.gitlab_waits_for_bar);
+        worker.run_job(Job::GitHub);
+        assert!(!worker.queries.is_running(Job::GitHub));
+        assert!(worker.github_waits_for_bar);
         let _removed = std::fs::remove_dir_all(&worker.folder);
     }
 
@@ -1151,9 +1194,6 @@ mod tests {
             ]
         ));
         std::fs::remove_dir_all(&worker.folder).expect("cleanup");
-        worker.run_job(Job::GitHub);
-        assert!(!worker.queries.is_running(Job::GitHub));
-        assert!(worker.github_waits_for_bar);
     }
 
     #[test]
