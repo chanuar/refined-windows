@@ -1,3 +1,5 @@
+<img src="crates/app/assets/logo.png" width="96" alt="">
+
 # Refined Windows
 
 A glass taskbar for Windows 11, with its own Start menu and the numbers you check all day: GitHub and GitLab activity, Codex and Claude usage limits, system usage and what is playing.
