@@ -2,8 +2,8 @@ use windows::Win32::Foundation::{HWND, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE,
-    SW_SHOWNA, ShowWindow,
+    FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow,
+    IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
 };
 use windows::core::{PCWSTR, w};
 
@@ -121,10 +121,13 @@ impl HiddenTaskbar {
         self.window.0 as usize == wparam.0
     }
 
+    /// Hiding waits for Explorer, so while it hangs its taskbar stays in sight. The full check
+    /// tries again.
     pub(crate) fn hide_again(&self) {
-        // SAFETY: IsWindowVisible and ShowWindow only act on the handle; a stale one makes them fail.
-        if unsafe { IsWindowVisible(self.window) }.as_bool() {
-            // SAFETY: as above.
+        // SAFETY: IsHungAppWindow only reads from the handle.
+        let hung = unsafe { IsHungAppWindow(self.window) }.as_bool();
+        if is_visible(self.window) && !hung {
+            // SAFETY: ShowWindow only acts on the handle; a stale one makes it fail.
             let _was_visible = unsafe { ShowWindow(self.window, SW_HIDE) };
         }
     }
@@ -166,4 +169,75 @@ pub(crate) fn show(window: HWND) {
     // SAFETY: ShowWindow only acts on the handle; a stale one makes it fail.
     let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
     reveal_hidden_icons();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+
+    use super::*;
+
+    fn window_that_hangs(busy: Duration) -> (HWND, JoinHandle<()>) {
+        let (sender, window) = mpsc::channel();
+        let owner = thread::spawn(move || {
+            // SAFETY: STATIC is a class of Windows and every pointer argument is null or static.
+            let window = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    w!("STATIC"),
+                    PCWSTR::null(),
+                    WS_POPUP | WS_VISIBLE,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("window");
+            sender.send(window.0 as usize).expect("listening");
+            thread::sleep(busy);
+            let mut message = MSG::default();
+            // SAFETY: `message` is a valid out pointer; this also answers what others sent.
+            while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {}
+            // SAFETY: the window belongs to this thread.
+            unsafe { DestroyWindow(window) }.expect("destroyed");
+        });
+        let window = window.recv().expect("created");
+        (HWND(window as *mut _), owner)
+    }
+
+    #[test]
+    #[ignore = "hangs a window without size for ten seconds"]
+    fn a_taskbar_that_hangs_is_left_in_sight_without_waiting() {
+        let (window, owner) = window_that_hangs(Duration::from_secs(10));
+        thread::sleep(Duration::from_secs(8));
+        let hidden = HiddenTaskbar { window };
+        let asked_at = Instant::now();
+        hidden.hide_again();
+        assert!(asked_at.elapsed() < Duration::from_millis(100));
+        assert!(is_visible(window));
+        owner.join().expect("owner");
+    }
+
+    #[test]
+    #[ignore = "shows a window without size for two seconds"]
+    fn a_taskbar_that_answers_late_is_hidden() {
+        let (window, owner) = window_that_hangs(Duration::from_secs(2));
+        let hidden = HiddenTaskbar { window };
+        let asked_at = Instant::now();
+        hidden.hide_again();
+        assert!(asked_at.elapsed() > Duration::from_secs(1));
+        owner.join().expect("owner");
+    }
 }
