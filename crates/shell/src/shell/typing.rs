@@ -1,3 +1,6 @@
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_A, VK_BACK, VK_DELETE, VK_END, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
@@ -10,12 +13,23 @@ use refined_windows_core::text_field::TextEdit;
 
 use super::State;
 use crate::clipboard;
-use crate::panel_window::{PanelContent, PanelWindow};
+use crate::notifier::Notifier;
+use crate::panel_window::PanelContent;
+
+/// A text that takes longer would land in whatever the user is doing by then.
+const LONGEST_PASTE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(super) struct TypingState {
     pub(super) pressed_with_space: bool,
     high_surrogate: Option<u16>,
+    pasting: Option<Paste>,
+}
+
+struct Paste {
+    text: Receiver<String>,
+    into: PanelContent,
+    asked_at: Instant,
 }
 
 impl State {
@@ -109,9 +123,31 @@ impl State {
     }
 
     fn paste(&mut self) {
-        let window = self.panel.as_ref().map(PanelWindow::hwnd);
-        if let Some(text) = window.and_then(clipboard::text) {
-            self.write(&TextEdit::Insert(text));
+        let Some(into) = self.panel.as_ref().map(|panel| panel.content) else {
+            return;
+        };
+        let notifier = Notifier::new(self.control);
+        let on_read = move || {
+            let _posted = notifier.text_pasted();
+        };
+        self.typing.pasting = clipboard::read_text(on_read).map(|text| Paste {
+            text,
+            into,
+            asked_at: Instant::now(),
+        });
+    }
+
+    pub(super) fn text_pasted(&mut self) {
+        let Some(paste) = self.typing.pasting.take() else {
+            return;
+        };
+        let takes_text = paste.asked_at.elapsed() < LONGEST_PASTE
+            && self.panel_shows(paste.into)
+            && (paste.into == PanelContent::Start || self.has_focused_field());
+        match paste.text.try_recv() {
+            Ok(text) if takes_text => self.write(&TextEdit::Insert(text)),
+            Ok(_) => {}
+            Err(_) => self.typing.pasting = Some(paste),
         }
     }
 }
