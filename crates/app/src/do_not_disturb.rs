@@ -144,7 +144,6 @@ fn serve(
             }
         }
     };
-    publish(&manager, None);
     let heard = publish.clone();
     let registered = manager.NotificationModeChanged(&TypedEventHandler::<
         ToastNotificationManagerForUser,
@@ -155,6 +154,7 @@ fn serve(
         }
         Ok(())
     }))?;
+    publish(&manager, None);
     while let Ok(change) = inbox.recv() {
         let change = inbox.try_iter().last().unwrap_or(change);
         if own_process::succeeds([COMMAND, if change.on { ON } else { OFF }]) {
