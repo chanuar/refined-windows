@@ -42,6 +42,7 @@ mod media_scenes;
 mod network;
 mod new_devices;
 mod notifications;
+mod on_demand;
 mod open_windows;
 mod own_process;
 mod package_logo;
