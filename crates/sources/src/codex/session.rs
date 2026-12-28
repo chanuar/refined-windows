@@ -93,6 +93,7 @@ struct SessionWindow {
 impl SessionWindow {
     fn into_usage_window(self, recorded_at: Timestamp) -> Option<UsageWindow> {
         let minutes = u64::try_from(self.window_minutes?).ok()?;
+        let length = Duration::from_secs(minutes.checked_mul(60)?);
         let counted_down = || {
             let seconds = u64::try_from(self.resets_in_seconds?).ok()?;
             Some(recorded_at.plus(Duration::from_secs(seconds)))
@@ -103,7 +104,7 @@ impl SessionWindow {
             .or_else(counted_down);
         Some(UsageWindow {
             used: Percent::new(self.used_percent)?,
-            length: Duration::from_mins(minutes),
+            length,
             resets_at,
         })
     }

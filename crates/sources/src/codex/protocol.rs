@@ -1,4 +1,4 @@
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -61,11 +61,18 @@ impl Envelope {
     }
 }
 
+/// Far above any answer. Without it a program that never ends its line would fill the memory.
+const LONGEST_LINE: u64 = 8 * 1024 * 1024;
+
 fn await_response(reader: &mut impl BufRead, request_id: u64) -> Result<String, CodexError> {
     let mut line = String::new();
     loop {
         line.clear();
-        if reader.read_line(&mut line).map_err(CodexError::Pipe)? == 0 {
+        if Read::take(&mut *reader, LONGEST_LINE)
+            .read_line(&mut line)
+            .map_err(CodexError::Pipe)?
+            == 0
+        {
             return Err(CodexError::ClosedEarly);
         }
         if line.trim().is_empty() {

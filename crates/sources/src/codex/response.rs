@@ -144,9 +144,10 @@ impl From<RateLimitSnapshot> for CodexLimits {
 impl RateLimitWindow {
     fn into_usage_window(self) -> Option<UsageWindow> {
         let minutes = u64::try_from(self.window_duration_mins?).ok()?;
+        let length = Duration::from_secs(minutes.checked_mul(60)?);
         Some(UsageWindow {
             used: Percent::new(self.used_percent)?,
-            length: Duration::from_mins(minutes),
+            length,
             resets_at: self.resets_at.map(Timestamp::from_unix_seconds),
         })
     }
