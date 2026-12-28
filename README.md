@@ -4,7 +4,7 @@ A glass taskbar for Windows 11, with its own Start menu and the numbers you chec
 
 **[Download for Windows 11](https://github.com/chanuar/refined-windows/releases/latest)** · [Install](#install) · [What it does](#what-it-does) · [Keyboard](#keyboard) · [Privacy](#privacy)
 
-<img src="assets/start.webp" width="100%" alt="The Start menu opens from the taskbar, shows the pinned apps and the recent files, lists all apps, and finds two files while the word trip is typed">
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/start-dark.webp"><img src="assets/start-light.webp" width="100%" alt="The Start menu shows the pinned apps and the recent files, lists all the apps, and finds two files while the word trip is typed"></picture>
 
 Native Rust, no WebView, no administrator rights. Idle, it uses about 30 MB of memory and around 0.2% of one processor core, and it gets out of the way while a fullscreen game runs.
 
@@ -28,18 +28,22 @@ It needs Windows 11 and no administrator rights.
 
 Click a pill to open its panel.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/github-dark.webp"><img src="assets/github-light.webp" width="64%" alt="GitHub panel with a year of contributions, pull requests waiting for review, open pull requests with their checks, the latest workflow run and the repositories with the most commits"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/limits-dark.webp"><img src="assets/limits-light.webp" width="32%" alt="Usage limits panel with the five-hour and weekly windows of Codex and Claude Code, and when each one resets"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/github-dark.webp"><img src="assets/github-light.webp" width="100%" alt="GitHub panel with a year of contributions, pull requests waiting for review, open pull requests with their checks, the latest workflow run and the repositories with the most commits"></picture>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/gitlab-dark.webp"><img src="assets/gitlab-light.webp" width="64%" alt="GitLab panel with a year of contributions, merge requests waiting for review, open merge requests with their pipelines, the failed pipelines and the projects with the most activity"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/settings-dark.webp"><img src="assets/settings-light.webp" width="32%" alt="Settings panel with a switch for each option and for each pill"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/gitlab-dark.webp"><img src="assets/gitlab-light.webp" width="100%" alt="GitLab panel with a year of contributions, merge requests waiting for review, open merge requests with their pipelines, the failed pipelines and the projects with the most activity"></picture>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/system-dark.webp"><img src="assets/system-light.webp" width="32%" alt="System panel with processor, memory, graphics card temperature and video memory"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/media-dark.webp"><img src="assets/media-light.webp" width="32%" alt="Media panel with the cover, the song, its progress and the playback buttons"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tray-dark.webp"><img src="assets/tray-light.webp" width="32%" alt="List of the tray icons of the open apps"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/limits-dark.webp"><img src="assets/limits-light.webp" width="400" alt="Usage limits panel with the five-hour and weekly windows of Codex and Claude Code, and when each one resets"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/system-dark.webp"><img src="assets/system-light.webp" width="400" alt="System panel with processor, memory, graphics card temperature and video memory"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/media-dark.webp"><img src="assets/media-light.webp" width="400" alt="Media panel with the cover, the song, its progress and the playback buttons"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tray-dark.webp"><img src="assets/tray-light.webp" width="400" alt="List of the tray icons of the open apps"></picture>
 
 - Usage alerts appear at 80%, and again at 92%, as a glass card above the clock. A copy stays in the Windows notification center.
 - Right click a pill for the settings: start with Windows, usage alerts, the own taskbar, the language, which pills to show, the keyboard shortcut and **Quit Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
 
 ### A taskbar of its own
 
-<img src="assets/window-preview.webp" width="64%" alt="Hovering the calculator in the dock shows a live preview of its window"> <img src="assets/panels.webp" width="32%" alt="The sound panel unfolds the list of outputs and changes to the headphones, then the connections panel opens the list of Wi-Fi networks">
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-preview-dark.webp"><img src="assets/window-preview-light.webp" width="100%" alt="A click on the calculator in the dock shows its three open windows to choose one"></picture>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/sound-dark.webp"><img src="assets/sound-light.webp" width="400" alt="The sound panel unfolds the list of outputs, changes to the headphones and back to the speakers"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/connections-dark.webp"><img src="assets/connections-light.webp" width="400" alt="The connections panel opens the list of Wi-Fi networks, goes back and opens the list of Bluetooth devices"></picture>
 
 It replaces the Windows taskbar with a centered dock of pinned apps and open windows, on every monitor. It follows light and dark mode and auto-hide. With **Islands when no window touches the bar**, in the settings, the bar splits into separate pills over a free desktop.
 
@@ -50,7 +54,7 @@ It replaces the Windows taskbar with a centered dock of pinned apps and open win
 
 ### Start menu, notifications and calendar
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/start-dark.webp"><img src="assets/start-light.webp" width="64%" alt="The Start menu with the pinned apps and the recent files"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/notifications-dark.webp"><img src="assets/notifications-light.webp" width="32%" alt="Notifications grouped by app, with a button for do not disturb, above a calendar of the month"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/notifications-dark.webp"><img src="assets/notifications-light.webp" width="400" alt="Notifications grouped by app, with a button for do not disturb, above a calendar of the month"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/settings-dark.webp"><img src="assets/settings-light.webp" width="400" alt="Settings panel with a switch for each option and for each pill"></picture>
 
 - **Start**: opens with the Windows key or its button. It has the pinned apps, all the installed ones, recent files and a search of apps and files. Just type to search, and right click an app to pin it, open its folder or uninstall it from Windows. Drag a pinned app to move it. The pinned apps are copied once from the Start menu of Windows and kept apart after that. `Ctrl+Esc` still opens the Start menu of Windows, and a switch in the settings gives it the Windows key back.
 - **Clock**: click it for the notifications and the calendar. The wheel or the arrows change the month, and a click on the date folds the calendar. The moon turns do not disturb of Windows on and off. Turn on **Count notifications next to the clock**, in the settings or in that panel, to read, open or delete your notifications, grouped by app, and to see how many there are. Opening one opens its app: Windows does not tell other programs which conversation it came from, nor its buttons or pictures. `Win+N` still opens the panel of Windows.
