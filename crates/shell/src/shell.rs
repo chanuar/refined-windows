@@ -1753,8 +1753,10 @@ impl State {
         self.dock_view = None;
         self.taskbar_show_hook = None;
         self.hidden_taskbar = None;
+        self.hide_preview();
         self.secondaries.clear();
         mark_taskbar_replaced(self.control, false);
+        self.dismissed_from = None;
         self.band_window = None;
         self.appbar = None;
         self.appbar = Appbar::register(self.control);

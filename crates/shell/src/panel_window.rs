@@ -309,9 +309,10 @@ impl PanelWindow {
         if self.visual.is_scrolling() {
             self.visual.stop_scroll()?;
             self.hovered = self.pointer.and_then(|pointer| self.hit_at(pointer));
-            return self.draw(glass);
+            self.draw(glass)?;
+        } else {
+            self.visual.settle()?;
         }
-        self.visual.settle()?;
         let anchor = self.anchor;
         self.place(&anchor)
     }
