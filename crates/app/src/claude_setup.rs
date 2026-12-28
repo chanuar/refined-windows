@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -382,6 +383,20 @@ fn is_ours(status_line: &Value) -> bool {
 }
 
 fn is_our_command(command: &str) -> bool {
+    our_part(command).is_some()
+}
+
+/// The same line from the folder of today, with whatever the user wrote around our command.
+fn moved_to(command: &str, current: &str) -> Option<String> {
+    let ours = our_part(current)?;
+    Some(format!(
+        "{}{command}{}",
+        &current[..ours.start],
+        &current[ours.end..]
+    ))
+}
+
+fn our_part(command: &str) -> Option<Range<usize>> {
     let current = std::env::current_exe().ok();
     let current = current
         .as_deref()
@@ -390,26 +405,47 @@ fn is_our_command(command: &str) -> bool {
     [Some(OUR_EXECUTABLE_NAME), current]
         .into_iter()
         .flatten()
-        .any(|name| runs_status_line(command, name))
+        .find_map(|name| status_line_part(command, name))
 }
 
 /// The user may have added arguments, or other commands before or after ours.
-fn runs_status_line(command: &str, executable: &str) -> bool {
-    let command = command.to_lowercase();
-    let executable = executable.to_lowercase();
-    command.match_indices(&executable).any(|(at, _)| {
-        let is_whole_name = command[..at]
+fn status_line_part(command: &str, executable: &str) -> Option<Range<usize>> {
+    let lowercase = command.to_ascii_lowercase();
+    let executable = executable.to_ascii_lowercase();
+    lowercase.match_indices(&executable).find_map(|(at, _)| {
+        let is_whole_name = lowercase[..at]
             .chars()
             .next_back()
             .is_none_or(|before| r#"/\"'&;|( "#.contains(before));
-        let after = command[at + executable.len()..].trim_start_matches(['"', '\'']);
+        let rest = &lowercase[at + executable.len()..];
+        let after = rest.trim_start_matches(['"', '\'']);
         let subcommand = after.trim_start();
-        is_whole_name
+        let runs = is_whole_name
             && subcommand.len() < after.len()
             && subcommand
                 .strip_prefix(OUR_SUBCOMMAND)
-                .is_some_and(|rest| !rest.starts_with(|next: char| next.is_alphanumeric()))
+                .is_some_and(|rest| !rest.starts_with(|next: char| next.is_alphanumeric()));
+        let quote = rest.chars().next().filter(|next| "\"'".contains(*next));
+        runs.then(|| {
+            let end = lowercase.len() - subcommand.len() + OUR_SUBCOMMAND.len();
+            start_of_path(&command[..at], quote)..end
+        })
     })
+}
+
+/// PowerShell needs its `&` before a path in quotes, which is part of our command too.
+fn start_of_path(before: &str, quote: Option<char>) -> usize {
+    let Some(quote) = quote else {
+        return before
+            .rfind(|character: char| character.is_whitespace() || "&;|(".contains(character))
+            .map_or(0, |at| at + 1);
+    };
+    let opening = before.rfind(quote).unwrap_or_default();
+    let outside = before[..opening].trim_end();
+    match outside.strip_suffix('&') {
+        Some(call) if quote == '\'' && !call.ends_with('&') => call.len(),
+        _ => opening,
+    }
 }
 
 /// Claude Code writes the same file, so a change made meanwhile is read again and kept.
@@ -438,11 +474,18 @@ fn install_once(locations: &Locations, command: &str) -> Result<InstallOutcome, 
         .as_ref()
         .map_or_default(|existing| existing.values.clone());
     let current = settings.get(STATUS_LINE_KEY).cloned();
-    let wanted = our_status_line(command, current.as_ref());
     let runs_ours = current
         .as_ref()
         .and_then(command_of)
         .is_some_and(|current| is_our_command(current) && current.contains(command));
+    let wanted = our_status_line(
+        &current
+            .as_ref()
+            .and_then(command_of)
+            .and_then(|current| moved_to(command, current))
+            .unwrap_or_else(|| command.to_owned()),
+        current.as_ref(),
+    );
     if runs_ours {
         return Ok(InstallOutcome::AlreadyInstalled);
     }
@@ -741,6 +784,36 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_executable_keeps_what_the_user_wrote_around_ours() {
+        let moved = "\"C:/New Place/refined-windows.exe\" statusline";
+        for (old, new) in [
+            (
+                "C:/old/refined-windows.exe statusline | head -1",
+                format!("{moved} | head -1"),
+            ),
+            (
+                "date && \"C:/Old Place/refined-windows.exe\" statusline; echo",
+                format!("date && {moved}; echo"),
+            ),
+            (
+                "Get-Date; & 'C:/Old Place/refined-windows.exe' statusline",
+                format!("Get-Date; {moved}"),
+            ),
+            ("refined-windows.exe statusline", moved.to_owned()),
+        ] {
+            assert_eq!(moved_to(moved, old), Some(new));
+        }
+        assert_eq!(moved_to(moved, "other statusline"), None);
+        let edited = json!({"statusLine": {"type": "command", "command": "C:/old/refined-windows.exe statusline | head -1"}});
+        let sandbox = Sandbox::with_settings("moved-edited", &edited);
+        install(&sandbox.locations, moved).unwrap();
+        assert_eq!(
+            sandbox.settings()["statusLine"]["command"],
+            json!(format!("{moved} | head -1"))
+        );
+    }
+
+    #[test]
     fn settings_changed_meanwhile_are_not_overwritten() {
         let sandbox = Sandbox::with_settings("meanwhile", &json!({"theme": "dark"}));
         let path = &sandbox.locations.settings;
@@ -934,7 +1007,7 @@ mod tests {
         ] {
             assert!(is_our_command(edited), "{edited}");
         }
-        assert!(runs_status_line("C:/Tools/bar.exe statusline", "Bar.exe"));
+        assert!(status_line_part("C:/Tools/bar.exe statusline", "Bar.exe").is_some());
         assert!(!is_our_command(
             "C:/Tools/not-refined-windows.exe statusline"
         ));
