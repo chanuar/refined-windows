@@ -39,7 +39,7 @@ const STATUS_CLASS_PREFIX: &str = "SystemTray.OmniButton";
 const CONNECTION_TIMEOUT_MS: u32 = 500;
 const TRANSACTION_TIMEOUT_MS: u32 = 1000;
 const HIDDEN_ICONS_WAIT: Duration = Duration::from_millis(1500);
-const HIDDEN_ICONS_STEP: Duration = Duration::from_millis(50);
+const HIDDEN_ICONS_STEP: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskbarButton {
