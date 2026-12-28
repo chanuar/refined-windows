@@ -78,7 +78,7 @@ pub fn parse_response(body: &[u8], runs_from: Timestamp) -> Result<GitHubSnapsho
     }
 }
 
-fn malformed(error: &serde_json::Error) -> ParseError {
+pub(super) fn malformed(error: &serde_json::Error) -> ParseError {
     ParseError::Malformed {
         reason: why_unreadable(error),
     }

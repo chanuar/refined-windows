@@ -36,3 +36,4 @@ pub mod time;
 pub mod tray;
 pub mod tray_menu;
 pub mod usage;
+pub mod version;

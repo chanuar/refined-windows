@@ -4,6 +4,7 @@ mod date;
 mod gh_cli;
 mod model;
 mod parse;
+mod release;
 mod request;
 mod token;
 
@@ -20,5 +21,6 @@ pub use model::{
     RepositoryCommits, RunConclusion, WorkflowRun,
 };
 pub use parse::{GraphQlError, ParseError, parse_response};
+pub use release::{ReleaseTransport, latest_release};
 pub use request::{QueryWindow, request_body};
 pub use token::{Token, TokenError, TokenSource};

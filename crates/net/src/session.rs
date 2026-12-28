@@ -56,9 +56,17 @@ impl WinHttpSession {
         Ok(Self { handle })
     }
 
+    pub fn get(&self, request: &Request<'_>) -> Result<RawResponse, NetError> {
+        self.exchange(w!("GET"), request)
+    }
+
     pub fn post(&self, request: &Request<'_>) -> Result<RawResponse, NetError> {
+        self.exchange(w!("POST"), request)
+    }
+
+    fn exchange(&self, method: PCWSTR, request: &Request<'_>) -> Result<RawResponse, NetError> {
         let connection = self.connect(request.host)?;
-        let handle = open_post(&connection, request.path)?;
+        let handle = open_request(&connection, method, request.path)?;
         send(&handle, request)?;
         // SAFETY: `handle` is an open request handle whose request was sent above.
         unsafe { WinHttpReceiveResponse(handle.as_raw(), ptr::null_mut()) }
@@ -107,14 +115,19 @@ fn refuse_redirects(session: &InternetHandle) -> Result<(), NetError> {
     .map_err(|error| NetError::win32(Step::RefuseRedirects, &error))
 }
 
-fn open_post(connection: &InternetHandle, path: &str) -> Result<InternetHandle, NetError> {
+fn open_request(
+    connection: &InternetHandle,
+    method: PCWSTR,
+    path: &str,
+) -> Result<InternetHandle, NetError> {
     let path = null_terminated(path);
-    // SAFETY: `connection` is an open connection handle, `path` is a null-terminated UTF-16
-    // string that outlives the call, and null version, referrer and accept types are allowed.
+    // SAFETY: `connection` is an open connection handle, `method` is a static string, `path` is a
+    // null-terminated UTF-16 string that outlives the call, and null version, referrer and accept
+    // types are allowed.
     let raw = unsafe {
         WinHttpOpenRequest(
             connection.as_raw(),
-            w!("POST"),
+            method,
             PCWSTR(path.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),

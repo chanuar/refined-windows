@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use refined_windows_sources::github::{HttpResponse, Token, Transport, TransportError};
+use refined_windows_sources::github::{
+    HttpResponse, ReleaseTransport, Token, Transport, TransportError,
+};
 
 use crate::error::NetError;
 use crate::request::{Header, RawResponse, Request};
@@ -11,6 +13,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 
 const GITHUB_API_HOST: &str = "api.github.com";
 const GRAPHQL_PATH: &str = "/graphql";
+const LATEST_RELEASE_PATH: &str = "/repos/chanuar/refined-windows/releases/latest";
 const RATE_LIMIT_REMAINING: &str = "x-ratelimit-remaining";
 const JSON: &str = "application/json";
 
@@ -48,6 +51,21 @@ impl Transport for WinHttpTransport {
             })
         };
         raw.map(http_response)
+            .map_err(|error| transport_error(&error))
+    }
+}
+
+impl ReleaseTransport for WinHttpTransport {
+    fn get_latest_release(&self) -> Result<HttpResponse, TransportError> {
+        self.session
+            .get(&Request {
+                host: GITHUB_API_HOST,
+                path: LATEST_RELEASE_PATH,
+                headers: &[Header::new("Accept", JSON)],
+                body: &[],
+                response_headers: &[RATE_LIMIT_REMAINING],
+            })
+            .map(http_response)
             .map_err(|error| transport_error(&error))
     }
 }
