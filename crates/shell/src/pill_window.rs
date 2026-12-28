@@ -257,10 +257,38 @@ impl PillWindow {
         self.shown_at = None;
     }
 
+    /// Only a pill in sight that keeps its size can stay where it is.
+    pub(crate) fn redraw_in_place(&mut self, glass: &Glass, view: &PillView) -> bool {
+        let Some(Placement { rect, dpi }) = self.shown_at.filter(|_| self.drawn_at.is_some())
+        else {
+            return false;
+        };
+        let keeps_size = self.visual.scene().is_some_and(|scene| {
+            scene.size == view.scene.size && scene.tiles.is_empty() && view.scene.tiles.is_empty()
+        });
+        if !keeps_size {
+            return false;
+        }
+        self.take_view(Some(view));
+        let drawn = self
+            .visual
+            .redraw(glass, rect.width(), rect.height(), dpi.value());
+        if drawn.is_err() {
+            return false;
+        }
+        if self.pointer.is_some() {
+            self.show_hover(glass);
+        }
+        true
+    }
+
     pub(crate) fn set_view(&mut self, view: Option<&PillView>) {
+        self.take_view(view);
+        self.invalidate();
+    }
+
+    fn take_view(&mut self, view: Option<&PillView>) {
         self.visual.set_scene(view.map(|view| view.scene.clone()));
-        self.drawn_at = None;
-        self.shown_at = None;
         let name = view.map_or("", |view| view.name.as_str());
         set_accessible_name(self.hwnd, name);
         self.accessible.set_name(name);
