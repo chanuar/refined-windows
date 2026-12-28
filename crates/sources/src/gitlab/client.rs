@@ -49,6 +49,8 @@ pub struct GitLabClient<G> {
 struct Session {
     account: Account,
     calendar: Calendar,
+    /// Contributions read after the calendar, which it may not count yet.
+    has_news: bool,
     history: History,
 }
 
@@ -67,7 +69,16 @@ struct History {
     events: Vec<Event>,
     asked_from: Option<CalendarDate>,
     known_from: Option<CalendarDate>,
-    read_at: Option<Timestamp>,
+}
+
+impl History {
+    /// Events carry the time of the site, so the clock of this PC does not count here.
+    fn known_until(&self) -> Option<Timestamp> {
+        let newest = self.events.first()?.at.unix_seconds();
+        Some(Timestamp::from_unix_seconds(
+            newest.saturating_sub(EVENT_OVERLAP_SECONDS),
+        ))
+    }
 }
 
 impl<G: Glab> GitLabClient<G> {
@@ -85,6 +96,7 @@ impl<G: Glab> GitLabClient<G> {
         day_of: impl Fn(Timestamp) -> CalendarDate,
     ) -> Result<GitLabSnapshot, GitLabError> {
         let mut session = match self.session.take() {
+            Some(session) if session.account.is_second_choice => self.signed_in_again(session),
             Some(session) => session,
             None => self.sign_in()?,
         };
@@ -97,6 +109,14 @@ impl<G: Glab> GitLabClient<G> {
             self.session = Some(session);
         }
         outcome
+    }
+
+    /// The site of a company may answer now, for example once its VPN is connected.
+    fn signed_in_again(&self, session: Session) -> Session {
+        self.sign_in()
+            .ok()
+            .filter(|now| now.account != session.account)
+            .unwrap_or(session)
     }
 
     fn sign_in(&self) -> Result<Session, GitLabError> {
@@ -113,6 +133,7 @@ impl<G: Glab> GitLabClient<G> {
         Ok(Session {
             account,
             calendar: Calendar::Unknown,
+            has_news: false,
             history: History::default(),
         })
     }
@@ -135,11 +156,18 @@ impl<G: Glab> GitLabClient<G> {
             let pipelines_from = today.days_before(PIPELINE_LOOKBACK_DAYS);
             today.first_of_month().min(pipelines_from)
         };
-        let has_news = self.read_events(session, events_from, now, day_of)?;
-        let is_outdated =
-            matches!(session.calendar, Calendar::Read { on, .. } if has_news || on != today);
-        if is_outdated && !is_first_time {
-            session.calendar = self.calendar(&session.account, today)?;
+        let has_news = self.read_events(session, events_from, day_of)?;
+        session.has_news = !is_first_time && (session.has_news || has_news);
+        let is_outdated = matches!(
+            session.calendar,
+            Calendar::Read { on, .. } if session.has_news || on != today
+        );
+        if is_outdated {
+            let calendar = self.calendar(&session.account, today)?;
+            if matches!(calendar, Calendar::Read { .. }) {
+                session.calendar = calendar;
+                session.has_news = false;
+            }
         }
         let history = &session.history;
         let month = projects_by_contributions(history, today.first_of_month(), day_of);
@@ -169,19 +197,13 @@ impl<G: Glab> GitLabClient<G> {
         &self,
         session: &mut Session,
         wanted_from: CalendarDate,
-        now: Timestamp,
         day_of: &impl Fn(Timestamp) -> CalendarDate,
     ) -> Result<bool, GitLabError> {
         let known_until = session
             .history
             .asked_from
             .filter(|from| *from <= wanted_from)
-            .and(session.history.read_at)
-            .map(|at| {
-                Timestamp::from_unix_seconds(
-                    at.unix_seconds().saturating_sub(EVENT_OVERLAP_SECONDS),
-                )
-            });
+            .and_then(|_| session.history.known_until());
         let is_known = |event: &Event| known_until.is_some_and(|until| event.at < until);
         let mut fresh = Vec::new();
         let mut is_complete = false;
@@ -212,7 +234,6 @@ impl<G: Glab> GitLabClient<G> {
             history.known_from = Some(wanted_from);
         }
         history.asked_from = Some(wanted_from);
-        history.read_at = Some(now);
         Ok(has_news)
     }
 
@@ -540,6 +561,77 @@ mod tests {
         assert_eq!(asked.len(), 3, "{asked:?}");
         assert!(asked[1].contains("contributionCalendar"));
         assert_eq!(busy.month.top_projects[1].contributions, 2);
+    }
+
+    #[test]
+    fn a_calendar_that_failed_after_new_events_is_asked_for_again() {
+        for failure in [
+            failed("glab: HTTP 502"),
+            printed(r#"{"errors":[{"message":"Internal server error"}]}"#),
+        ] {
+            let glab = FakeGlab::new(CALENDAR);
+            let mut client = GitLabClient::new(&glab);
+            fetch(&mut client).expect("snapshot");
+            let pushed = EVENTS.replacen(
+                '[',
+                r#"[{"project_id":12,"action_name":"pushed to","created_at":"2026-12-25T13:01:00Z"},"#,
+                1,
+            );
+            glab.answer_first("&page=1", printed(&pushed));
+            glab.answer_first("contributionCalendar", failure);
+            let _outcome = fetch(&mut client);
+            glab.rules.borrow_mut().remove(0);
+            glab.take_asked();
+            let snapshot = fetch(&mut client).expect("snapshot");
+            assert_eq!(snapshot.calendar.total, 11);
+            let asks_calendar = |command: &String| command.contains("contributionCalendar");
+            assert!(glab.take_asked().iter().any(asks_calendar));
+            fetch(&mut client).expect("snapshot");
+            assert!(!glab.take_asked().iter().any(asks_calendar));
+        }
+    }
+
+    #[test]
+    fn the_site_of_a_company_is_used_once_it_answers() {
+        let glab = FakeGlab::new(CALENDAR);
+        glab.answer_first(
+            "auth status",
+            printed(
+                "gitlab.com\n  ✓ Logged in to gitlab.com as ana.sample (keyring)\ngitlab.example.com\n  x gitlab.example.com: API call failed: dial tcp: no such host\n",
+            ),
+        );
+        let mut client = GitLabClient::new(&glab);
+        fetch(&mut client).expect("snapshot");
+        assert!(glab.take_asked()[1].contains("--hostname gitlab.com"));
+        fetch(&mut client).expect("snapshot");
+        assert_eq!(glab.take_asked().len(), 3);
+        glab.rules.borrow_mut().remove(0);
+        fetch(&mut client).expect("snapshot");
+        assert!(glab.take_asked()[1].contains("--hostname gitlab.example.com"));
+        fetch(&mut client).expect("snapshot");
+        assert_eq!(glab.take_asked().len(), 2);
+    }
+
+    #[test]
+    fn a_pc_with_its_clock_ahead_misses_no_events() {
+        let glab = FakeGlab::new(CALENDAR);
+        let mut client = GitLabClient::new(&glab);
+        let mut fetch_ahead = |seconds: i64| {
+            client
+                .fetch(
+                    Timestamp::from_unix_seconds(NOW + 7_200 + seconds),
+                    CalendarDate::containing_utc,
+                )
+                .expect("snapshot")
+        };
+        fetch_ahead(0);
+        let pushed = EVENTS.replacen(
+            '[',
+            r#"[{"project_id":12,"action_name":"pushed to","created_at":"2026-12-25T12:59:00Z"},"#,
+            1,
+        );
+        glab.answer_first("&page=1", printed(&pushed));
+        assert_eq!(fetch_ahead(900).month.top_projects[1].contributions, 2);
     }
 
     #[test]

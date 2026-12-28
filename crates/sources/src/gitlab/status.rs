@@ -1,23 +1,27 @@
 const GITLAB_COM: &str = "gitlab.com";
 const SIGNED_IN: &str = "Logged in to ";
+const DID_NOT_ANSWER: &str = "API call failed";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub host: String,
     pub username: String,
+    /// Another site, which goes first, did not answer.
+    pub(super) is_second_choice: bool,
 }
 
 /// The account of the GitLab of a company goes first: whoever has one rarely wants the public site.
 pub(super) fn account_in_use(printed: &str) -> Option<Account> {
-    let accounts: Vec<Account> = without_colors(printed)
-        .lines()
-        .filter_map(account_in)
-        .collect();
-    accounts
-        .iter()
+    let printed = without_colors(printed);
+    let accounts = || printed.lines().filter_map(account_in);
+    accounts()
         .find(|account| account.host != GITLAB_COM)
-        .or_else(|| accounts.first())
-        .cloned()
+        .or_else(|| {
+            Some(Account {
+                is_second_choice: printed.contains(DID_NOT_ANSWER),
+                ..accounts().next()?
+            })
+        })
 }
 
 fn account_in(line: &str) -> Option<Account> {
@@ -28,6 +32,7 @@ fn account_in(line: &str) -> Option<Account> {
     Some(Account {
         host: host.to_owned(),
         username: username.to_owned(),
+        is_second_choice: false,
     })
 }
 
@@ -55,6 +60,7 @@ gitlab.example.com
         Account {
             host: host.to_owned(),
             username: username.to_owned(),
+            is_second_choice: false,
         }
     }
 
@@ -75,7 +81,10 @@ gitlab.example.com
 ";
         assert_eq!(
             account_in_use(printed),
-            Some(account("gitlab.com", "ana-public"))
+            Some(Account {
+                is_second_choice: true,
+                ..account("gitlab.com", "ana-public")
+            })
         );
     }
 
