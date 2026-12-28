@@ -50,4 +50,6 @@ To report memory, GPU memory, CPU and context switches of the running app, run `
 
 After changing how anything on the bar looks or reacts, run `powershell -ExecutionPolicy Bypass -File scripts\hover-sheet.ps1 -Path hovers.png` with the continuous bar and with the islands. It moves the mouse over every part, saves a sheet with each one before, during and after the hover, and names the ones that do not react or stay lit. The sheet shows your screen: do not attach it to a pull request.
 
+The icon is drawn in `crates/app/assets/icon`. `16`, `20`, `24` and `32` have fewer details and sit on whole pixels; `large` is for every size above. After changing one, export them to `app.ico` (16, 20, 24, 32, 40, 48, 64, 128 and 256) and `large` to `logo.png` (256), which the notifications use.
+
 By contributing, you agree that your contribution is licensed under the [GNU General Public License v3.0 or later](LICENSE).
