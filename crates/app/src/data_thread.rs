@@ -302,6 +302,7 @@ struct Worker {
     github_failure: Option<Cause>,
     gitlab: Option<GitLabClient<GlabCli>>,
     gitlab_waits_for_bar: bool,
+    github_waits_for_bar: bool,
     gitlab_asked_at: Option<Timestamp>,
     claude_read_at: Option<Timestamp>,
     claude_usage_read_at: Option<Timestamp>,
@@ -360,6 +361,7 @@ impl Worker {
             gitlab_asked_at: None,
             claude_usage_read_at: None,
             claude_usage_missed: 0,
+            github_waits_for_bar: false,
             sessions: None,
             session_read_at: None,
             seen: demand.seen(),
@@ -528,6 +530,7 @@ impl Worker {
             Job::Claude => self.refresh_claude(),
             Job::ClaudeUsage if self.sessions_keep_claude_fresh(SystemClock.now()) => {}
             Job::ClaudeUsage => self.ask_claude_usage(),
+            Job::GitHub if !self.demand.is_main_bar_seen() => self.github_waits_for_bar = true,
         }
     }
 
@@ -622,11 +625,12 @@ impl Worker {
                 self.scheduler.run_soon(job, now);
             }
         }
-        if seen.github && !before.github {
+        let github_waited = seen.main_bar && self.github_waits_for_bar;
+        if seen.github && (!before.github || github_waited) {
             self.scheduler.run_soon(Job::GitHub, now);
-            if !self.github_confirmed {
-                self.check_github_account();
-            }
+        }
+        if seen.github && !before.github && !self.github_confirmed {
+            self.check_github_account();
         }
         let bar_is_back = seen.main_bar && self.gitlab_waits_for_bar;
         let opened = seen.gitlab_panel && !before.gitlab_panel;
@@ -757,6 +761,7 @@ impl Worker {
             }
             Err(cause) => {
                 let every = match cause {
+        self.github_waits_for_bar = false;
                     Cause::NotInstalled => MISSING_TOOL_EVERY,
                     Cause::Offline | Cause::Unreachable => GITHUB_RETRY_OFFLINE,
                     _ => GITHUB_EVERY,
@@ -1099,8 +1104,8 @@ mod tests {
     }
 
     #[test]
-    fn gitlab_waits_while_the_bar_is_covered() {
-        let (mut worker, _inbox) = worker("gitlab-covered", &Cache::default());
+    fn github_and_gitlab_wait_while_the_bar_is_covered() {
+        let (mut worker, _inbox) = worker("bar-covered", &Cache::default());
         worker.demand.set_main_bar_seen(false);
         worker.demand_changed();
         worker.run_job(Job::GitLab);
@@ -1146,6 +1151,9 @@ mod tests {
             ]
         ));
         std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+        worker.run_job(Job::GitHub);
+        assert!(!worker.queries.is_running(Job::GitHub));
+        assert!(worker.github_waits_for_bar);
     }
 
     #[test]
