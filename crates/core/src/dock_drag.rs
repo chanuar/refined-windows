@@ -174,16 +174,20 @@ fn lefts_with(tiles: &[Tile], held: usize, drop: usize, held_left: f32) -> Vec<f
             if index == held {
                 return held_left;
             }
-            let slot = if held < index && index <= drop {
-                index - 1
-            } else if drop <= index && index < held {
-                index + 1
-            } else {
-                index
-            };
-            tiles[slot].area.left
+            tiles[slot_with_room(index, held, drop)].area.left
         })
         .collect()
+}
+
+/// Where another one goes while the held one is over `drop`.
+pub(crate) const fn slot_with_room(index: usize, held: usize, drop: usize) -> usize {
+    if held < index && index <= drop {
+        index - 1
+    } else if drop <= index && index < held {
+        index + 1
+    } else {
+        index
+    }
 }
 
 #[cfg(test)]

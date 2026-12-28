@@ -1,20 +1,17 @@
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_NOREPEAT, RegisterHotKey, SetCapture, UnregisterHotKey, VK_ESCAPE,
 };
-use windows::Win32::UI::WindowsAndMessaging::SM_CXDRAG;
 
 use refined_windows_core::dock::{AppId, DockCommand};
 use refined_windows_core::dock_drag::{Arrangement, DockDrag, DropSpot, Release, Step};
-use refined_windows_core::layout::Dpi;
 use refined_windows_core::scene::Action;
 
 use super::State;
 use crate::glass::Glass;
 use crate::pill_window::PillWindow;
 use crate::secondary_band::SecondaryBand;
-use crate::win32::{client_point, has_capture, release_capture};
+use crate::win32::{client_point, drag_threshold, has_capture, release_capture};
 
 pub(super) const ESCAPE_HOTKEY: usize = 2;
 const ESCAPE_HOTKEY_I32: i32 = 2;
@@ -264,10 +261,4 @@ impl State {
 
 fn sent_by(window: HWND) -> WPARAM {
     WPARAM(window.0 as usize)
-}
-
-fn drag_threshold(dpi: Dpi) -> u32 {
-    // SAFETY: GetSystemMetricsForDpi only reads its arguments.
-    let pixels = unsafe { GetSystemMetricsForDpi(SM_CXDRAG, dpi.value()) };
-    u32::try_from(pixels).unwrap_or_default()
 }

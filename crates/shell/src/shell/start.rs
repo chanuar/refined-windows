@@ -128,6 +128,11 @@ impl State {
 
     pub(super) fn start_key(&mut self, key: VIRTUAL_KEY, modifiers: Modifiers) {
         let shift = modifiers.contains(Modifiers::SHIFT);
+        let moves_app = shift && modifiers.contains(Modifiers::ALT);
+        if let Some(direction) = direction_of(key).filter(|_| moves_app) {
+            self.move_focused_app(direction);
+            return;
+        }
         let writing = self.is_writing();
         self.typing.pressed_with_space = key == VK_SPACE && !writing;
         if self.edit_with(key, modifiers, writing) {
@@ -141,14 +146,26 @@ impl State {
             VK_F10 if shift => self.open_focused_menu(),
             VK_TAB if shift => self.walk_start(|state| state.move_focus(FocusStep::Previous)),
             VK_TAB => self.walk_start(|state| state.move_focus(FocusStep::Next)),
-            VK_UP => self.walk_across(Direction::Up),
-            VK_DOWN => self.walk_across(Direction::Down),
-            VK_LEFT => self.walk_across(Direction::Left),
-            VK_RIGHT => self.walk_across(Direction::Right),
             VK_HOME => self.walk_start(|state| state.move_focus(FocusStep::First)),
             VK_END => self.walk_start(|state| state.move_focus(FocusStep::Last)),
-            _ => {}
+            _ => {
+                if let Some(direction) = direction_of(key) {
+                    self.walk_across(direction);
+                }
+            }
         }
+    }
+
+    fn move_focused_app(&mut self, direction: Direction) {
+        let panel = self.panel.as_ref();
+        let Some(spot) = panel.and_then(|panel| panel.place_beside_focused(direction)) else {
+            return;
+        };
+        self.stop_following_search();
+        self.presenter
+            .act(&Action::Start(StartCommand::MovePin(spot)));
+        self.refresh_panel();
+        self.reveal_focused();
     }
 
     pub(super) fn is_writing(&self) -> bool {
@@ -190,6 +207,16 @@ impl State {
     fn walk_start(&mut self, walk: impl FnOnce(&mut Self)) {
         self.stop_following_search();
         walk(self);
+    }
+}
+
+fn direction_of(key: VIRTUAL_KEY) -> Option<Direction> {
+    match key {
+        VK_UP => Some(Direction::Up),
+        VK_DOWN => Some(Direction::Down),
+        VK_LEFT => Some(Direction::Left),
+        VK_RIGHT => Some(Direction::Right),
+        _ => None,
     }
 }
 

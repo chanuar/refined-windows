@@ -1,3 +1,5 @@
+use crate::dock_drag::DropSpot;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartCommand {
     EditSearch,
@@ -12,6 +14,7 @@ pub enum StartCommand {
     CloseMenu,
     Pin(String),
     Unpin(String),
+    MovePin(DropSpot),
     PinToTaskbar(String),
     ShowInFolder(String),
     OpenInstalledApps,

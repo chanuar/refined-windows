@@ -1516,7 +1516,8 @@ impl State {
     }
 
     fn refresh_panel(&mut self) {
-        let Some(content) = self.panel.as_ref().map(|panel| panel.content) else {
+        let settled = self.panel.as_ref().filter(|panel| !panel.has_loose_tiles());
+        let Some(content) = settled.map(|panel| panel.content) else {
             return;
         };
         let Some((anchor, scene)) = self.panel_parts(content) else {
@@ -1532,7 +1533,7 @@ impl State {
             .as_mut()
             .map(|panel| panel.update(&self.glass, scene, &anchor));
         match updated {
-            Some(Ok(true)) => self.schedule(PANEL_TURN_TIMER, PANEL_TURN_MS),
+            Some(Ok(true)) => self.settle_panel_soon(),
             Some(Err(_)) => self.close_panel(),
             Some(Ok(false)) | None => {}
         }
@@ -1548,12 +1549,23 @@ impl State {
         }
     }
 
+    fn settle_panel_soon(&self) {
+        self.schedule(PANEL_TURN_TIMER, PANEL_TURN_MS);
+    }
+
     fn settle_panel(&mut self) {
         self.cancel(PANEL_TURN_TIMER);
+        let had_loose_tiles = self
+            .panel
+            .as_ref()
+            .is_some_and(PanelWindow::has_loose_tiles);
         if let Some(panel) = self.panel.as_mut()
             && panel.settle(&self.glass).is_err()
         {
             self.close_panel();
+        }
+        if had_loose_tiles {
+            self.refresh_panel();
         }
     }
 
@@ -1606,6 +1618,9 @@ impl State {
     }
 
     fn panel_menu(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if self.is_dragging_tile() {
+            return;
+        }
         let Some(panel) = self.panel.as_ref().filter(|panel| panel.sent(sender)) else {
             return;
         };

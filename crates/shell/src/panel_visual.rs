@@ -9,13 +9,16 @@ use windows::UI::Composition::{
 };
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
-use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1DeviceContext};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ROUNDED_RECT, ID2D1DeviceContext,
+};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, Interface, Result};
 
+use refined_windows_core::grid_drag::{GridDrag, TileGrid};
 use refined_windows_core::scene::{Area, Point, Scene, Shape, Size, Wave};
 use refined_windows_core::scene_change::{CommonEnds, Turn};
 use refined_windows_core::scroll::ScrollList;
@@ -24,6 +27,7 @@ use crate::appearance::Look;
 use crate::glass::{Glass, STANDARD_DPI, draw_on, filling_sprite, new_surface, to_f32_dpi};
 use crate::motion::Glide;
 use crate::paint::Painter;
+use crate::panel_drag::PanelDrag;
 use crate::panel_scroll::PanelScroll;
 use crate::panel_turn::{Ends, Picture, TURN, turn_between};
 use crate::panel_wave::wave;
@@ -97,6 +101,7 @@ pub(crate) struct PanelVisual {
     previous: Page,
     turning: Option<ContainerVisual>,
     scrolling: Option<PanelScroll>,
+    dragging: Option<PanelDrag>,
     wave: Option<ContainerVisual>,
     border: CompositionDrawingSurface,
     border_brush: CompositionNineGridBrush,
@@ -171,6 +176,7 @@ impl PanelVisual {
             previous: Page::new(glass)?,
             turning: None,
             scrolling: None,
+            dragging: None,
             wave: None,
             border,
             border_brush,
@@ -326,6 +332,44 @@ impl PanelVisual {
         scrolling.go(&glass.compositor, list, marked.bar, glides, dpi)
     }
 
+    pub(crate) const fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
+    /// The tiles leave the page and move on their own until `stop_drag`.
+    pub(crate) fn start_drag(
+        &mut self,
+        glass: &Glass,
+        scene: &Scene,
+        grid: &TileGrid,
+        held: usize,
+        dpi: u32,
+    ) -> Result<()> {
+        let dragging = PanelDrag::new(glass, scene, grid, held, dpi)?;
+        self.pages.Children()?.InsertAtTop(dragging.layer())?;
+        self.dragging = Some(dragging);
+        Ok(())
+    }
+
+    pub(crate) fn drag_to(&mut self, glass: &Glass, drag: &GridDrag, held_at: Point) -> Result<()> {
+        self.dragging
+            .as_mut()
+            .map_or(Ok(()), |tiles| tiles.arrange(glass, drag, held_at))
+    }
+
+    pub(crate) fn land(&mut self, glass: &Glass, drag: &GridDrag) -> Result<()> {
+        self.dragging
+            .as_mut()
+            .map_or(Ok(()), |tiles| tiles.land(glass, drag))
+    }
+
+    /// The page has to be drawn again after this, with the tiles in it.
+    pub(crate) fn stop_drag(&mut self) -> Result<()> {
+        self.dragging
+            .take()
+            .map_or(Ok(()), |tiles| self.pages.Children()?.Remove(tiles.layer()))
+    }
+
     /// It runs behind the content and is out of sight when it ends.
     pub(crate) fn run_wave(&mut self, glass: &Glass, from: &Wave, dpi: u32) -> Result<()> {
         if !animations_enabled() {
@@ -360,6 +404,7 @@ impl PanelVisual {
         self.draw_border(glass, dpi)?;
         self.content.resize(pixel_size(scene.size, scale_of(dpi)))?;
         let moving_list = scene.list.as_ref().filter(|_| self.is_scrolling());
+        let hole = self.dragging.as_ref().and_then(PanelDrag::hole);
         draw_on(&self.content.surface, to_f32_dpi(dpi), |context| {
             if let Some(area) = marked.hovered {
                 fill_area(context, area, HOVER_RADIUS_DIPS, glass.chrome().hover)?;
@@ -374,7 +419,10 @@ impl PanelVisual {
                     painter.paint_shapes(&[bar_of(list, marked.bar)], origin)?;
                 }
             }
-            match marked.focused {
+            if let Some(hole) = hole {
+                clear_area(context, hole);
+            }
+            match marked.focused.filter(|_| hole.is_none()) {
                 Some(area) if !moving_list.is_some_and(|list| is_row(list, area)) => {
                     outline_focus(context, glass, area)
                 }
@@ -521,6 +569,21 @@ fn fill_rounded(
     color: D2D1_COLOR_F,
 ) -> Result<()> {
     fill_area(context, Area::new(0.0, 0.0, width, height), radius, color)
+}
+
+fn clear_area(context: &ID2D1DeviceContext, area: Area) {
+    let hole = D2D_RECT_F {
+        left: area.left,
+        top: area.top,
+        right: area.left + area.width,
+        bottom: area.top + area.height,
+    };
+    // SAFETY: `context` is drawing and `hole` outlives the call.
+    unsafe { context.PushAxisAlignedClip(&raw const hole, D2D1_ANTIALIAS_MODE_ALIASED) };
+    // SAFETY: `context` is drawing; clearing with no color leaves the clip transparent.
+    unsafe { context.Clear(None) };
+    // SAFETY: pairs with the clip pushed above.
+    unsafe { context.PopAxisAlignedClip() };
 }
 
 fn fill_area(

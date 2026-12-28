@@ -27,6 +27,12 @@ impl State {
             self.close_panel();
             return;
         }
+        if self.is_dragging_tile() {
+            if key == VK_ESCAPE.0 {
+                self.give_tile_back();
+            }
+            return;
+        }
         if self.recording_hotkey {
             self.record_key(modifiers, key);
             return;
