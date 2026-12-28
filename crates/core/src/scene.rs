@@ -5,6 +5,7 @@ use crate::dock::DockCommand;
 use crate::media::{Artwork, MediaCommand};
 use crate::notifications::NotificationCommand;
 use crate::preferences::Preference;
+use crate::scroll::{ListName, ScrollList, ScrollMove};
 use crate::slider::{Level, SMALL_STEP, Slider};
 use crate::sound::SoundCommand;
 use crate::start::{StartCommand, StartMenu};
@@ -15,6 +16,16 @@ use crate::tray::{TrayCommand, TrayGesture};
 pub struct Point {
     pub x: f32,
     pub y: f32,
+}
+
+impl Point {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a scene is a few thousand units wide at most"
+    )]
+    pub fn whole(self) -> (i32, i32) {
+        (self.x.round() as i32, self.y.round() as i32)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -187,6 +198,8 @@ pub enum Shape {
     },
 }
 
+const CLOSE_MENU: Action = Action::Start(StartCommand::CloseMenu);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     OpenUrl(String),
@@ -212,6 +225,7 @@ pub enum Action {
     Media(MediaCommand),
     Dock(DockCommand),
     Start(StartCommand),
+    Scroll(ListName, ScrollMove),
 }
 
 impl Action {
@@ -225,6 +239,16 @@ impl Action {
                 StartMenu::App(app.clone()),
             ))),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn at_the_pointer(self, point: Point) -> Self {
+        match self {
+            Self::Start(StartCommand::ShowMenu(StartMenu::App(app))) => {
+                Self::Start(StartCommand::ShowMenuAt(app, point.whole()))
+            }
+            other => other,
         }
     }
 
@@ -294,6 +318,9 @@ pub struct Scene {
     pub tiles: Vec<Tile>,
     pub labels: Vec<Label>,
     pub sliders: Vec<Slider>,
+    pub list: Option<ScrollList>,
+    /// What an open menu covers. A right click there opens another menu instead.
+    pub covered: Vec<HitArea>,
     /// What the user wrote in the search field, if there is one.
     pub typed: Option<String>,
 }
@@ -309,6 +336,8 @@ impl Scene {
             tiles: Vec::new(),
             labels: Vec::new(),
             sliders: Vec::new(),
+            list: None,
+            covered: Vec::new(),
             typed: None,
         }
     }
@@ -323,6 +352,69 @@ impl Scene {
 
     pub fn hit(&self, point: Point) -> Option<&HitArea> {
         self.hits.iter().find(|hit| hit.area.contains(point))
+    }
+
+    /// Over an open menu it does nothing, and around it another menu can open at once.
+    pub fn right_click(&self, point: Point) -> Option<Action> {
+        let action = &self.hit(point)?.action;
+        let opens = |action: &Action| {
+            action
+                .on_right_click()
+                .map(|action| action.at_the_pointer(point))
+        };
+        if self.covered.is_empty() {
+            return opens(action);
+        }
+        if *action != CLOSE_MENU {
+            return None;
+        }
+        let under = self.covered.iter().find(|hit| hit.area.contains(point));
+        under
+            .and_then(|hit| opens(&hit.action))
+            .or(Some(CLOSE_MENU))
+    }
+
+    /// What the wheel does to the list below the pointer. An open menu goes first.
+    pub fn scroll(&self, point: Point, delta: i32) -> Option<Action> {
+        if !self.covered.is_empty() {
+            return Some(CLOSE_MENU);
+        }
+        let list = self.list.filter(|list| list.view.contains(point))?;
+        Some(Action::Scroll(list.name, ScrollList::turned(delta)))
+    }
+
+    pub fn list_with_bar_at(&self, point: Point) -> Option<&ScrollList> {
+        self.list
+            .as_ref()
+            .filter(|list| self.covered.is_empty() && list.is_on_bar(point))
+    }
+
+    fn is_list(&self, shape: &Shape) -> bool {
+        matches!((shape, &self.list), (Shape::Clipped { area, .. }, Some(list)) if *area == list.view)
+    }
+
+    /// Whether the only difference is how far the list is scrolled.
+    pub fn scrolls_to(&self, next: &Self) -> bool {
+        let moves =
+            matches!((&self.list, &next.list), (Some(list), Some(next)) if list.moves_to(next));
+        moves
+            && self.covered.is_empty()
+            && next.covered.is_empty()
+            && self.size == next.size
+            && self.around_list().eq(next.around_list())
+    }
+
+    pub fn list_rows(&self) -> &[Shape] {
+        let list = self.shapes.iter().find(|shape| self.is_list(shape));
+        match list {
+            Some(Shape::Clipped { shapes, .. }) => shapes,
+            _ => &[],
+        }
+    }
+
+    /// Everything but the list.
+    pub fn around_list(&self) -> impl Iterator<Item = &Shape> {
+        self.shapes.iter().filter(|shape| !self.is_list(shape))
     }
 
     pub fn wheel(&self, point: Point, notches: i32) -> Option<&Action> {

@@ -44,8 +44,17 @@ impl State {
     }
 
     pub(super) fn wheel_on_panel(&mut self, sender: WPARAM, turned: LPARAM) {
-        let notches = self.wheel.turn(wheel_turn(turned));
         let point = client_point(turned);
+        let delta = wheel_turn(turned);
+        let scroll = self
+            .panel_sent(sender)
+            .and_then(|panel| panel.scroll(point, delta));
+        if scroll.is_some() {
+            self.perform_if_any(scroll);
+            self.hover_panel(sender, turned);
+            return;
+        }
+        let notches = self.wheel.turn(delta);
         let Some(panel) = self.panel_sent(sender) else {
             return;
         };

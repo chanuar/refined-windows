@@ -23,6 +23,7 @@ pub mod preferences;
 pub mod scene;
 pub mod scene_change;
 pub mod scheduler;
+pub mod scroll;
 pub mod session_limits;
 pub mod slider;
 pub mod sound;

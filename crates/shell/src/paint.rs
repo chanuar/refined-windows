@@ -52,7 +52,11 @@ impl<'a> Painter<'a> {
         self.paint_shapes(&scene.shapes, origin)
     }
 
-    pub(crate) fn paint_shapes(&self, shapes: &[Shape], origin: Point) -> Result<()> {
+    pub(crate) fn paint_shapes<'s>(
+        &self,
+        shapes: impl IntoIterator<Item = &'s Shape>,
+        origin: Point,
+    ) -> Result<()> {
         for shape in shapes {
             self.paint_shape(shape, origin)?;
         }
@@ -148,7 +152,14 @@ impl<'a> Painter<'a> {
             self.context
                 .PushAxisAlignedClip(&raw const clip, D2D1_ANTIALIAS_MODE_ALIASED);
         }
-        let painted = self.paint_shapes(shapes, origin);
+        let bottom = area.top + area.height;
+        let mut painted = Ok(());
+        for shape in shapes {
+            let (starts, ends) = shape.span();
+            if painted.is_ok() && ends >= area.top && starts <= bottom {
+                painted = self.paint_shape(shape, origin);
+            }
+        }
         // SAFETY: pairs with the clip pushed above, whatever happened in between.
         unsafe { self.context.PopAxisAlignedClip() };
         painted

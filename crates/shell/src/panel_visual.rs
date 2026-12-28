@@ -16,13 +16,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface, Result};
 
-use refined_windows_core::scene::{Area, Point, Scene, Size};
+use refined_windows_core::scene::{Area, Point, Scene, Shape, Size};
 use refined_windows_core::scene_change::{CommonEnds, Turn};
+use refined_windows_core::scroll::ScrollList;
 
 use crate::appearance::Look;
 use crate::glass::{Glass, STANDARD_DPI, draw_on, filling_sprite, new_surface, to_f32_dpi};
 use crate::motion::Glide;
 use crate::paint::Painter;
+use crate::panel_scroll::PanelScroll;
 use crate::panel_turn::{Ends, Picture, TURN, turn_between};
 
 pub(crate) const MARGIN_DIPS: f32 = 56.0;
@@ -44,6 +46,8 @@ const CLOSE_DURATION: TimeSpan = TimeSpan {
 pub(crate) struct Marked {
     pub(crate) hovered: Option<Area>,
     pub(crate) focused: Option<Area>,
+    /// The scroll bar is under the pointer or held.
+    pub(crate) bar: bool,
 }
 
 struct Page {
@@ -91,6 +95,7 @@ pub(crate) struct PanelVisual {
     content: Page,
     previous: Page,
     turning: Option<ContainerVisual>,
+    scrolling: Option<PanelScroll>,
     border: CompositionDrawingSurface,
     border_brush: CompositionNineGridBrush,
     corner_dips: f32,
@@ -163,6 +168,7 @@ impl PanelVisual {
             content,
             previous: Page::new(glass)?,
             turning: None,
+            scrolling: None,
             border,
             border_brush,
             corner_dips,
@@ -284,6 +290,47 @@ impl PanelVisual {
         self.previous.resize(Vector2::new(1.0, 1.0))
     }
 
+    pub(crate) const fn is_scrolling(&self) -> bool {
+        self.scrolling.is_some()
+    }
+
+    /// The list leaves the page and moves on its own until `stop_scroll`.
+    pub(crate) fn scroll_to(
+        &mut self,
+        glass: &Glass,
+        from: &ScrollList,
+        scene: &Scene,
+        marked: Marked,
+        glides: bool,
+        dpi: u32,
+    ) -> Result<()> {
+        let Some(list) = &scene.list else {
+            return Ok(());
+        };
+        if self.scrolling.is_none() {
+            self.settle()?;
+            let scrolling = PanelScroll::new(glass, from, dpi)?;
+            self.pages.Children()?.InsertAtTop(scrolling.layer())?;
+            self.scrolling = Some(scrolling);
+            self.draw(glass, scene, marked, dpi)?;
+        }
+        let Some(scrolling) = &mut self.scrolling else {
+            return Ok(());
+        };
+        if !scrolling.covers(list) {
+            draw_rows(scrolling, glass, scene, list, marked, dpi)?;
+        }
+        scrolling.go(&glass.compositor, list, marked.bar, glides, dpi)
+    }
+
+    /// The page has to be drawn again after this, with the list in it.
+    pub(crate) fn stop_scroll(&mut self) -> Result<()> {
+        if let Some(scrolling) = self.scrolling.take() {
+            self.pages.Children()?.Remove(scrolling.layer())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn draw(
         &mut self,
         glass: &Glass,
@@ -294,23 +341,32 @@ impl PanelVisual {
         self.shadow.SetOpacity(glass.chrome().shadow_opacity)?;
         self.draw_border(glass, dpi)?;
         self.content.resize(pixel_size(scene.size, scale_of(dpi)))?;
+        let moving_list = scene.list.as_ref().filter(|_| self.is_scrolling());
         draw_on(&self.content.surface, to_f32_dpi(dpi), |context| {
             if let Some(area) = marked.hovered {
                 fill_area(context, area, HOVER_RADIUS_DIPS, glass.chrome().hover)?;
             }
-            Painter::new(context, glass.text())?.paint(scene, Point { x: 0.0, y: 0.0 })?;
-            if let Some(area) = marked.focused {
-                let stroke = FOCUS_STROKE_DIPS;
-                outline(
-                    context,
-                    area,
-                    HOVER_RADIUS_DIPS,
-                    stroke,
-                    glass.chrome().focus,
-                )?;
+            let painter = Painter::new(context, glass.text())?;
+            let origin = Point { x: 0.0, y: 0.0 };
+            if moving_list.is_some() {
+                painter.paint_shapes(scene.around_list(), origin)?;
+            } else {
+                painter.paint(scene, origin)?;
+                if let Some(list) = &scene.list {
+                    painter.paint_shapes(&[bar_of(list, marked.bar)], origin)?;
+                }
             }
-            Ok(())
-        })
+            match marked.focused {
+                Some(area) if !moving_list.is_some_and(|list| is_row(list, area)) => {
+                    outline_focus(context, glass, area)
+                }
+                _ => Ok(()),
+            }
+        })?;
+        match (&mut self.scrolling, moving_list) {
+            (Some(scrolling), Some(list)) => draw_rows(scrolling, glass, scene, list, marked, dpi),
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn animate_open(&self, glass: &Glass, dpi: u32) -> Result<()> {
@@ -355,6 +411,44 @@ impl PanelVisual {
     }
 }
 
+fn draw_rows(
+    scrolling: &mut PanelScroll,
+    glass: &Glass,
+    scene: &Scene,
+    list: &ScrollList,
+    marked: Marked,
+    dpi: u32,
+) -> Result<()> {
+    scrolling.draw(list, dpi, |context, origin| {
+        Painter::new(context, glass.text())?.paint_shapes(scene.list_rows(), origin)?;
+        match marked.focused.filter(|area| is_row(list, *area)) {
+            Some(area) => {
+                let top = area.top + origin.y;
+                outline_focus(context, glass, Area { top, ..area })
+            }
+            None => Ok(()),
+        }
+    })
+}
+
+fn is_row(list: &ScrollList, area: Area) -> bool {
+    area.top >= list.view.top && area.top + area.height <= list.view.top + list.view.height
+}
+
+fn bar_of(list: &ScrollList, is_wide: bool) -> Shape {
+    let area = list.thumb(is_wide);
+    Shape::Box {
+        area,
+        radius: area.width / 2.0,
+        fill: list.bar,
+    }
+}
+
+fn outline_focus(context: &ID2D1DeviceContext, glass: &Glass, area: Area) -> Result<()> {
+    let color = glass.chrome().focus;
+    outline(context, area, HOVER_RADIUS_DIPS, FOCUS_STROKE_DIPS, color)
+}
+
 pub(crate) fn scale_of(dpi: u32) -> f32 {
     to_f32_dpi(dpi) / STANDARD_DPI
 }
@@ -363,7 +457,7 @@ pub(crate) fn scale_of(dpi: u32) -> f32 {
     clippy::cast_possible_truncation,
     reason = "panel sizes are a few thousand pixels at most"
 )]
-fn pixels_of(size: Vector2) -> SizeInt32 {
+pub(crate) fn pixels_of(size: Vector2) -> SizeInt32 {
     let whole = |value: f32| value.ceil().clamp(1.0, 16_384.0) as i32;
     SizeInt32 {
         Width: whole(size.x),

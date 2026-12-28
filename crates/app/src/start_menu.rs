@@ -34,6 +34,8 @@ pub(crate) struct StartMenuState {
     pub(crate) field: TextField,
     pub(crate) view: StartView,
     pub(crate) menu: Option<StartMenu>,
+    /// Where the pointer opened it.
+    pub(crate) menu_at: Option<(i32, i32)>,
     pub(crate) list: ListLayout,
     imported_pins: Option<Vec<String>>,
 }
@@ -219,8 +221,12 @@ impl StartMenuState {
             StartCommand::ShowMenu(menu) => {
                 let is_open = self.menu.as_ref() == Some(menu);
                 self.menu = (!is_open).then(|| menu.clone());
+                self.menu_at = None;
             }
-            StartCommand::Scroll(distance) => self.list.scroll(*distance),
+            StartCommand::ShowMenuAt(app, at) => {
+                self.menu = Some(StartMenu::App(app.clone()));
+                self.menu_at = Some(*at);
+            }
             _ => self.menu = None,
         }
     }
@@ -266,6 +272,7 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     use refined_windows_core::media::Artwork;
+    use refined_windows_core::scroll::ScrollMove;
     use refined_windows_core::time::Timestamp;
 
     use super::*;
@@ -332,7 +339,7 @@ pub(crate) mod tests {
     fn closing_forgets_what_was_written_and_seen() {
         let mut state = StartMenuState::default();
         state.run(&StartCommand::ShowAllApps);
-        state.run(&StartCommand::Scroll(56));
+        state.list.scroll(ScrollMove::By(56));
         state.typed(&insert("a"));
         files(&mut state, "a", &["a.txt"]);
         state.closed(&[]);

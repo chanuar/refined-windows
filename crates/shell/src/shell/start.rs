@@ -71,7 +71,7 @@ impl State {
         self.turn_panel(&action);
         self.refresh_panel();
         match command {
-            StartCommand::ShowMenu(_) => self.focus_menu(opener),
+            StartCommand::ShowMenu(_) | StartCommand::ShowMenuAt(..) => self.focus_menu(opener),
             StartCommand::CloseMenu
             | StartCommand::Pin(_)
             | StartCommand::Unpin(_)

@@ -11,6 +11,7 @@ use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{
     Action, Area, HitArea, Point, Scene, Shape, TextMetrics, TextStyle, Weight, WheelArea,
 };
+use refined_windows_core::scroll::ListName;
 
 use crate::calendar::{Day, Month};
 use crate::card_scenes::wrapped;
@@ -19,7 +20,7 @@ use crate::language::{Language, Locale};
 use crate::local_time::{LocalDateTime, Weekday};
 use crate::panel_rows::{ROW_HEIGHT, ROW_INSET, draw_link};
 use crate::panel_scenes::Column;
-use crate::scrolled_list::{ListLayout, ListView, Rows, SCROLL_STEP, Spot, draw_list};
+use crate::scrolled_list::{ListLayout, ListView, Rows, Spot, draw_list};
 use crate::settings_panel::NOTIFICATIONS_DENIED_NOTE;
 use crate::theme::{Palette, icon_style, style};
 
@@ -122,17 +123,13 @@ pub(crate) fn clock_panel(
                 locale,
             };
             let view = ListView {
+                name: ListName::Notifications,
                 top: column.y,
                 tallest: (panel.room - column.y - height_below(panel.show_calendar))
                     .clamp(SHORTEST_LIST, TALLEST_LIST),
                 scrolled: panel.scrolled,
             };
             layout = list.draw(&mut column, view);
-            wheels.push(WheelArea {
-                area: Area::new(0.0, view.top, PANEL_WIDTH, layout.in_view),
-                up: Action::ClockPanel(ClockPanelCommand::Scroll(-SCROLL_STEP)),
-                down: Action::ClockPanel(ClockPanelCommand::Scroll(SCROLL_STEP)),
-            });
         }
     }
     column.divider();
@@ -157,6 +154,7 @@ pub(crate) fn clock_panel(
     );
     let mut scene = column.into_scene(PANEL_WIDTH, PADDING_BOTTOM);
     scene.wheels = wheels;
+    scene.list = layout.scroll;
     (scene, layout)
 }
 
@@ -780,7 +778,7 @@ mod tests {
     fn what_is_scrolled_out_of_sight_cannot_be_clicked() {
         for scrolled in [0.0, 37.0, 400.0, 1.0e6] {
             let (scene, layout) = with_list(&many(40, 40), &[], scrolled);
-            let list = scene.wheels[0].area;
+            let list = scene.list.expect("more than fits").view;
             let (top, bottom) = (list.top, list.top + layout.in_view);
             for hit in &scene.hits {
                 let in_list = matches!(

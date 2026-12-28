@@ -40,6 +40,7 @@ impl Action {
             }),
             Self::Start(
                 StartCommand::ShowMenu(_)
+                | StartCommand::ShowMenuAt(..)
                 | StartCommand::CloseMenu
                 | StartCommand::Pin(_)
                 | StartCommand::Unpin(_)
@@ -97,7 +98,7 @@ impl Placed {
     fn of(shape: &Shape) -> Self {
         let mut heights = Vec::new();
         let mut shape = shape.clone();
-        let (top, bottom) = extent(&shape);
+        let (top, bottom) = shape.span();
         take_heights(&mut shape, &mut heights);
         Self {
             shape,
@@ -115,6 +116,13 @@ impl Placed {
                 .zip(&other.heights)
                 .all(|(height, other)| (height + moved - other).abs() < SAME)
             && self.shape == other.shape
+    }
+}
+
+impl Shape {
+    /// The heights where it starts and ends, a little generous with texts.
+    pub fn span(&self) -> (f32, f32) {
+        extent(self)
     }
 }
 
@@ -178,6 +186,7 @@ mod tests {
     use crate::clock_panel::ClockPanelCommand;
     use crate::connections::{ConnectionsCommand, ConnectionsView};
     use crate::scene::{Color, Size, TextStyle, Weight};
+    use crate::scroll::{ListName, ScrollMove};
 
     const INK: Color = Color {
         red: 255,
@@ -275,6 +284,7 @@ mod tests {
             turn(ClockPanelCommand::ToggleApp("chat".to_owned())),
             Some(Turn::Fade)
         );
-        assert_eq!(turn(ClockPanelCommand::Scroll(56)), None);
+        let scroll = Action::Scroll(ListName::Notifications, ScrollMove::By(56));
+        assert_eq!(scroll.turn(), None);
     }
 }

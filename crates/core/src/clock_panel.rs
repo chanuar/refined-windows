@@ -4,5 +4,4 @@ pub enum ClockPanelCommand {
     ShowThisMonth,
     ToggleCalendar,
     ToggleApp(String),
-    Scroll(i32),
 }
