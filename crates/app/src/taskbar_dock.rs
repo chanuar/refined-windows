@@ -383,7 +383,10 @@ impl TaskbarDock {
                     open_windows::close(window);
                 }
             }
-            DockCommand::Pin(_) | DockCommand::Unpin(_) | DockCommand::Reorder { .. } => {}
+            DockCommand::ChooseWindow(_)
+            | DockCommand::Pin(_)
+            | DockCommand::Unpin(_)
+            | DockCommand::Reorder { .. } => {}
         }
     }
 
