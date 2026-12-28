@@ -67,6 +67,11 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - A branch fails when its newest pipeline failed, by number and not by date, because an older one can end later. Canceled and skipped ones do not count.
 - A page of events can be shorter than asked for and not be the last one. Only an empty page, or one that reaches the events already read, ends the list.
 
+## Contracts: new versions
+
+- The latest release is asked to the GitHub API without a token, at the start, every 6 hours and when the user presses the button. The app only opens the download page: it never downloads or installs a version.
+- Each version is announced once. The last one announced is in the cache, so restarting the app does not repeat it.
+
 ## Contracts: text and access
 
 - Every text the user reads or hears exists in Spanish and English: `Locale::pick` takes both, so a missing one does not compile. Dates, numbers and times go through `format`.
