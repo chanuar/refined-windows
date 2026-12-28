@@ -21,6 +21,7 @@ pub(crate) struct Settings {
     pub(crate) taskbar_islands: bool,
     pub(crate) count_notifications: bool,
     pub(crate) show_calendar: bool,
+    pub(crate) windows_key_opens_start: bool,
     pub(crate) show_recent_files: bool,
     pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
@@ -41,6 +42,7 @@ impl Default for Settings {
             taskbar_islands: false,
             count_notifications: false,
             show_calendar: true,
+            windows_key_opens_start: true,
             show_recent_files: true,
             language: LanguageChoice::default(),
             hotkey: Hotkey::DEFAULT.to_string(),
@@ -124,13 +126,14 @@ impl Settings {
             format!("start_pins = [{}]\n{pending}", pins.join(", "))
         });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nshow_recent_files = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
             self.taskbar_islands,
             self.count_notifications,
             self.show_calendar,
+            self.windows_key_opens_start,
             self.show_recent_files,
             quoted(self.language.id()),
             quoted(&self.hotkey),
@@ -177,6 +180,11 @@ impl Settings {
             &mut settings.count_notifications,
         );
         read_flag(table, "show_calendar", &mut settings.show_calendar);
+        read_flag(
+            table,
+            "windows_key_opens_start",
+            &mut settings.windows_key_opens_start,
+        );
         read_flag(table, "show_recent_files", &mut settings.show_recent_files);
         if let Some(pins) = text_list(table, "start_pins") {
             settings.start_pins = Some(pins);
@@ -255,6 +263,7 @@ fn has_unusable_values(table: &Table) -> bool {
         "taskbar_islands",
         "count_notifications",
         "show_calendar",
+        "windows_key_opens_start",
         "show_recent_files",
         "windows_pins_pending",
         "start_pins_pending",
@@ -361,6 +370,7 @@ mod tests {
             taskbar_islands: true,
             count_notifications: true,
             show_calendar: false,
+            windows_key_opens_start: false,
             show_recent_files: false,
             language: LanguageChoice::English,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),

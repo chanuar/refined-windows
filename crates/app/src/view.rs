@@ -451,6 +451,9 @@ impl<C: Clock> AppPresenter<C> {
                 self.settings.count_notifications = !self.settings.count_notifications;
                 self.watch_notifications_if_counted();
             }
+            Preference::WindowsKeyOpensStart => {
+                self.settings.windows_key_opens_start = !self.settings.windows_key_opens_start;
+            }
             Preference::ShowRecentFiles => {
                 self.settings.show_recent_files = !self.settings.show_recent_files;
                 self.start_menu.set_recent_wanted(
@@ -859,6 +862,7 @@ impl<C: Clock> AppPresenter<C> {
             own_taskbar: self.settings.own_taskbar,
             taskbar_islands: self.settings.taskbar_islands,
             count_notifications: self.settings.count_notifications,
+            windows_key_opens_start: self.settings.windows_key_opens_start,
             show_recent_files: self.settings.show_recent_files,
             notifications_denied: self
                 .notifications
@@ -1186,6 +1190,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
 
     fn has_start_menu(&self) -> bool {
         self.settings.own_taskbar && self.start_menu.can_load()
+    }
+
+    fn start_opens_with_windows_key(&self) -> bool {
+        self.settings.windows_key_opens_start && self.has_start_menu()
     }
 
     fn start_menu(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<Scene> {

@@ -52,6 +52,7 @@ pub(crate) struct SettingsPanel {
     pub(crate) taskbar_islands: bool,
     pub(crate) count_notifications: bool,
     pub(crate) notifications_denied: bool,
+    pub(crate) windows_key_opens_start: bool,
     pub(crate) show_recent_files: bool,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) language: LanguageChoice,
@@ -98,6 +99,15 @@ fn taskbar_rows(column: &mut Column<'_>, panel: &SettingsPanel, palette: &Palett
         let [spanish, english] = NOTIFICATIONS_DENIED_NOTE;
         warn(column, &locale.pick(spanish, english), palette);
     }
+    switch_row(
+        column,
+        locale.pick(
+            "La tecla Windows abre este menú de inicio",
+            "The Windows key opens this Start menu",
+        ),
+        panel.windows_key_opens_start,
+        Preference::WindowsKeyOpensStart,
+    );
     switch_row(
         column,
         locale.pick(
@@ -343,6 +353,7 @@ mod tests {
             taskbar_islands: false,
             count_notifications: false,
             notifications_denied: false,
+            windows_key_opens_start: true,
             show_recent_files: true,
             pills: vec![
                 PillSwitch {

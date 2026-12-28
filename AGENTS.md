@@ -87,7 +87,9 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 
 ## Contracts: Start menu
 
-- It opens only from the button of the bar; the Windows key is never intercepted. When its loader is not running, the button opens the one of Windows.
+- It opens from the button of the bar and with the Windows key, which is a registered shortcut (`RegisterHotKey`). Never use a keyboard hook, inject code into Explorer or hide the Start of Windows for it: this way Windows opens its own by itself when the app ends or does not answer.
+- The Windows key only opens it when pressed on its own, so the shortcuts of Windows keep working. The key belongs to Windows while a fullscreen window covers the main bar, while the own taskbar or the setting is off, and with an administrator program in front. `Ctrl+Esc` always opens the Start of Windows.
+- When its loader is not running, the button and the key open the one of Windows.
 - What the user types and the files found are kept in memory only while it is open. The recent files stay in memory while their setting is on, so the menu opens complete. None of it is written or logged.
 - File search asks the index of Windows with letters and digits only, so the text cannot change the query.
 - Its pins are imported once, with `Export-StartLayout`, and never written to Windows.

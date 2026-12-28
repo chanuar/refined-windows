@@ -6,6 +6,7 @@ mod keyboard;
 mod screen_reader;
 mod sliding;
 mod start;
+mod start_keys;
 mod tray_menu;
 
 use std::cell::RefCell;
@@ -117,6 +118,7 @@ const FLYOUT_TIMER: usize = 15;
 const PANEL_TURN_TIMER: usize = 16;
 const SPARE_MEMORY_TIMER: usize = 17;
 const SPARE_MEMORY_MS: u32 = 3_000;
+const START_KEY_TIMER: usize = 18;
 const PANEL_TURN_MS: u32 = 260;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -228,6 +230,8 @@ struct State {
     tray_menu: Option<tray_menu::OpenMenu>,
     closing_flyout: Option<flyouts::ClosingFlyout>,
     start: start::StartState,
+    start_keys: Option<start_keys::StartKeys>,
+    start_tap: Option<start_keys::KeyTap>,
     hotkey: Option<Hotkey>,
     recording_hotkey: bool,
     autohide: Option<autohiding::AutoHiding>,
@@ -246,6 +250,7 @@ impl State {
         }
         self.keep_drag_in_step();
         self.schedule_tick();
+        self.sync_start_keys();
     }
 
     fn schedule_tick(&mut self) {
@@ -1860,6 +1865,8 @@ impl Shell {
             tray_menu: None,
             closing_flyout: None,
             start: start::StartState::default(),
+            start_keys: None,
+            start_tap: None,
             hotkey: None,
             recording_hotkey: false,
             autohide: None,
@@ -2073,6 +2080,7 @@ fn timer_fired(control: HWND, timer: usize) {
         CARD_TIMER => with_state(State::step_cards),
         BAND_FADE_TIMER => with_state(State::step_band_fades),
         TRAY_MENU_TIMER => with_state(State::follow_tray_menu),
+        START_KEY_TIMER => with_state(State::follow_start_tap),
         FLYOUT_TIMER => with_state(State::follow_closing_flyout),
         _ => {}
     }
@@ -2220,6 +2228,10 @@ extern "system" fn control_proc(
         }
         WM_HOTKEY if wparam.0 == dragging::ESCAPE_HOTKEY => {
             with_state(State::cancel_icon_drag);
+            LRESULT(0)
+        }
+        WM_HOTKEY if let Some(key) = start_keys::windows_key(wparam.0) => {
+            with_state(|state| state.windows_key_pressed(key));
             LRESULT(0)
         }
         WM_OPEN_SETTINGS => {
