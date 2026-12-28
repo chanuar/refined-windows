@@ -3,6 +3,7 @@ use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, Bl
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind as WindowsKind, RadioState};
 use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation};
+use windows::Win32::UI::WindowsAndMessaging::{LSFW_LOCK, LSFW_UNLOCK, LockSetForegroundWindow};
 use windows::core::Result;
 
 const AUDIO: u32 = 4;
@@ -62,6 +63,7 @@ pub(crate) fn turn(kind: RadioKind, on: bool) -> std::result::Result<(), RadioPr
     outcome(&access)?;
     let radios = radios(kind).map_err(|_| RadioProblem::NoAnswer)?;
     let state = if on { RadioState::On } else { RadioState::Off };
+    let _keyboard = KeyboardStays::new();
     together(radios.iter().map(|radio| {
         outcome(
             &radio
@@ -69,6 +71,25 @@ pub(crate) fn turn(kind: RadioKind, on: bool) -> std::result::Result<(), RadioPr
                 .and_then(|request| request.join()),
         )
     }))
+}
+
+/// A hidden panel of Windows takes the keyboard when a radio changes, which closes ours and leaves
+/// the user typing nowhere.
+struct KeyboardStays;
+
+impl KeyboardStays {
+    fn new() -> Self {
+        // SAFETY: this takes no pointers; Windows refuses when another program has the keyboard.
+        let _locked = unsafe { LockSetForegroundWindow(LSFW_LOCK) };
+        Self
+    }
+}
+
+impl Drop for KeyboardStays {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        let _unlocked = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) };
+    }
 }
 
 fn outcome(access: &Result<RadioAccessStatus>) -> std::result::Result<(), RadioProblem> {
