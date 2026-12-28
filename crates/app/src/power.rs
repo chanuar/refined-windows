@@ -14,11 +14,37 @@ use windows::Win32::System::Shutdown::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{Error, Result};
 
+use crate::error_log::ErrorLog;
+use crate::language::Locale;
+use crate::toast::{self, Popup};
+
 /// Sleeping only returns when the computer wakes up, so it cannot run on the caller's thread.
-pub(crate) fn run(command: PowerCommand) {
+pub(crate) fn run(command: PowerCommand, locale: Locale) {
     let _started = thread::Builder::new()
         .name("power".to_owned())
-        .spawn(move || run_now(command));
+        .spawn(move || {
+            if let Err(error) = run_now(command) {
+                if let Ok(log) = ErrorLog::of_this_user() {
+                    log.write("Power", format!("{command:?} was refused: {error}"));
+                }
+                let _shown =
+                    toast::show_message(refusal(command, locale), &error.message(), Popup::Shown);
+            }
+        });
+}
+
+fn refusal(command: PowerCommand, locale: Locale) -> &'static str {
+    match command {
+        PowerCommand::Lock => locale.pick("No se ha podido bloquear", "The PC could not be locked"),
+        PowerCommand::SignOut => locale.pick("No se ha podido cerrar sesión", "Could not sign out"),
+        PowerCommand::Sleep => locale.pick("No se ha podido suspender", "The PC could not sleep"),
+        PowerCommand::Restart => {
+            locale.pick("No se ha podido reiniciar", "The PC could not restart")
+        }
+        PowerCommand::ShutDown => {
+            locale.pick("No se ha podido apagar", "The PC could not shut down")
+        }
+    }
 }
 
 fn run_now(command: PowerCommand) -> Result<()> {

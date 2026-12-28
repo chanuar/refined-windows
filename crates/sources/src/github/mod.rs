@@ -8,8 +8,7 @@ mod request;
 mod token;
 
 pub use client::{
-    FetchError, Fetched, GRAPHQL_ENDPOINT, GitHubClient, HttpResponse, RateLimit, Transport,
-    TransportError,
+    FetchError, GRAPHQL_ENDPOINT, GitHubClient, HttpResponse, Transport, TransportError,
 };
 pub use date::CalendarDate;
 pub(crate) use date::{iso_date_time_utc, parse_iso_date_time_utc};

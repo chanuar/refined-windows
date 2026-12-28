@@ -22,23 +22,10 @@ pub trait Transport {
 pub struct HttpResponse {
     pub status: u16,
     pub rate_limit_remaining: Option<String>,
-    pub rate_limit_reset: Option<String>,
     pub body: Vec<u8>,
 }
 
 impl HttpResponse {
-    pub fn rate_limit(&self) -> Option<RateLimit> {
-        Some(RateLimit {
-            remaining: self.rate_limit_remaining.as_deref()?.trim().parse().ok()?,
-            resets_at: self.resets_at()?,
-        })
-    }
-
-    fn resets_at(&self) -> Option<Timestamp> {
-        let seconds = self.rate_limit_reset.as_deref()?.trim().parse().ok()?;
-        Some(Timestamp::from_unix_seconds(seconds))
-    }
-
     fn is_rate_limited(&self) -> bool {
         let exhausted = self.rate_limit_remaining.as_deref().map(str::trim) == Some("0");
         self.status == TOO_MANY_REQUESTS
@@ -55,12 +42,6 @@ impl HttpResponse {
     const fn is_success(&self) -> bool {
         self.status >= 200 && self.status < 300
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RateLimit {
-    pub remaining: u32,
-    pub resets_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,17 +79,11 @@ impl fmt::Display for TransportError {
 impl Error for TransportError {}
 
 #[derive(Debug)]
-pub struct Fetched {
-    pub snapshot: GitHubSnapshot,
-    pub rate_limit: Option<RateLimit>,
-}
-
-#[derive(Debug)]
 pub enum FetchError {
     Token(TokenError),
     Transport(TransportError),
     Unauthorized,
-    RateLimited { resets_at: Option<Timestamp> },
+    RateLimited,
     HttpStatus(u16),
     Response(ParseError),
 }
@@ -121,7 +96,7 @@ impl fmt::Display for FetchError {
             Self::Unauthorized => f.write_str(
                 "GitHub refused the GitHub CLI token. Run `gh auth login` to sign in again.",
             ),
-            Self::RateLimited { .. } => {
+            Self::RateLimited => {
                 f.write_str("GitHub API rate limit reached. Data will refresh after it resets.")
             }
             Self::HttpStatus(status) => write!(f, "GitHub answered with HTTP status {status}."),
@@ -136,7 +111,7 @@ impl Error for FetchError {
             Self::Token(error) => Some(error),
             Self::Transport(error) => Some(error),
             Self::Response(error) => Some(error),
-            Self::Unauthorized | Self::RateLimited { .. } | Self::HttpStatus(_) => None,
+            Self::Unauthorized | Self::RateLimited | Self::HttpStatus(_) => None,
         }
     }
 }
@@ -151,7 +126,7 @@ impl<T: Transport, S: TokenSource> GitHubClient<T, S> {
         Self { transport, tokens }
     }
 
-    pub fn fetch(&self, now: Timestamp, today: CalendarDate) -> Result<Fetched, FetchError> {
+    pub fn fetch(&self, now: Timestamp, today: CalendarDate) -> Result<GitHubSnapshot, FetchError> {
         let window = QueryWindow::until_the_end_of(today, now);
         let body = request_body(window);
         let token = self.tokens.token().map_err(FetchError::Token)?;
@@ -166,26 +141,19 @@ impl<T: Transport, S: TokenSource> GitHubClient<T, S> {
     }
 }
 
-fn interpret(response: &HttpResponse, runs_from: Timestamp) -> Result<Fetched, FetchError> {
-    let rate_limited = FetchError::RateLimited {
-        resets_at: response.resets_at(),
-    };
+fn interpret(response: &HttpResponse, runs_from: Timestamp) -> Result<GitHubSnapshot, FetchError> {
     if response.is_rate_limited() {
-        return Err(rate_limited);
+        return Err(FetchError::RateLimited);
     }
     if !response.is_success() {
         return Err(FetchError::HttpStatus(response.status));
     }
-    match parse_response(&response.body, runs_from) {
-        Ok(snapshot) => Ok(Fetched {
-            snapshot,
-            rate_limit: response.rate_limit(),
-        }),
-        Err(ParseError::GraphQl { errors }) if errors.iter().any(GraphQlError::is_rate_limit) => {
-            Err(rate_limited)
+    parse_response(&response.body, runs_from).map_err(|error| match error {
+        ParseError::GraphQl { errors } if errors.iter().any(GraphQlError::is_rate_limit) => {
+            FetchError::RateLimited
         }
-        Err(error) => Err(FetchError::Response(error)),
-    }
+        error => FetchError::Response(error),
+    })
 }
 
 #[cfg(test)]
@@ -199,7 +167,6 @@ mod tests {
 
     const FIXTURE: &str = include_str!("../../fixtures/github/response.json");
     const NOW: i64 = 1_798_203_723;
-    const RESET: i64 = 1_798_205_400;
 
     fn today() -> CalendarDate {
         CalendarDate::new(2026, 12, 25).unwrap()
@@ -264,7 +231,6 @@ mod tests {
         HttpResponse {
             status,
             rate_limit_remaining: Some("4987".to_owned()),
-            rate_limit_reset: Some(RESET.to_string()),
             body: body.as_bytes().to_vec(),
         }
     }
@@ -273,7 +239,6 @@ mod tests {
         HttpResponse {
             status,
             rate_limit_remaining: Some("0".to_owned()),
-            rate_limit_reset: Some(RESET.to_string()),
             body: body.as_bytes().to_vec(),
         }
     }
@@ -281,23 +246,16 @@ mod tests {
     fn fetch_with(
         transport: &FakeTransport,
         tokens: &CountingTokens,
-    ) -> Result<Fetched, FetchError> {
+    ) -> Result<GitHubSnapshot, FetchError> {
         GitHubClient::new(transport, tokens).fetch(Timestamp::from_unix_seconds(NOW), today())
     }
 
     #[test]
-    fn a_successful_response_gives_the_snapshot_and_rate_limit() {
+    fn a_successful_response_gives_the_snapshot() {
         let transport = FakeTransport::answering(vec![response(200, FIXTURE)]);
         let tokens = CountingTokens::default();
-        let fetched = fetch_with(&transport, &tokens).unwrap();
-        assert_eq!(fetched.snapshot.login, "ana-sample");
-        assert_eq!(
-            fetched.rate_limit,
-            Some(RateLimit {
-                remaining: 4987,
-                resets_at: Timestamp::from_unix_seconds(RESET),
-            })
-        );
+        let snapshot = fetch_with(&transport, &tokens).unwrap();
+        assert_eq!(snapshot.login, "ana-sample");
         assert_eq!(tokens.issued.get(), 1);
     }
 
@@ -335,17 +293,14 @@ mod tests {
     }
 
     #[test]
-    fn an_exhausted_rate_limit_reports_when_it_resets() {
+    fn a_403_without_quota_left_is_rate_limited() {
         let transport = FakeTransport::answering(vec![exhausted(
             403,
             r#"{"message":"API rate limit exceeded"}"#,
         )]);
         let tokens = CountingTokens::default();
         let error = fetch_with(&transport, &tokens).unwrap_err();
-        let FetchError::RateLimited { resets_at } = error else {
-            panic!("expected a rate limit error, got {error:?}");
-        };
-        assert_eq!(resets_at, Some(Timestamp::from_unix_seconds(RESET)));
+        assert!(matches!(error, FetchError::RateLimited));
     }
 
     #[test]
@@ -353,12 +308,11 @@ mod tests {
         let transport = FakeTransport::answering(vec![HttpResponse {
             status: 429,
             rate_limit_remaining: None,
-            rate_limit_reset: None,
             body: Vec::new(),
         }]);
         let tokens = CountingTokens::default();
         let error = fetch_with(&transport, &tokens).unwrap_err();
-        assert!(matches!(error, FetchError::RateLimited { resets_at: None }));
+        assert!(matches!(error, FetchError::RateLimited));
     }
 
     #[test]
@@ -367,10 +321,7 @@ mod tests {
         let transport = FakeTransport::answering(vec![exhausted(200, body)]);
         let tokens = CountingTokens::default();
         let error = fetch_with(&transport, &tokens).unwrap_err();
-        assert!(matches!(
-            error,
-            FetchError::RateLimited { resets_at: Some(at) } if at == Timestamp::from_unix_seconds(RESET)
-        ));
+        assert!(matches!(error, FetchError::RateLimited));
     }
 
     #[test]
@@ -379,7 +330,7 @@ mod tests {
         let transport = FakeTransport::answering(vec![response(403, burst)]);
         let tokens = CountingTokens::default();
         let error = fetch_with(&transport, &tokens).unwrap_err();
-        assert!(matches!(error, FetchError::RateLimited { .. }));
+        assert!(matches!(error, FetchError::RateLimited));
     }
 
     #[test]
@@ -444,16 +395,5 @@ mod tests {
             FetchError::Token(TokenError::GhNotInstalled)
         ));
         assert!(transport.tokens_seen.borrow().is_empty());
-    }
-
-    #[test]
-    fn unreadable_rate_limit_headers_are_ignored() {
-        let response = HttpResponse {
-            status: 200,
-            rate_limit_remaining: Some("lots".to_owned()),
-            rate_limit_reset: Some(RESET.to_string()),
-            body: Vec::new(),
-        };
-        assert_eq!(response.rate_limit(), None);
     }
 }

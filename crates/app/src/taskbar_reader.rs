@@ -6,11 +6,13 @@ use refined_windows_core::tray::TrayGesture;
 use refined_windows_shell::start_com_thread;
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
+use crate::error_log::Incidents;
 use crate::taskbar_automation::{ActionOutcome, SystemButton, TaskbarAutomation, TaskbarButton};
 use crate::tray_items::{TrayItem, TrayScanner, area_of_icon};
 use crate::tray_registry::TrayKey;
 use crate::unread_badges::{BadgeReader, Badges};
 
+const LOG_NAME: &str = "Tray icons";
 const BADGES_EVERY: Duration = Duration::from_secs(5);
 const TRAY_EVERY: Duration = Duration::from_secs(10);
 const BADGES_EVERY_UNSEEN: Duration = Duration::from_secs(20);
@@ -69,14 +71,21 @@ pub(crate) struct TaskbarReader {
 }
 
 impl TaskbarReader {
-    pub(crate) fn start(on_change: impl Fn() + Send + 'static) -> Option<Self> {
+    pub(crate) fn start(
+        mut incidents: Incidents,
+        on_change: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
         let (requests, inbox) = mpsc::channel();
         let latest = Arc::new(Mutex::new(Arc::default()));
         let published = Arc::clone(&latest);
         let (complaints, unanswered) = mpsc::channel();
         start_com_thread("taskbar-reader", COINIT_MULTITHREADED, move || {
-            if let Ok(automation) = TaskbarAutomation::new() {
-                Worker::new(automation, published, complaints, on_change).run(&inbox);
+            match TaskbarAutomation::new() {
+                Ok(automation) => {
+                    Worker::new(automation, published, complaints, incidents, on_change)
+                        .run(&inbox);
+                }
+                Err(error) => incidents.failed(LOG_NAME, error.code()),
             }
         })
         .ok()?;
@@ -129,6 +138,7 @@ struct Worker<F> {
     published: Arc<Mutex<Arc<TaskbarReading>>>,
     failed: FailedTwice,
     complaints: Sender<Unanswered>,
+    incidents: Incidents,
     on_change: F,
 }
 
@@ -137,6 +147,7 @@ impl<F: Fn()> Worker<F> {
         automation: TaskbarAutomation,
         published: Arc<Mutex<Arc<TaskbarReading>>>,
         complaints: Sender<Unanswered>,
+        incidents: Incidents,
         on_change: F,
     ) -> Self {
         Self {
@@ -147,6 +158,7 @@ impl<F: Fn()> Worker<F> {
             published,
             failed: FailedTwice::default(),
             complaints,
+            incidents,
             on_change,
         }
     }
@@ -182,8 +194,12 @@ impl<F: Fn()> Worker<F> {
             Target::Icon(icon) => self.program_of(icon).map(Unanswered::Icon),
             Target::Button(button) => Some(Unanswered::Button(*button)),
         };
-        if self.failed.after(target, outcome)
-            && let Some(unanswered) = unanswered
+        if !self.failed.after(target, outcome) {
+            return;
+        }
+        self.incidents
+            .write(LOG_NAME, format!("a click failed twice: {outcome:?}"));
+        if let Some(unanswered) = unanswered
             && self.complaints.send(unanswered).is_ok()
         {
             (self.on_change)();
@@ -211,8 +227,11 @@ impl<F: Fn()> Worker<F> {
     fn read(&mut self) {
         let due = self.schedule.start_reading(Instant::now());
         let Some(buttons) = self.automation.buttons() else {
+            self.incidents
+                .failed(LOG_NAME, "the Windows taskbar could not be read");
             return;
         };
+        self.incidents.worked(LOG_NAME);
         let previous = Arc::clone(
             &self
                 .published
@@ -440,7 +459,7 @@ mod tests {
     #[test]
     fn dropping_the_reader_ends_its_worker() {
         let (alive, ended) = mpsc::channel::<()>();
-        let reader = TaskbarReader::start(move || {
+        let reader = TaskbarReader::start(Incidents::default(), move || {
             let _alive = &alive;
         })
         .expect("reader thread");
@@ -535,7 +554,7 @@ mod tests {
             std::thread::sleep(Duration::from_secs(30));
         });
         let (sender, changes) = mpsc::channel();
-        let reader = TaskbarReader::start(move || {
+        let reader = TaskbarReader::start(Incidents::default(), move || {
             let _sent = sender.send(());
         })
         .unwrap();
@@ -568,7 +587,13 @@ mod tests {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
         let (complaints, _unanswered) = mpsc::channel();
         let automation = TaskbarAutomation::new().unwrap();
-        let mut worker = Worker::new(automation, Arc::default(), complaints, || {});
+        let mut worker = Worker::new(
+            automation,
+            Arc::default(),
+            complaints,
+            Incidents::default(),
+            || {},
+        );
         worker.schedule.set_visible(true, Instant::now());
         worker.read();
         assert_eq!(worker.act(action, &icon), ActionOutcome::Done);
@@ -590,7 +615,7 @@ mod tests {
 
     #[test]
     fn acting_on_an_unknown_icon_does_nothing() {
-        let reader = TaskbarReader::start(|| {}).expect("reader thread");
+        let reader = TaskbarReader::start(Incidents::default(), || {}).expect("reader thread");
         reader.act(TrayGesture::Press, TrayKey("missing".to_owned()));
         assert_eq!(*reader.latest(), TaskbarReading::default());
     }

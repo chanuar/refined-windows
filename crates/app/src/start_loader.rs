@@ -7,12 +7,15 @@ use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 
 use crate::app_icons;
 use crate::app_search::sort_by_name;
+use crate::error_log::{ErrorLog, Incidents};
 use crate::file_search;
 use crate::installed_apps::{self, InstalledApp};
 use crate::open_windows::AppSource;
 use crate::recent_files::{RecentFile, RecentFiles};
 use crate::start_pins;
 
+const LOG_NAME: &str = "Start menu";
+const SEARCH_LOG_NAME: &str = "File search";
 pub(crate) const MOST_RECENT: usize = 6;
 pub(crate) const MOST_FILES: usize = 6;
 
@@ -47,18 +50,23 @@ pub(crate) struct StartLoader {
 }
 
 impl StartLoader {
-    pub(crate) fn start(on_loaded: impl Fn() + Clone + Send + 'static) -> Option<Self> {
+    pub(crate) fn start(
+        log: &ErrorLog,
+        on_loaded: impl Fn() + Clone + Send + 'static,
+    ) -> Option<Self> {
         let (requests, inbox) = mpsc::channel();
         let (searches, texts) = mpsc::channel();
         let (outbox, loaded) = mpsc::channel();
         let answers = Answers { outbox, on_loaded };
         let found = answers.clone();
+        let mut load_incidents = Incidents::new(log.clone());
+        let mut search_incidents = Incidents::new(log.clone());
         start_com_thread("start-loader", COINIT_APARTMENTTHREADED, move || {
-            load_all(&inbox, &answers);
+            load_all(&inbox, &answers, &mut load_incidents);
         })
         .ok()?;
         start_com_thread("start-search", COINIT_APARTMENTTHREADED, move || {
-            search_all(&texts, &found);
+            search_all(&texts, &found, &mut search_incidents);
         })
         .ok()?;
         Some(Self {
@@ -98,10 +106,18 @@ impl<F: Fn()> Answers<F> {
     }
 }
 
-fn load_all(inbox: &Receiver<StartRequest>, answers: &Answers<impl Fn()>) {
+fn load_all(
+    inbox: &Receiver<StartRequest>,
+    answers: &Answers<impl Fn()>,
+    incidents: &mut Incidents,
+) {
     let mut recent = RecentFiles::default();
     while let Ok(request) = inbox.recv() {
+        let needs_apps = matches!(request, StartRequest::Apps | StartRequest::ImportPins);
         let loaded = load(request, &mut recent);
+        if needs_apps && loaded.is_none() {
+            incidents.failed(LOG_NAME, "the apps of Windows could not be read");
+        }
         if loaded.is_some_and(|loaded| !answers.give(loaded)) {
             return;
         }
@@ -109,10 +125,19 @@ fn load_all(inbox: &Receiver<StartRequest>, answers: &Answers<impl Fn()>) {
 }
 
 /// Only the last text the user wrote is worth looking for.
-fn search_all(texts: &Receiver<String>, answers: &Answers<impl Fn()>) {
+fn search_all(texts: &Receiver<String>, answers: &Answers<impl Fn()>, incidents: &mut Incidents) {
     while let Ok(first) = texts.recv() {
         let text = texts.try_iter().last().unwrap_or(first);
-        let files = file_search::find(&text, MOST_FILES);
+        let files = match file_search::find(&text, MOST_FILES) {
+            Ok(files) => {
+                incidents.worked(SEARCH_LOG_NAME);
+                files
+            }
+            Err(error) => {
+                incidents.failed(SEARCH_LOG_NAME, error.code());
+                Vec::new()
+            }
+        };
         if !answers.give(StartLoaded::Files(text, files)) {
             return;
         }
@@ -165,7 +190,7 @@ mod tests {
             outbox,
             on_loaded: || {},
         };
-        search_all(&texts, &answers);
+        search_all(&texts, &answers, &mut Incidents::default());
         drop(answers);
         let answered: Vec<String> = loaded
             .iter()
@@ -207,7 +232,7 @@ mod on_this_computer {
         }
         for text in ["readme", "a", "main rs", "it's\"; x"] {
             let started = Instant::now();
-            let files = file_search::find(text, MOST_FILES);
+            let files = file_search::find(text, MOST_FILES).expect("answer");
             timed(text, files.len(), started);
         }
         let started = Instant::now();

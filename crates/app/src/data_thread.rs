@@ -14,13 +14,14 @@ use refined_windows_net::WinHttpTransport;
 use refined_windows_shell::Notifier;
 use refined_windows_sources::claude::{ClaudeError, UsageReport};
 use refined_windows_sources::codex::{CodexError, CodexLimits, LimitsSource, SourcedLimits};
-use refined_windows_sources::github::{FetchError, GhCli, GitHubClient, GitHubSnapshot};
+use refined_windows_sources::github::{GhCli, GitHubClient, GitHubSnapshot};
 use refined_windows_sources::gitlab::{GitLabClient, GitLabSnapshot, GlabCli};
 use refined_windows_sources::{claude, codex};
 
 use crate::cache::{self, Cache};
 use crate::claude_usage;
-use crate::failure::Cause;
+use crate::error_log::{ErrorLog, Incidents};
+use crate::failure::{Cause, Failure};
 use crate::kernel::{self, FolderWatch, OwnedHandle};
 use crate::local_time::calendar_date;
 
@@ -45,6 +46,7 @@ const MISSING_TOOL_EVERY: Duration = Duration::from_hours(1);
 const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(10);
 const SESSION_READ_DEBOUNCE_WITH_PANEL: Duration = Duration::from_secs(2);
 const STOP_WAIT: Duration = Duration::from_secs(2);
+const CACHE: &str = "Cache";
 
 const WOKEN_BY_TIMER: usize = 1;
 const WOKEN_BY_DEMAND: usize = 2;
@@ -85,14 +87,14 @@ enum Answer {
 struct GitHubAnswer {
     client: Option<Client>,
     asked_at: Timestamp,
-    outcome: Result<GitHubSnapshot, Cause>,
+    outcome: Result<GitHubSnapshot, Failure>,
     account: Option<String>,
 }
 
 struct GitLabAnswer {
     client: GitLabClient<GlabCli>,
     asked_at: Timestamp,
-    outcome: Result<GitLabSnapshot, Cause>,
+    outcome: Result<GitLabSnapshot, Failure>,
 }
 
 struct Queries {
@@ -294,6 +296,7 @@ impl Outbox {
 struct Worker {
     folder: PathBuf,
     outbox: Outbox,
+    incidents: Incidents,
     cache: Cache,
     scheduler: Scheduler<Job>,
     queries: Queries,
@@ -351,6 +354,7 @@ impl Worker {
     fn new(folder: PathBuf, outbox: Outbox, demand: Arc<Demand>, queries: Queries) -> Self {
         let cache = Cache::load(&folder.join(cache::FILE_NAME));
         Self {
+            incidents: Incidents::new(ErrorLog::in_folder(&folder)),
             folder,
             outbox,
             claude_read_at: cache.claude.as_ref().map(|reading| reading.read_at),
@@ -496,7 +500,7 @@ impl Worker {
             self.github_confirmed = true;
             self.outbox.send(Update::GitHub(reading.clone()));
             if let Some(cause) = self.github_failure {
-                self.fail(Source::GitHub, cause);
+                self.show_failure(Source::GitHub, cause);
             }
         }
     }
@@ -581,6 +585,7 @@ impl Worker {
                 read_at,
                 source: LimitsSource::AppServer,
             }) => {
+                self.incidents.worked(name_of(Source::Codex));
                 self.codex_asked_at = Some(read_at);
                 let plan = plan_name(&limits);
                 if self.is_newer_than_cached_codex(read_at) {
@@ -594,11 +599,13 @@ impl Worker {
                 read_at,
                 source: LimitsSource::SessionFile { app_server_error },
             }) => {
+                let failure = Failure::of(&app_server_error);
+                self.log(Source::Codex, &failure);
                 if self.is_newer_than_cached_codex(read_at) {
                     let plan = plan_name(&limits).or_else(|| self.cache.codex_plan.clone());
                     self.accept_codex(limits.limits, plan, read_at);
                 } else {
-                    self.fail(Source::Codex, Cause::from(&app_server_error));
+                    self.show_failure(Source::Codex, failure.cause);
                 }
             }
             Err(error) => {
@@ -610,7 +617,7 @@ impl Worker {
                     let every = self.codex_every(self.is_codex_high(now));
                     self.scheduler.set_interval(Job::Codex, every, now);
                 }
-                self.fail(Source::Codex, Cause::from(&error));
+                self.fail(Source::Codex, &Failure::of(&error));
             }
         }
     }
@@ -778,6 +785,7 @@ impl Worker {
         self.github = answer.client;
         match answer.outcome {
             Ok(snapshot) => {
+                self.incidents.worked(name_of(Source::GitHub));
                 self.scheduler
                     .set_interval(Job::GitHub, GITHUB_EVERY, SystemClock.now());
                 let reading = Reading::new(snapshot, answer.asked_at);
@@ -788,7 +796,8 @@ impl Worker {
                 self.save_cache();
                 self.outbox.send(Update::GitHub(reading));
             }
-            Err(cause) => {
+            Err(failure) => {
+                let cause = failure.cause;
                 let every = match cause {
                     Cause::NotInstalled => MISSING_TOOL_EVERY,
                     Cause::Offline | Cause::Unreachable => GITHUB_RETRY_OFFLINE,
@@ -800,7 +809,7 @@ impl Worker {
                     self.forget_github();
                 }
                 self.github_failure = Some(cause);
-                self.fail(Source::GitHub, cause);
+                self.fail(Source::GitHub, &failure);
                 self.check_github_account();
             }
         }
@@ -824,18 +833,19 @@ impl Worker {
         let now = SystemClock.now();
         match answer.outcome {
             Ok(snapshot) => {
+                self.incidents.worked(name_of(Source::GitLab));
                 self.scheduler.set_interval(Job::GitLab, GITLAB_EVERY, now);
                 let reading = Reading::new(snapshot, answer.asked_at);
                 self.outbox.send(Update::GitLab(reading));
             }
-            Err(cause) => {
-                let every = match cause {
+            Err(failure) => {
+                let every = match failure.cause {
                     Cause::NotInstalled => MISSING_TOOL_EVERY,
                     Cause::Unreachable => GITLAB_RETRY_OFFLINE,
                     _ => GITLAB_EVERY,
                 };
                 self.scheduler.reschedule(Job::GitLab, every, now);
-                self.fail(Source::GitLab, cause);
+                self.fail(Source::GitLab, &failure);
             }
         }
     }
@@ -893,8 +903,16 @@ impl Worker {
                     .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
                 let limits = claude_usage::usage_limits(&report, now);
                 if limits.is_empty() {
-                    self.fail(Source::Claude, Cause::NoLimits);
+                    let detail = "answered without limits".to_owned();
+                    self.fail(
+                        Source::Claude,
+                        &Failure {
+                            cause: Cause::NoLimits,
+                            detail,
+                        },
+                    );
                 } else {
+                    self.incidents.worked(name_of(Source::Claude));
                     self.offer_claude(Reading::new(limits, now));
                 }
             }
@@ -911,7 +929,7 @@ impl Worker {
                             .reschedule(Job::ClaudeUsage, self.claude_usage_every(), now);
                     }
                 }
-                self.fail(Source::Claude, Cause::from(&error));
+                self.fail(Source::Claude, &Failure::of(&error));
             }
         }
     }
@@ -926,7 +944,19 @@ impl Worker {
         }
     }
 
-    fn fail(&self, source: Source, cause: Cause) {
+    fn fail(&mut self, source: Source, failure: &Failure) {
+        self.log(source, failure);
+        self.show_failure(source, failure.cause);
+    }
+
+    /// Nobody uses every service, so a missing program is not an error.
+    fn log(&mut self, source: Source, failure: &Failure) {
+        if failure.cause != Cause::NotInstalled {
+            self.incidents.failed(name_of(source), &failure.detail);
+        }
+    }
+
+    fn show_failure(&self, source: Source, cause: Cause) {
         self.outbox.send(Update::Failed(source, cause));
     }
 
@@ -941,8 +971,11 @@ impl Worker {
         }
     }
 
-    fn save_cache(&self) {
-        let _saved = self.cache.save(&self.cache_path());
+    fn save_cache(&mut self) {
+        match self.cache.save(&self.cache_path()) {
+            Ok(()) => self.incidents.worked(CACHE),
+            Err(error) => self.incidents.failed(CACHE, error),
+        }
     }
 
     fn cache_path(&self) -> PathBuf {
@@ -956,17 +989,19 @@ fn ask_github(
     asked_at: Timestamp,
     known: Option<(String, String)>,
 ) -> GitHubAnswer {
-    let client = client.or_else(|| {
-        WinHttpTransport::new()
-            .ok()
-            .map(|transport| GitHubClient::new(transport, GhCli))
-    });
-    let outcome = client.as_ref().map_or(Err(Cause::Unreachable), |client| {
-        client
+    let client = client.map_or_else(
+        || WinHttpTransport::new().map(|transport| GitHubClient::new(transport, GhCli)),
+        Ok,
+    );
+    let outcome = match &client {
+        Ok(client) => client
             .fetch(asked_at, calendar_date(asked_at))
-            .map(|fetched| fetched.snapshot)
-            .map_err(|error: FetchError| Cause::from(&error))
-    });
+            .map_err(|error| Failure::of(&error)),
+        Err(error) => Err(Failure {
+            cause: Cause::Unreachable,
+            detail: error.to_string(),
+        }),
+    };
     let account = outcome.as_ref().ok().and_then(|snapshot| {
         known
             .filter(|(login, _)| *login == snapshot.login)
@@ -974,7 +1009,7 @@ fn ask_github(
             .or_else(|| GhCli.account())
     });
     GitHubAnswer {
-        client,
+        client: client.ok(),
         asked_at,
         outcome,
         account,
@@ -985,11 +1020,20 @@ fn ask_gitlab(client: Option<GitLabClient<GlabCli>>, asked_at: Timestamp) -> Git
     let mut client = client.unwrap_or_else(|| GitLabClient::new(GlabCli));
     let outcome = client
         .fetch(asked_at, calendar_date)
-        .map_err(|error| Cause::from(&error));
+        .map_err(|error| Failure::of(&error));
     GitLabAnswer {
         client,
         asked_at,
         outcome,
+    }
+}
+
+const fn name_of(source: Source) -> &'static str {
+    match source {
+        Source::Codex => "Codex",
+        Source::Claude => "Claude",
+        Source::GitHub => "GitHub",
+        Source::GitLab => "GitLab",
     }
 }
 
@@ -1087,11 +1131,18 @@ mod tests {
         Cache::load(&worker.cache_path())
     }
 
+    fn failure(cause: Cause) -> Failure {
+        Failure {
+            cause,
+            detail: format!("{cause:?}"),
+        }
+    }
+
     fn github_failed(cause: Cause) -> GitHubAnswer {
         GitHubAnswer {
             client: None,
             asked_at: at(NOW),
-            outcome: Err(cause),
+            outcome: Err(failure(cause)),
             account: None,
         }
     }
@@ -1118,6 +1169,28 @@ mod tests {
         worker.save_cache();
         assert!(matches!(inbox.try_recv(), Ok(Update::GitLab(_))));
         assert_eq!(std::fs::read(worker.cache_path()).expect("saved"), before);
+        let _removed = std::fs::remove_dir_all(&worker.folder);
+    }
+
+    #[test]
+    fn a_failure_goes_to_the_log_once_and_a_missing_program_never() {
+        let (mut worker, _inbox) = worker("incidents", &Cache::default());
+        for cause in [Cause::NotInstalled, Cause::Refused, Cause::Refused] {
+            worker.gitlab_answered(GitLabAnswer {
+                client: GitLabClient::new(GlabCli),
+                asked_at: at(NOW),
+                outcome: Err(failure(cause)),
+            });
+        }
+        worker.gitlab_answered(GitLabAnswer {
+            client: GitLabClient::new(GlabCli),
+            asked_at: at(NOW),
+            outcome: Ok(crate::gitlab_view::tests::gitlab().value),
+        });
+        assert_eq!(
+            crate::error_log::tests::logged(&worker.folder),
+            ["GitLab: Refused", "GitLab: works again"]
+        );
         let _removed = std::fs::remove_dir_all(&worker.folder);
     }
 

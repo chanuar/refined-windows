@@ -26,6 +26,7 @@ mod do_not_disturb;
 mod dock_loader;
 mod dock_scenes;
 mod durable_file;
+mod error_log;
 mod failure;
 mod file_search;
 mod format;
@@ -103,6 +104,7 @@ use crate::connections::Connections;
 use crate::data_thread::{DataThread, Demand};
 use crate::do_not_disturb::DoNotDisturb;
 use crate::dock_loader::DockLoader;
+use crate::error_log::{ErrorLog, Incidents};
 use crate::language::{Language, Locale};
 use crate::media::MediaWatcher;
 use crate::notifications::NotificationWatcher;
@@ -123,6 +125,7 @@ const OTHER_INSTANCE_WAIT: Duration = Duration::from_secs(4);
 const OTHER_INSTANCE_RETRY: Duration = Duration::from_millis(100);
 
 fn main() -> ExitCode {
+    error_log::log_panics();
     let mut arguments = std::env::args().skip(1);
     match (arguments.next().as_deref(), arguments.next().as_deref()) {
         (None, _) => run(),
@@ -157,6 +160,9 @@ fn run_alone(_instance: &SingleInstance) -> ExitCode {
     let started = start();
     if let Err(error) = &started {
         refined_windows_shell::restore_windows_taskbar();
+        if let Ok(log) = ErrorLog::of_this_user() {
+            log.write("Start", error);
+        }
         warn_about_start(&error.to_string());
     }
     exit_code(started.is_ok())
@@ -203,8 +209,24 @@ fn redraws_dock(notifier: &Arc<OnceLock<Notifier>>) -> impl Fn() + Clone + Send 
     }
 }
 
+fn starts<W: Clone, T>(wake: W, start: impl Fn(W) -> Option<T>) -> impl Fn() -> Option<T> {
+    move || start(wake.clone())
+}
+
+fn starts_media(
+    log: ErrorLog,
+    wake: impl Fn() + Clone + Send + Sync + 'static,
+) -> impl Fn() -> Option<MediaWatcher> {
+    move || {
+        MediaWatcher::start(wake.clone())
+            .inspect_err(|error| log.write_aside("Media", error.code()))
+            .ok()
+    }
+}
+
 fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
+    let log = ErrorLog::in_folder(&folder);
     let settings_path = folder.join(Settings::FILE_NAME);
     let Loaded {
         mut settings,
@@ -226,7 +248,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         refined_windows_shell::restore_windows_taskbar();
     }
     let (report, reports) = mpsc::channel();
-    let store = SettingsStore::start(settings_path, {
+    let store = SettingsStore::start(settings_path, log.clone(), autostart::apply, {
         let wake = wakes(&wake_when_ready);
         move |outcome| {
             let _sent = report.send(outcome);
@@ -237,34 +259,29 @@ fn start() -> Result<(), Box<dyn Error>> {
     let hotkey = settings.hotkey();
     let alerts_path = folder.join(usage_alerts::FILE_NAME);
     let timings_path = std::env::var_os(TIMINGS_VARIABLE).map(|_| folder.join(TIMINGS_FILE));
-    let start_media = {
-        let wake = wakes(&wake_when_ready);
-        move || MediaWatcher::start(wake.clone()).ok()
-    };
+    let start_media = starts_media(log.clone(), wakes(&wake_when_ready));
     let dock_loader = DockLoader::start(redraws_dock(&wake_when_ready));
-    let start_notifications = {
-        let wake = wakes(&wake_when_ready);
-        move || NotificationWatcher::start(wake.clone())
-    };
-    let start_do_not_disturb = {
-        let wake = wakes(&wake_when_ready);
-        move || DoNotDisturb::start(wake.clone())
-    };
+    let start_notifications = starts(wakes(&wake_when_ready), NotificationWatcher::start);
+    let start_do_not_disturb = starts(wakes(&wake_when_ready), DoNotDisturb::start);
     let start_taskbar_reader = {
         let wake = redraws_dock(&wake_when_ready);
-        move || TaskbarReader::start(wake.clone())
+        let log = log.clone();
+        move || TaskbarReader::start(Incidents::new(log.clone()), wake.clone())
     };
     let start_sound = {
         let wake = wakes(&wake_when_ready);
-        move || SoundMixer::start(wake.clone())
+        let log = log.clone();
+        move || SoundMixer::start(Incidents::new(log.clone()), wake.clone())
     };
     let start_connections = {
         let wake = wakes(&wake_when_ready);
-        move || Connections::start(wake.clone())
+        let log = log.clone();
+        move || Connections::start(Incidents::new(log.clone()), wake.clone())
     };
     let start_loader = {
         let wake = wakes(&wake_when_ready);
-        move || StartLoader::start(wake.clone())
+        let log = log.clone();
+        move || StartLoader::start(&log, wake.clone())
     };
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);

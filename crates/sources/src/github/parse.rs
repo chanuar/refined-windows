@@ -5,6 +5,8 @@ use serde_json::Value;
 
 use refined_windows_core::time::Timestamp;
 
+use crate::unreadable::why_unreadable;
+
 use super::date::{CalendarDate, parse_iso_date_time_utc};
 use super::model::{
     ActionsSummary, BranchChecks, CheckState, ContributionCalendar, ContributionDay,
@@ -78,7 +80,7 @@ pub fn parse_response(body: &[u8], runs_from: Timestamp) -> Result<GitHubSnapsho
 
 fn malformed(error: &serde_json::Error) -> ParseError {
     ParseError::Malformed {
-        reason: error.to_string(),
+        reason: why_unreadable(error),
     }
 }
 

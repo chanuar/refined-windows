@@ -3,6 +3,7 @@ use refined_windows_sources::claude::ClaudeError;
 use refined_windows_sources::codex::CodexError;
 use refined_windows_sources::github::{FetchError, ParseError, TokenError};
 use refined_windows_sources::gitlab::GitLabError;
+use refined_windows_sources::why_unreadable;
 
 use crate::language::Locale;
 
@@ -161,6 +162,112 @@ impl Cause {
     }
 }
 
+/// A cause for the user and the detail that goes to the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub(crate) cause: Cause,
+    pub(crate) detail: String,
+}
+
+impl Failure {
+    pub(crate) fn of<E: Loggable>(error: &E) -> Self
+    where
+        for<'a> Cause: From<&'a E>,
+    {
+        Self {
+            cause: Cause::from(error),
+            detail: error.for_the_log(),
+        }
+    }
+}
+
+/// The messages of these errors can quote what a service said, and the log is there to be shared.
+pub(crate) trait Loggable {
+    fn for_the_log(&self) -> String;
+}
+
+impl Loggable for GitLabError {
+    fn for_the_log(&self) -> String {
+        match self {
+            Self::NotInstalled => "glab was not found".to_owned(),
+            Self::CouldNotRun(error) => format!("glab could not be run: {error}"),
+            Self::TimedOut(limit) => format!("no answer in {} seconds", limit.as_secs()),
+            Self::NotSignedIn => "not signed in".to_owned(),
+            Self::Unreachable => "could not be reached".to_owned(),
+            Self::RateLimited => "too many requests".to_owned(),
+            Self::Refused => "refused the request".to_owned(),
+            Self::Malformed => "the answer could not be read".to_owned(),
+        }
+    }
+}
+
+impl Loggable for CodexError {
+    fn for_the_log(&self) -> String {
+        match self {
+            Self::NotInstalled => "codex was not found".to_owned(),
+            Self::NotSignedIn => "not signed in".to_owned(),
+            Self::Spawn(error) => format!("codex could not be run: {error}"),
+            Self::Pipe(error) => format!("the connection was lost: {error}"),
+            Self::MalformedMessage(error) => {
+                format!("the answer could not be read: {}", why_unreadable(error))
+            }
+            Self::Server { code, .. } => format!("refused the request with error {code}"),
+            Self::MissingResult => "answered without limits".to_owned(),
+            Self::ClosedEarly => "closed before answering".to_owned(),
+            Self::TimedOut(limit) => format!("no answer in {} seconds", limit.as_secs()),
+            Self::NoSessionFile => "there are no session files".to_owned(),
+            Self::SessionRead(error) => format!("the session file could not be read: {error}"),
+            Self::NoLimitsInSession => "the session file has no limits".to_owned(),
+        }
+    }
+}
+
+impl Loggable for ClaudeError {
+    fn for_the_log(&self) -> String {
+        match self {
+            Self::CliNotFound => "claude was not found".to_owned(),
+            Self::CliSpawn(error) => format!("claude could not be run: {error}"),
+            Self::CliOutput(error) => format!("the connection was lost: {error}"),
+            Self::CliTimedOut(limit) => format!("no answer in {} seconds", limit.as_secs()),
+            Self::MalformedStatusLine(error) | Self::MalformedUsageOutput(error) => {
+                format!("the answer could not be read: {}", why_unreadable(error))
+            }
+            Self::WriteRecord(error) => format!("the limits could not be saved: {error}"),
+            Self::UsageNotLocal => "/usage reached a model, so it is not asked again".to_owned(),
+        }
+    }
+}
+
+impl Loggable for FetchError {
+    fn for_the_log(&self) -> String {
+        match self {
+            Self::Token(TokenError::GhNotInstalled) => "gh was not found".to_owned(),
+            Self::Token(TokenError::NotLoggedIn) => "not signed in".to_owned(),
+            Self::Token(TokenError::CouldNotRunGh(error)) => {
+                format!("gh could not be run: {error}")
+            }
+            Self::Token(TokenError::TimedOut(limit)) => {
+                format!("no answer from gh in {} seconds", limit.as_secs())
+            }
+            Self::Transport(error) => error.to_string(),
+            Self::Unauthorized => "HTTP status 401".to_owned(),
+            Self::RateLimited => "too many requests".to_owned(),
+            Self::HttpStatus(status) => format!("HTTP status {status}"),
+            Self::Response(ParseError::GraphQl { errors }) => {
+                let kinds: Vec<&str> = errors
+                    .iter()
+                    .map(|error| error.kind.as_deref().unwrap_or("no type"))
+                    .collect();
+                format!("refused the request ({})", kinds.join(", "))
+            }
+            Self::Response(ParseError::Malformed { reason }) => {
+                format!("the answer could not be read: {reason}")
+            }
+            Self::Response(ParseError::MissingData) => "answered without data".to_owned(),
+        }
+    }
+}
+
 impl From<&GitLabError> for Cause {
     fn from(error: &GitLabError) -> Self {
         match error {
@@ -219,7 +326,7 @@ impl From<&FetchError> for Cause {
             FetchError::Token(TokenError::TimedOut(_)) => Self::NoAnswer,
             FetchError::Transport(error) if error.is_offline() => Self::Offline,
             FetchError::Transport(_) => Self::Unreachable,
-            FetchError::RateLimited { .. } => Self::RateLimited,
+            FetchError::RateLimited => Self::RateLimited,
             FetchError::HttpStatus(_) | FetchError::Response(ParseError::GraphQl { .. }) => {
                 Self::Refused
             }
@@ -232,7 +339,7 @@ impl From<&FetchError> for Cause {
 
 #[cfg(test)]
 mod tests {
-    use refined_windows_sources::github::TransportError;
+    use refined_windows_sources::github::{GraphQlError, TransportError};
 
     use super::*;
     use crate::language::tests::SPANISH;
@@ -248,6 +355,22 @@ mod tests {
             "inicia sesión con gh auth login"
         );
         assert_eq!(offline.text(Source::GitHub, SPANISH), "sin conexión");
+    }
+
+    #[test]
+    fn the_log_never_quotes_what_a_service_said() {
+        let github = FetchError::Response(ParseError::GraphQl {
+            errors: vec![GraphQlError {
+                kind: Some("FORBIDDEN".to_owned()),
+                message: "private-org/secret-project".to_owned(),
+            }],
+        });
+        assert_eq!(github.for_the_log(), "refused the request (FORBIDDEN)");
+        let codex = CodexError::Server {
+            code: -32600,
+            message: "ana@example.com".to_owned(),
+        };
+        assert_eq!(codex.for_the_log(), "refused the request with error -32600");
     }
 
     #[test]
