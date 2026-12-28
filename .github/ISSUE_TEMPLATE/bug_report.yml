@@ -50,4 +50,4 @@ body:
     id: extra
     attributes:
       label: Screenshots or logs
-      description: Remove any personal information before attaching.
+      description: If something failed, paste the last lines of `%LOCALAPPDATA%\Refined Windows\errors.log`. Remove any personal information from screenshots before attaching.

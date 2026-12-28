@@ -62,7 +62,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - GitLab is only asked through `glab api`, never with its token: its sessions renew with tokens that work once, so two programs renewing them would sign the user out. Never run `glab auth status --show-token` or read its configuration.
 - What GitLab answers can belong to a company, so it stays in memory: never in the cache or a log.
 - `glab` runs in the folder of Windows, because inside a repository it would pick the site of that repository. With several sites signed in, the one of a company goes before GitLab.com. While it does not answer, GitLab.com is shown and `glab auth status` is asked again with each reading.
-- The site of a company can be years old. The calendar and the pipelines are asked for apart, and what it refuses is left out: without `contributionCalendar` (GitLab 19.5) the events of a year are counted once and then only the new ones.
+- The site of a company can be years old. The calendar and the pipelines are asked for apart, and what it refuses is left out: without `contributionCalendar` (GitLab 19.5) the events of a year are counted once and then only the new ones. Any other error of the calendar is taken as passing: it is asked for again with the next readings, three times at most, and then the events are counted.
 - Each call to `glab` starts a program and takes a request from the site, so keep them few: after the first reading, two every 15 minutes, and three when there are new events (the calendar is only asked for again then, or on a new day). Opening the panel asks again only when its data is over a minute old. `glab` is not asked while the bar is covered.
 - A branch fails when its newest pipeline failed, by number and not by date, because an older one can end later. Canceled and skipped ones do not count.
 - A page of events can be shorter than asked for and not be the last one. Only an empty page, or one that reaches the events already read, ends the list.
@@ -72,6 +72,12 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - Every text the user reads or hears exists in Spanish and English: `Locale::pick` takes both, so a missing one does not compile. Dates, numbers and times go through `format`.
 - Every hit area needs a spoken name: its own text, or a label when it only has an icon.
 - What a list scrolls out of view keeps a hit area without height, so the keyboard and screen readers reach it and the list scrolls to it.
+
+## Contracts: settings and the error log
+
+- `settings.toml` keeps each setting on one line. The lines this version does not know are written back as they are, so an older version does not lose the settings of a newer one.
+- `errors.log` is made to be pasted in public reports. It only takes the part that failed and a code or a kind of error: never what a service answered, what the user typed, or the name of an app, a network, a device, a file or an account. Go through `Loggable` for the errors of `sources` and `net`.
+- A failure that repeats is written once, and again when it ends (`Incidents`). Services take their log from `main`, so tests never write to the real one. The UI thread uses `write_aside`.
 
 ## Contracts: visibility and motion
 
@@ -86,6 +92,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 ## Contracts: Windows taskbar and tray
 
 - The Windows taskbar always comes back. The `guard` process shows it when the app ends or when its UI thread misses four probes in a row, and asks the app to hide it again once it answers.
+- Hiding the Windows taskbar waits for Explorer, so it is not hidden while Explorer hangs. The check of every 10 seconds tries again.
 - The app marks its control window (user data 1) only while it replaces the taskbar; without the mark the guard does nothing.
 - `launch-guard` starts the guard and ends, so ending the app's process tree does not reach it.
 - Tray icons and unread counts are read from the hidden Windows taskbar with UI Automation, only while the own taskbar is shown. Only counts are drawn; an app that shows a mark without a number gets none.
@@ -100,6 +107,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - When its loader is not running, the button and the key open the one of Windows.
 - What the user types and the files found are kept in memory only while it is open. The recent files stay in memory while their setting is on, so the menu opens complete. None of it is written or logged.
 - File search asks the index of Windows with letters and digits only, so the text cannot change the query.
+- The clipboard is read on its own thread, because the program that copied the text may take any time to give it.
 - Its pins are imported once, with `Export-StartLayout`, and never written to Windows.
 - While a menu is open, a right click on another app opens that one and anything else outside it only closes it.
 - Its power commands never force apps to close.
