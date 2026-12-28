@@ -36,14 +36,18 @@ impl TokenSource for GhCli {
 }
 
 fn account_printed_by(command: Command, timeout: Duration) -> Option<String> {
-    let Captured { bytes, succeeded } = capture_output(command, timeout).ok()?;
+    let Captured {
+        bytes, succeeded, ..
+    } = capture_output(command, timeout).ok()?;
     let printed = String::from_utf8(bytes).ok()?;
     let account = printed.trim();
     (succeeded && !account.is_empty()).then(|| account.to_owned())
 }
 
 fn token_printed_by(command: Command, timeout: Duration) -> Result<Token, TokenError> {
-    let Captured { bytes, succeeded } = capture_output(command, timeout).map_err(token_error)?;
+    let Captured {
+        bytes, succeeded, ..
+    } = capture_output(command, timeout).map_err(token_error)?;
     if !succeeded {
         return Err(TokenError::NotLoggedIn);
     }

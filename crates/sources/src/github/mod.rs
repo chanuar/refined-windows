@@ -12,6 +12,7 @@ pub use client::{
     TransportError,
 };
 pub use date::CalendarDate;
+pub(crate) use date::{iso_date_time_utc, parse_iso_date_time_utc};
 #[cfg(windows)]
 pub use gh_cli::GhCli;
 pub use model::{
