@@ -472,7 +472,12 @@ impl<F: Fn()> Worker<F> {
                     read = true;
                 }
                 Request::Pair(device) => {
+                    let is_pairing = |pairing: &Pairing| pairing.device.id == device;
+                    if self.pairing.as_ref().is_some_and(is_pairing) {
+                        continue;
+                    }
                     self.reading.pairing = None;
+                    self.pairing = None;
                     self.pairing = self.finder.as_ref().and_then(|finder| finder.pair(&device));
                     read = true;
                 }
@@ -497,6 +502,9 @@ impl<F: Fn()> Worker<F> {
         }
         if read {
             self.read_connections();
+        } else if self.watching.is_none() {
+            self.read_networks();
+            self.read_new_devices();
         }
         self.publish(applied);
         if opened || (self.watching.is_some() && self.screens.have_changed()) {
@@ -646,7 +654,9 @@ impl<F: Fn()> Worker<F> {
                 Some(ConnectionsView::Wifi | ConnectionsView::Network)
             );
         if !in_use || self.reading.wifi_on != Some(true) {
-            self.join = None;
+            if self.join.take().is_some() {
+                self.reading.join = None;
+            }
             self.wifi = None;
             self.scanned_at = None;
             self.searching_since = None;
@@ -729,6 +739,7 @@ fn without_repeated_levels(batch: Vec<Numbered>) -> Vec<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::radios::DeviceKind;
     use crate::wifi::tests::network;
 
     fn connections(reading: ConnectionsReading) -> (Connections, Receiver<Numbered>) {
@@ -763,6 +774,26 @@ mod tests {
         );
         lock(&connections.published).applied = 1;
         assert_eq!(connections.reading().wifi_on, Some(false));
+    }
+
+    #[test]
+    fn closing_the_panel_ends_the_search_for_new_devices() {
+        let shared = Arc::new(Mutex::new(Published {
+            applied: 0,
+            reading: Arc::new(reading()),
+        }));
+        let mut worker = Worker::new(shared, || {});
+        worker.watching = Some(ConnectionsView::NewDevices);
+        worker.reading.new_devices = vec![NewDevice {
+            id: "one".to_owned(),
+            name: "Headphones".to_owned(),
+            kind: DeviceKind::Headphones,
+        }];
+        worker.answer(vec![Numbered {
+            number: 1,
+            request: Request::Watch(None),
+        }]);
+        assert_eq!(worker.reading.new_devices, []);
     }
 
     #[test]
@@ -811,7 +842,7 @@ mod tests {
         let headphones = PairedDevice {
             address: 7,
             name: "Buds".to_owned(),
-            kind: radios::DeviceKind::Headphones,
+            kind: DeviceKind::Headphones,
             connected: false,
             link: Some(Link::Available),
         };
