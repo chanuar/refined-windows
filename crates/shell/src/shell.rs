@@ -176,7 +176,7 @@ const SHELL_REDRAW: usize = 6;
 const SHELL_RUDE_APP_ACTIVATED: usize = 0x8004;
 const SHELL_FLASH: usize = 0x8006;
 const MIN_TICK_MS: u32 = 250;
-const TICKS_PER_DOCK_CHECK: u32 = 5;
+const TICKS_PER_FULL_CHECK: u32 = 5;
 const MAIN_DOCK: usize = 0;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 const HOTKEY_ID_I32: i32 = 1;
@@ -227,7 +227,7 @@ struct State {
     dock_hooks: Vec<EventHook>,
     shell_hook_message: u32,
     fullscreen: bool,
-    ticks_since_dock_check: u32,
+    ticks_since_full_check: u32,
     presenter: Box<dyn Presenter>,
     panel: Option<PanelWindow>,
     closing_panel: Option<PanelWindow>,
@@ -291,27 +291,29 @@ impl State {
         }
     }
 
-    fn dock_check_due(&mut self) -> bool {
-        if self.fullscreen || self.band_window.is_none() {
+    /// Windows does not tell every change of its windows, so now and then all is looked at again.
+    fn full_check_due(&mut self) -> bool {
+        self.ticks_since_full_check += 1;
+        if self.ticks_since_full_check < TICKS_PER_FULL_CHECK {
             return false;
         }
-        self.ticks_since_dock_check += 1;
-        if self.ticks_since_dock_check < TICKS_PER_DOCK_CHECK {
-            return false;
-        }
-        self.ticks_since_dock_check = 0;
+        self.ticks_since_full_check = 0;
         true
     }
 
     fn tick(&mut self) {
-        if self.dock_check_due() && self.presenter.dock_outdated() {
-            self.refresh_dock();
-        }
         if self.fullscreen {
             self.follow_own_taskbar();
             self.refresh_status();
         } else {
+            if self.full_check_due() {
+                if self.band_window.is_some() && self.presenter.dock_outdated() {
+                    self.refresh_dock();
+                }
+                self.relayout();
+            }
             self.wake();
+            self.refresh_fullscreen();
         }
         self.schedule_tick();
     }
@@ -944,7 +946,7 @@ impl State {
                 let flashes = unchanged && !is_foreground(handle);
                 if flashes {
                     self.mark_flashing(window);
-                } else if self.preview.is_none() {
+                } else if self.preview_anchor().is_none() {
                     return;
                 }
             }
@@ -1089,16 +1091,24 @@ impl State {
         self.show_new_cards();
     }
 
+    /// Says whether a pill needs another place.
     fn refresh_views(&mut self) -> bool {
         let mut pills = Pills::new(&mut self.views, self.glass.text());
         self.presenter.refresh(&mut pills);
         let changed = pills.into_changed();
-        for &index in &changed {
+        let mut moves = false;
+        for index in changed {
             if let (Some(pill), Some(view)) = (self.pills.get_mut(index), self.views.get(index)) {
-                pill.set_view(view.as_ref());
+                let stays = view
+                    .as_ref()
+                    .is_some_and(|view| pill.redraw_in_place(&self.glass, view));
+                if !stays {
+                    pill.set_view(view.as_ref());
+                    moves = true;
+                }
             }
         }
-        !changed.is_empty()
+        moves
     }
 
     fn refresh_color_mode(&mut self) -> bool {
@@ -1743,8 +1753,10 @@ impl State {
         self.reset_autohide();
         self.pills.clear();
         self.stop_watching_windows();
+        self.hide_preview();
         self.preview = None;
         self.hover_point = None;
+        self.dismissed_from = None;
         self.status = None;
         self.status_view = None;
         self.islands_hook = None;
@@ -1753,10 +1765,8 @@ impl State {
         self.dock_view = None;
         self.taskbar_show_hook = None;
         self.hidden_taskbar = None;
-        self.hide_preview();
         self.secondaries.clear();
         mark_taskbar_replaced(self.control, false);
-        self.dismissed_from = None;
         self.band_window = None;
         self.appbar = None;
         self.appbar = Appbar::register(self.control);
@@ -1931,7 +1941,7 @@ impl Shell {
             dock_hooks: Vec::new(),
             shell_hook_message,
             fullscreen: false,
-            ticks_since_dock_check: 0,
+            ticks_since_full_check: 0,
             presenter,
             panel: None,
             closing_panel: None,
