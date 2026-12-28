@@ -10,7 +10,8 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const EXIT_GRACE: Duration = Duration::from_secs(2);
-const OUTPUT_LIMIT: u64 = 1024 * 1024;
+/// A page of GitLab events carries the whole text of each comment.
+const OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
 
 static CHILDREN: Children = Children::new();
 static TREE_OF: OnceLock<TreeOf> = OnceLock::new();
