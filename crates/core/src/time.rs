@@ -43,15 +43,6 @@ impl Clock for SystemClock {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct FixedClock(pub Timestamp);
-
-impl Clock for FixedClock {
-    fn now(&self) -> Timestamp {
-        self.0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,11 +83,5 @@ mod tests {
     fn system_clock_is_after_2026() {
         let start_of_2026 = Timestamp::from_unix_seconds(1_767_225_600);
         assert!(SystemClock.now() > start_of_2026);
-    }
-
-    #[test]
-    fn fixed_clock_returns_its_time() {
-        let moment = Timestamp::from_unix_seconds(42);
-        assert_eq!(FixedClock(moment).now(), moment);
     }
 }
