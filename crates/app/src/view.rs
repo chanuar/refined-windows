@@ -24,6 +24,7 @@ use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_shell::{PillView, Pills, Presenter, WindowNames};
 
 use crate::account_view::{AccountView, long_label, short_label};
+use crate::app_updates::{self, AppUpdates};
 use crate::card_scenes::{accessible_name, card_scene};
 use crate::clock_panel::ClockPanelState;
 use crate::clock_scenes::{ClockPanel, Notices, clock_panel};
@@ -43,7 +44,7 @@ use crate::notifications::{self, NotificationWatcher};
 use crate::on_demand::OnDemand;
 use crate::power;
 use crate::settings::Settings;
-use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, settings_panel};
+use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, VersionRows, settings_panel};
 use crate::settings_store::SaveReport;
 use crate::sound::SoundMixer;
 use crate::sound_scenes::sound_panel;
@@ -130,6 +131,7 @@ struct OwnTaskbar {
 pub(crate) struct AppPresenter<C> {
     inbox: Receiver<Update>,
     view: AccountView,
+    updates: AppUpdates,
     clock: C,
     settings: Settings,
     saver: Sender<Settings>,
@@ -179,6 +181,7 @@ impl<C: Clock> AppPresenter<C> {
         Self {
             inbox,
             view: AccountView::default(),
+            updates: AppUpdates::default(),
             clock,
             settings,
             saver,
@@ -243,6 +246,7 @@ impl<C: Clock> AppPresenter<C> {
                 self.shows(GITHUB_PILL),
                 self.shows(GITLAB_PILL),
             );
+            demand.set_updates_wanted(self.settings.check_for_updates);
         }
     }
 
@@ -432,6 +436,12 @@ impl<C: Clock> AppPresenter<C> {
                 self.start_menu.set_recent_wanted(
                     self.settings.show_recent_files && self.settings.own_taskbar,
                 );
+            }
+            Preference::CheckForUpdates => {
+                self.settings.check_for_updates = !self.settings.check_for_updates;
+                if self.settings.check_for_updates {
+                    self.updates.asked();
+                }
             }
             Preference::Language => self.settings.language = self.settings.language.next(),
             Preference::ShowPill(pill) => {
@@ -702,6 +712,39 @@ impl<C: Clock> AppPresenter<C> {
         }
     }
 
+    fn check_for_updates(&mut self) {
+        if let Some(demand) = &self.demand {
+            self.updates.asked();
+            demand.ask_for_release();
+        }
+    }
+
+    fn take_updates(&mut self) {
+        for update in self.inbox.try_iter() {
+            let Update::Release(answer) = update else {
+                self.view.apply(update);
+                continue;
+            };
+            if let Some(version) = self.updates.answered(answer)
+                && let Some(sender) = &self.alert_sender
+            {
+                let (title, body) = app_updates::announcement(
+                    version,
+                    self.windows_locale.with(self.settings.language),
+                );
+                sender.tell(title, body);
+            }
+        }
+    }
+
+    fn version_rows(&self) -> VersionRows {
+        VersionRows {
+            newer: self.updates.newer(),
+            note: self.updates.note(self.clock.now(), self.locale()),
+            failed: self.updates.failed(),
+        }
+    }
+
     fn warn_about_hotkey(&self, hotkey: Hotkey) {
         if let Some(sender) = &self.alert_sender {
             let locale = self.locale();
@@ -842,6 +885,8 @@ impl<C: Clock> AppPresenter<C> {
             count_notifications: self.settings.count_notifications,
             windows_key_opens_start: self.settings.windows_key_opens_start,
             show_recent_files: self.settings.show_recent_files,
+            check_for_updates: self.settings.check_for_updates,
+            version: self.version_rows(),
             notifications_denied: self
                 .notifications
                 .running
@@ -887,9 +932,7 @@ fn with_later_pins(
 
 impl<C: Clock> Presenter for AppPresenter<C> {
     fn refresh(&mut self, pills: &mut Pills<'_>) {
-        for update in self.inbox.try_iter() {
-            self.view.apply(update);
-        }
+        self.take_updates();
         self.take_save_reports();
         self.take_start_loaded();
         let now = self.clock.now();
@@ -1306,6 +1349,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 }
             }
             Action::Toggle(preference) => self.switch(*preference),
+            Action::CheckForUpdates => self.check_for_updates(),
             _ => {}
         }
     }

@@ -5,6 +5,7 @@ mod activity_panel;
 mod app_icons;
 mod app_names;
 mod app_search;
+mod app_updates;
 mod audio;
 mod autostart;
 mod bluetooth_audio;
