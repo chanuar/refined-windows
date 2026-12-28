@@ -2,6 +2,7 @@ use crate::accessibility::Label;
 use crate::clock_panel::ClockPanelCommand;
 use crate::connections::ConnectionsCommand;
 use crate::dock::DockCommand;
+use crate::grid_drag::TileGrid;
 use crate::media::{Artwork, MediaCommand};
 use crate::notifications::NotificationCommand;
 use crate::preferences::Preference;
@@ -356,6 +357,8 @@ pub struct Scene {
     pub labels: Vec<Label>,
     pub sliders: Vec<Slider>,
     pub list: Option<ScrollList>,
+    /// What can be dragged to another place.
+    pub grid: Option<TileGrid>,
     pub wave: Option<Wave>,
     /// What an open menu covers. A right click there opens another menu instead.
     pub covered: Vec<HitArea>,
@@ -377,6 +380,7 @@ impl Scene {
             labels: Vec::new(),
             sliders: Vec::new(),
             list: None,
+            grid: None,
             wave: None,
             covered: Vec::new(),
             typed: None,
@@ -447,11 +451,26 @@ impl Scene {
     }
 
     pub fn list_rows(&self) -> &[Shape] {
-        let list = self.shapes.iter().find(|shape| self.is_list(shape));
-        match list {
-            Some(Shape::Clipped { shapes, .. }) => shapes,
-            _ => &[],
-        }
+        self.list
+            .as_ref()
+            .map_or(&[], |list| self.drawn_in(list.view))
+    }
+
+    /// The grid has a view also when it fits whole and there is nothing to scroll.
+    pub fn grid_tiles(&self) -> &[Shape] {
+        self.grid
+            .as_ref()
+            .map_or(&[], |grid| self.drawn_in(grid.view))
+    }
+
+    fn drawn_in(&self, view: Area) -> &[Shape] {
+        self.shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Clipped { area, shapes } if *area == view => Some(shapes.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     /// Everything but the list.

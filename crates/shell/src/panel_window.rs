@@ -18,7 +18,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
+use refined_windows_core::dock_drag::DropSpot;
 use refined_windows_core::focus::{self, Direction, FocusStep};
+use refined_windows_core::grid_drag::GridDrag;
 use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene, Size};
@@ -39,8 +41,8 @@ use crate::pill_window::set_window_attribute;
 use crate::shell::dips_to_whole;
 use crate::stacking;
 use crate::win32::{
-    WM_MOUSELEAVE, has_capture, is_foreground, left_button_down, packed_wheel, register_class,
-    release_capture, room_above, track_leave,
+    WM_MOUSELEAVE, drag_threshold, has_capture, is_foreground, left_button_down, packed_wheel,
+    register_class, release_capture, room_above, track_leave,
 };
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
@@ -102,6 +104,17 @@ enum Held {
         grip: f32,
         moved: bool,
     },
+    /// Where it was pressed. Until the pointer moves away it can still be a click.
+    PressedTile((i32, i32)),
+    Tile(GridDrag),
+    /// It went back to its place, and the button is still down.
+    TileGivenBack,
+}
+
+pub(crate) enum TileRelease {
+    NoTile,
+    Click,
+    Dropped(Option<DropSpot>),
 }
 
 pub(crate) struct PanelWindow {
@@ -275,7 +288,24 @@ impl PanelWindow {
         self.visual.is_turning()
     }
 
+    pub(crate) const fn is_dragging_tile(&self) -> bool {
+        matches!(self.held, Some(Held::Tile(_)))
+    }
+
+    /// The tiles are on their own: one is held, or all are on the way to their places.
+    pub(crate) const fn has_loose_tiles(&self) -> bool {
+        self.visual.is_dragging()
+    }
+
     pub(crate) fn settle(&mut self, glass: &Glass) -> Result<()> {
+        if self.is_dragging_tile() {
+            return Ok(());
+        }
+        if self.visual.is_dragging() {
+            self.visual.stop_drag()?;
+            self.hovered = self.pointer.and_then(|pointer| self.hit_at(pointer));
+            return self.draw(glass);
+        }
         if self.visual.is_scrolling() {
             self.visual.stop_scroll()?;
             self.hovered = self.pointer.and_then(|pointer| self.hit_at(pointer));
@@ -331,6 +361,8 @@ impl PanelWindow {
                 grip: list.grip(point.y),
                 moved: false,
             }
+        } else if self.tile_at(point).is_some() {
+            Held::PressedTile(client)
         } else if let Action::Slide(level) = &self.scene.hit(point)?.action {
             Held::Slider(level.clone())
         } else {
@@ -350,8 +382,86 @@ impl PanelWindow {
         action
     }
 
+    fn tile_at(&self, point: Point) -> Option<GridDrag> {
+        GridDrag::press(self.scene.grid.as_ref()?, point)
+    }
+
+    pub(crate) fn drag_tile(&mut self, glass: &Glass, client: (i32, i32)) -> Result<()> {
+        if let Some(Held::PressedTile(pressed)) = self.held {
+            let threshold = drag_threshold(Dpi::new(self.anchor.dpi));
+            let moved = pressed
+                .0
+                .abs_diff(client.0)
+                .max(pressed.1.abs_diff(client.1));
+            if moved <= threshold {
+                return Ok(());
+            }
+            self.start_tile_drag(glass, pressed)?;
+        }
+        let point = self.to_scene(client);
+        let (Some(Held::Tile(drag)), Some(grid)) = (&mut self.held, &self.scene.grid) else {
+            return Ok(());
+        };
+        self.pointer = Some(client);
+        match drag.follow(grid, point) {
+            Some(corner) => self.visual.drag_to(glass, drag, corner),
+            None => Ok(()),
+        }
+    }
+
+    fn start_tile_drag(&mut self, glass: &Glass, pressed: (i32, i32)) -> Result<()> {
+        self.settle(glass)?;
+        let Some(drag) = self.tile_at(self.to_scene(pressed)) else {
+            return Ok(());
+        };
+        let Some(grid) = &self.scene.grid else {
+            return Ok(());
+        };
+        self.visual
+            .start_drag(glass, &self.scene, grid, drag.held, self.dpi)?;
+        self.held = Some(Held::Tile(drag));
+        self.hovered = None;
+        self.draw(glass)
+    }
+
+    pub(crate) fn release_tile(&mut self, glass: &Glass) -> TileRelease {
+        match self.held {
+            Some(Held::PressedTile(_)) => {
+                self.let_go();
+                TileRelease::Click
+            }
+            Some(Held::Tile(_)) => {
+                let spot = self.land_tile(glass, false);
+                release_capture(self.hwnd);
+                TileRelease::Dropped(spot)
+            }
+            Some(Held::TileGivenBack) => {
+                self.let_go();
+                TileRelease::Dropped(None)
+            }
+            _ => TileRelease::NoTile,
+        }
+    }
+
+    pub(crate) fn give_tile_back(&mut self, glass: &Glass) {
+        self.land_tile(glass, true);
+        self.held = Some(Held::TileGivenBack);
+    }
+
+    fn land_tile(&mut self, glass: &Glass, gives_back: bool) -> Option<DropSpot> {
+        let Some(Held::Tile(mut drag)) = self.held.take() else {
+            return None;
+        };
+        if gives_back {
+            drag.give_back();
+        }
+        let _landing = self.visual.land(glass, &drag);
+        drag.drop_spot(self.scene.grid.as_ref()?)
+    }
+
     fn moved_to(&self, point: Point) -> Option<Action> {
         match self.held.as_ref()? {
+            Held::PressedTile(_) | Held::Tile(_) | Held::TileGivenBack => None,
             Held::Slider(level) => {
                 let slider = self.scene.slider(level)?;
                 let percent = slider.percent_at(point.x);
@@ -374,10 +484,23 @@ impl PanelWindow {
         release_capture(self.hwnd);
     }
 
-    pub(crate) fn capture_lost(&mut self) {
+    pub(crate) fn capture_lost(&mut self, glass: &Glass) {
         if !has_capture(self.hwnd) {
+            self.land_tile(glass, true);
             self.held = None;
         }
+    }
+
+    /// The app next to the focused one, which gives it its place.
+    pub(crate) fn place_beside_focused(&self, direction: Direction) -> Option<DropSpot> {
+        let Action::Start(StartCommand::OpenApp(moved)) = self.focused_action()? else {
+            return None;
+        };
+        let onto = self.scene.grid.as_ref()?.neighbor(moved, direction)?;
+        Some(DropSpot {
+            moved: moved.clone(),
+            onto: onto.id.clone(),
+        })
     }
 
     pub(crate) fn move_focus(&mut self, glass: &Glass, step: FocusStep) {

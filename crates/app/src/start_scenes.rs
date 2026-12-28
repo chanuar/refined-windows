@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use refined_windows_core::grid_drag::{Cell, TileGrid};
 use refined_windows_core::scene::{
     Action, Area, HitArea, Point, Scene, Shape, TextMetrics, TextStyle, Weight,
 };
@@ -86,6 +87,14 @@ pub(crate) struct StartPanel<'a> {
     pub(crate) locale: Locale,
 }
 
+impl StartPanel<'_> {
+    fn shows_pins(&self) -> bool {
+        self.state.field.is_blank()
+            && self.state.view == StartView::Pinned
+            && self.state.menu.is_none()
+    }
+}
+
 pub(crate) struct DrawnStart {
     pub(crate) scene: Scene,
     pub(crate) list: ListLayout,
@@ -112,7 +121,11 @@ pub(crate) fn start_panel(
         panel,
         missing_icons: RefCell::default(),
     };
+    let first_spot = column.hits.len();
     let list = draw_list(&mut column, view, |rows| body.draw(rows));
+    let grid = panel
+        .shows_pins()
+        .then(|| pins_grid(&column.hits[first_spot..], &list, view.top));
     column.y = height - FOOTER_HEIGHT;
     draw_footer(&mut column, panel);
     column.y = height;
@@ -123,12 +136,39 @@ pub(crate) fn start_panel(
         .map_or_else(Vec::new, |menu| draw_menu(&mut column, panel, menu, height));
     let mut scene = column.into_scene(PANEL_WIDTH, 0.0);
     scene.list = list.scroll;
+    scene.grid = grid;
     scene.covered = covered;
     scene.typed = Some(panel.state.field.text().to_owned());
     DrawnStart {
         scene,
         list,
         missing_icons: body.missing_icons.into_inner(),
+    }
+}
+
+/// The hit areas are cut where the list ends, and the places are not.
+fn pins_grid(hits: &[HitArea], list: &ListLayout, top: f32) -> TileGrid {
+    let cells = hits
+        .iter()
+        .zip(&list.places)
+        .filter_map(|(hit, place)| {
+            let Action::Start(StartCommand::OpenApp(id)) = &hit.action else {
+                return None;
+            };
+            Some(Cell {
+                id: id.clone(),
+                area: Area::new(
+                    hit.area.left,
+                    top + place.top - list.scrolled,
+                    hit.area.width,
+                    place.height,
+                ),
+            })
+        })
+        .collect();
+    TileGrid {
+        view: Area::new(0.0, top, PANEL_WIDTH, list.in_view),
+        cells,
     }
 }
 
@@ -795,6 +835,33 @@ mod tests {
             .filter(|element| element.action.is_some())
             .map(|element| element.name)
             .collect()
+    }
+
+    #[test]
+    fn only_the_pins_can_be_dragged_and_only_while_they_are_in_sight() {
+        let scene = drawn(&with_recent(), 900.0, ENGLISH).scene;
+        assert_eq!(scene.list, None);
+        let grid = scene.grid.as_ref().expect("the pins");
+        let ids: Vec<&str> = grid.cells.iter().map(|cell| cell.id.as_str()).collect();
+        assert_eq!(ids, ["id.Mail", "id.Paint"]);
+        assert_eq!(grid.in_view().count(), 2);
+        assert_ne!(scene.grid_tiles(), []);
+        for state in states().iter().skip(1) {
+            assert_eq!(drawn(state, 900.0, ENGLISH).scene.grid, None);
+        }
+    }
+
+    #[test]
+    fn the_places_of_the_pins_follow_the_scroll_without_being_cut() {
+        let mut state = with_recent();
+        let before = drawn(&state, 260.0, ENGLISH);
+        state.list = before.list;
+        state.list.scrolled = 60.0;
+        let after = drawn(&state, 260.0, ENGLISH).scene;
+        let (before, after) = (before.scene.grid.expect("pins"), after.grid.expect("pins"));
+        let (first, moved) = (before.cells[0].area, after.cells[0].area);
+        assert!((first.top - moved.top - 60.0).abs() < 0.01);
+        assert!((moved.height - PIN_HEIGHT).abs() < 0.01);
     }
 
     fn with_recent() -> StartMenuState {

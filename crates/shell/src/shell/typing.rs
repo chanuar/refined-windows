@@ -65,6 +65,7 @@ impl State {
 
     pub(super) fn panel_character(&mut self, sender: WPARAM, unit: LPARAM) {
         let takes_text = self.panel.as_ref().is_some_and(|panel| panel.sent(sender))
+            && !self.is_dragging_tile()
             && (self.panel_shows(PanelContent::Start) || self.has_focused_field());
         let Ok(unit) = u16::try_from(unit.0) else {
             return;

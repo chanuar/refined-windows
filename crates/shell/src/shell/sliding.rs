@@ -1,14 +1,22 @@
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 
 use refined_windows_core::scene::Action;
+use refined_windows_core::start::StartCommand;
 
 use super::State;
 use super::dragging::LEFT_THE_WINDOW;
-use crate::panel_window::{Click, PanelWindow};
+use crate::panel_window::{Click, PanelWindow, TileRelease};
 use crate::win32::{client_point, wheel_turn};
 
 impl State {
     pub(super) fn hold_slider(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(PanelWindow::has_loose_tiles)
+        {
+            self.settle_panel();
+        }
         let action = self
             .panel_sent(sender)
             .and_then(|panel| panel.hold(client_point(lparam)));
@@ -16,10 +24,15 @@ impl State {
     }
 
     pub(super) fn drag_slider(&mut self, sender: WPARAM, lparam: LPARAM) -> bool {
-        let Some(panel) = self.panel_sent(sender).filter(|panel| panel.is_held()) else {
+        let held = |panel: &&mut PanelWindow| panel.sent(sender) && panel.is_held();
+        let Some(panel) = self.panel.as_mut().filter(held) else {
             return false;
         };
         if lparam != LEFT_THE_WINDOW {
+            if panel.drag_tile(&self.glass, client_point(lparam)).is_err() {
+                self.close_panel();
+                return true;
+            }
             let action = panel.dragged_to(client_point(lparam));
             self.perform_if_any(action);
         }
@@ -28,6 +41,23 @@ impl State {
 
     pub(super) fn release_slider(&mut self, sender: WPARAM, lparam: LPARAM) -> bool {
         let dragged = self.drag_slider(sender, lparam);
+        let release = self
+            .panel
+            .as_mut()
+            .filter(|_| dragged)
+            .map_or(TileRelease::NoTile, |panel| panel.release_tile(&self.glass));
+        match release {
+            TileRelease::NoTile => {}
+            TileRelease::Click => return false,
+            TileRelease::Dropped(spot) => {
+                if let Some(spot) = spot {
+                    self.presenter
+                        .act(&Action::Start(StartCommand::MovePin(spot)));
+                }
+                self.settle_panel_soon();
+                return true;
+            }
+        }
         if dragged {
             if let Some(panel) = self.panel.as_mut() {
                 panel.let_go();
@@ -38,12 +68,31 @@ impl State {
     }
 
     pub(super) fn slider_capture_lost(&mut self, sender: WPARAM) {
-        if let Some(panel) = self.panel_sent(sender) {
-            panel.capture_lost();
+        if let Some(panel) = self.panel.as_mut().filter(|panel| panel.sent(sender)) {
+            panel.capture_lost(&self.glass);
+            if panel.has_loose_tiles() {
+                self.settle_panel_soon();
+            }
+        }
+    }
+
+    pub(super) fn is_dragging_tile(&self) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(PanelWindow::is_dragging_tile)
+    }
+
+    pub(super) fn give_tile_back(&mut self) {
+        if let Some(panel) = self.panel.as_mut() {
+            panel.give_tile_back(&self.glass);
+            self.settle_panel_soon();
         }
     }
 
     pub(super) fn wheel_on_panel(&mut self, sender: WPARAM, turned: LPARAM) {
+        if self.is_dragging_tile() {
+            return;
+        }
         let point = client_point(turned);
         let delta = wheel_turn(turned);
         let scroll = self

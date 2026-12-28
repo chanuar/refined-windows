@@ -6,6 +6,8 @@ use std::time::Instant;
 use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
 use refined_windows_core::clock_panel::ClockPanelCommand;
 use refined_windows_core::dock::{AppId, DockCommand, DockMenu, DockPreview, DockSpace};
+use refined_windows_core::dock_drag::DropSpot;
+use refined_windows_core::dock_order::reorder;
 use refined_windows_core::media::{MediaCommand, NowPlaying};
 use refined_windows_core::slider::Level;
 use refined_windows_core::system::SystemUsage;
@@ -509,6 +511,13 @@ impl<C: Clock> AppPresenter<C> {
             StartCommand::Unpin(id) => {
                 if let Some(pins) = self.settings.start_pins.as_mut() {
                     pins.retain(|pin| pin != id);
+                    self.save_settings();
+                }
+            }
+            StartCommand::MovePin(DropSpot { moved, onto }) => {
+                if let Some(pins) = self.settings.start_pins.as_mut()
+                    && reorder(pins, moved, onto, |pin| self.start_menu.app(pin).is_some())
+                {
                     self.save_settings();
                 }
             }

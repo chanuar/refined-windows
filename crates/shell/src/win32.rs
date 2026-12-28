@@ -5,16 +5,17 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, ReleaseCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextW, IDC_ARROW,
-    LoadCursorW, MSG, RegisterClassW, TranslateMessage, WNDCLASSW, WNDPROC,
+    LoadCursorW, MSG, RegisterClassW, SM_CXDRAG, TranslateMessage, WNDCLASSW, WNDPROC,
 };
 use windows::core::{Error, PCWSTR, Result};
 
-use refined_windows_core::layout::Rect;
+use refined_windows_core::layout::{Dpi, Rect};
 
 pub(crate) fn module_instance() -> Result<HINSTANCE> {
     // SAFETY: passing no module name returns the handle of the running executable.
@@ -178,6 +179,12 @@ pub(crate) const fn rect_to_win32(rect: Rect) -> RECT {
         right: rect.right,
         bottom: rect.bottom,
     }
+}
+
+pub(crate) fn drag_threshold(dpi: Dpi) -> u32 {
+    // SAFETY: GetSystemMetricsForDpi only reads its arguments.
+    let pixels = unsafe { GetSystemMetricsForDpi(SM_CXDRAG, dpi.value()) };
+    u32::try_from(pixels).unwrap_or_default()
 }
 
 #[cfg(test)]

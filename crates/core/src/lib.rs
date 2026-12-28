@@ -14,6 +14,7 @@ pub mod focus;
 pub mod freeze;
 pub mod freshness;
 pub mod fullscreen;
+pub mod grid_drag;
 pub mod highlight;
 pub mod hotkey;
 pub mod layout;
