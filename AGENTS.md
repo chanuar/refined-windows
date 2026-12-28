@@ -1,6 +1,6 @@
 # Refined Windows
 
-Native Windows 11 app in Rust. It draws glass pills (GitHub, Codex and Claude limits, system, media) over the taskbar band, with a panel per pill, and can replace the Windows taskbar with its own. More Windows improvements may follow as optional modules, so avoid baking "bar" into names. Status: early development.
+Native Windows 11 app in Rust. It draws glass pills (GitHub, GitLab, Codex and Claude limits, system, media) over the taskbar band, with a panel per pill, and can replace the Windows taskbar with its own. More Windows improvements may follow as optional modules, so avoid baking "bar" into names. Status: early development.
 
 ## Checks before handoff
 
@@ -46,7 +46,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - No `unwrap`, `todo!` or `dbg!` outside tests. Lint exceptions use `#[expect(lint, reason = "...")]`, never `#[allow]`.
 - Do not add dependencies or change `rust-toolchain.toml`, lint levels or `deny.toml` without saying why.
 
-## Contracts: usage limits and GitHub
+## Contracts: usage limits, GitHub and GitLab
 
 - Codex limits come from `account/rateLimits/read` over `codex app-server` stdio, with session `.jsonl` files as fallback. Field names follow the installed Codex version; check `codex app-server generate-json-schema` when they change.
 - Claude limits have two sources, and the view shows whichever reading is newest:
@@ -59,6 +59,11 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - `statusline install` keeps one previous status line per folder of Claude Code. The previous command runs with `REFINED_WINDOWS_STATUSLINE` set so ours can never call itself.
 - Timestamps from sources are Unix seconds, UTC. Convert to local time only for display. The GitHub query is the exception: GitHub counts contributions by calendar date, so it takes the local date.
 - Saved GitHub data is shown only once `gh` says that the same account is still in use.
+- GitLab is only asked through `glab api`, never with its token: its sessions renew with tokens that work once, so two programs renewing them would sign the user out. Never run `glab auth status --show-token` or read its configuration.
+- What GitLab answers can belong to a company, so it stays in memory: never in the cache or a log.
+- `glab` runs in the folder of Windows, because inside a repository it would pick the site of that repository. With several sites signed in, the one of a company goes before GitLab.com.
+- The site of a company can be years old. The calendar and the pipelines are asked for apart, and what it refuses is left out: without `contributionCalendar` (GitLab 19.5) the events of a year are counted once and then only the new ones.
+- A page of events can be shorter than asked for and not be the last one. Only an empty page ends the list.
 
 ## Contracts: text and access
 
@@ -70,7 +75,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
-- While the main bar is out of sight (a fullscreen window, autohide or the display off), what starts a program or asks another process waits longer: the limits, the tray icons and the unread counts. They catch up as soon as the bar is back.
+- While the main bar is out of sight (a fullscreen window, autohide or the display off), what starts a program or asks another process waits longer: the limits, GitLab, the tray icons and the unread counts. They catch up as soon as the bar is back.
 - A few seconds after a panel closes, `SpareMemory` gives back what drawing it left behind. The drawing device runs on the processor, so its caches are memory of the app.
 - An open panel never jumps. When its height changes or `Action::turn` gives a turn, what both scenes share at the top and at the bottom stays whole and the rest fades. Its window keeps the taller size until the panel has shrunk. Without the animations of Windows it changes at once.
 - A long list glides: its rows are drawn once, with one view more on each side, and the compositor moves them (`PanelScroll`). Nothing is drawn per frame, so keep it that way.
