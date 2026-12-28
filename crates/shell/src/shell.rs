@@ -8,6 +8,7 @@ mod sliding;
 mod start;
 mod start_keys;
 mod tray_menu;
+mod typing;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -234,6 +235,7 @@ struct State {
     start: start::StartState,
     start_keys: Option<start_keys::StartKeys>,
     start_tap: Option<start_keys::KeyTap>,
+    typing: typing::TypingState,
     hotkey: Option<Hotkey>,
     recording_hotkey: bool,
     autohide: Option<autohiding::AutoHiding>,
@@ -1524,6 +1526,7 @@ impl State {
         if content == PanelContent::DockMenu {
             return;
         }
+        let had_field = self.panel.as_ref().is_some_and(PanelWindow::has_field);
         let updated = self
             .panel
             .as_mut()
@@ -1532,6 +1535,9 @@ impl State {
             Some(Ok(true)) => self.schedule(PANEL_TURN_TIMER, PANEL_TURN_MS),
             Some(Err(_)) => self.close_panel(),
             Some(Ok(false)) | None => {}
+        }
+        if !had_field && self.panel.as_ref().is_some_and(PanelWindow::has_field) {
+            self.focus_field();
         }
         self.name_panel();
     }
@@ -1880,6 +1886,7 @@ impl Shell {
             start: start::StartState::default(),
             start_keys: None,
             start_tap: None,
+            typing: typing::TypingState::default(),
             hotkey: None,
             recording_hotkey: false,
             autohide: None,

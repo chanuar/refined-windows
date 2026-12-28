@@ -24,14 +24,14 @@ impl Action {
     /// `None` leaves the panel to follow its new height, if it changes.
     pub const fn turn(&self) -> Option<Turn> {
         use crate::clock_panel::ClockPanelCommand;
-        use crate::connections::{ConnectionsCommand, ConnectionsView};
+        use crate::connections::ConnectionsCommand;
         use crate::sound::SoundCommand;
         use crate::start::StartCommand;
 
         match self {
-            Self::Connections(ConnectionsCommand::Show(ConnectionsView::Main))
+            Self::Connections(ConnectionsCommand::GoBack(_))
             | Self::Start(StartCommand::ShowPinned) => Some(Turn::Backward),
-            Self::Connections(ConnectionsCommand::Show(_))
+            Self::Connections(ConnectionsCommand::Show(_) | ConnectionsCommand::Choose(_))
             | Self::Start(StartCommand::ShowAllApps) => Some(Turn::Forward),
             Self::ClockPanel(ClockPanelCommand::MoveMonths(months)) => Some(if *months < 0 {
                 Turn::Backward
@@ -52,7 +52,9 @@ impl Action {
                 | ClockPanelCommand::ToggleDoNotDisturb,
             )
             | Self::Notifications(_)
-            | Self::Connections(ConnectionsCommand::Toggle(_))
+            | Self::Connections(
+                ConnectionsCommand::Toggle(_) | ConnectionsCommand::AnswerPairing { .. },
+            )
             | Self::Sound(SoundCommand::ToggleMute)
             | Self::Toggle(_) => Some(Turn::Fade),
             _ => None,
@@ -272,7 +274,8 @@ mod tests {
         let show = |view| Action::Connections(ConnectionsCommand::Show(view)).turn();
         assert_eq!(show(ConnectionsView::Wifi), Some(Turn::Forward));
         assert_eq!(show(ConnectionsView::Bluetooth), Some(Turn::Forward));
-        assert_eq!(show(ConnectionsView::Main), Some(Turn::Backward));
+        let back = Action::Connections(ConnectionsCommand::GoBack(ConnectionsView::Wifi));
+        assert_eq!(back.turn(), Some(Turn::Backward));
         let month = |months| Action::ClockPanel(ClockPanelCommand::MoveMonths(months)).turn();
         assert_eq!(month(-1), Some(Turn::Backward));
         assert_eq!(month(1), Some(Turn::Forward));

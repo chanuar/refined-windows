@@ -397,6 +397,10 @@ impl PanelWindow {
         self.focus(glass, first);
     }
 
+    pub(crate) const fn has_field(&self) -> bool {
+        self.scene.typed.is_some()
+    }
+
     pub(crate) fn typed(&self) -> &str {
         self.scene.typed.as_deref().unwrap_or_default()
     }
@@ -484,8 +488,7 @@ impl PanelWindow {
 
     fn area_of(&self, hit: Option<usize>) -> Option<Area> {
         let hit = self.scene.hits.get(hit?)?;
-        (hit.area.height > 0.0 && hit.action != Action::Start(StartCommand::EditSearch))
-            .then_some(hit.area)
+        (hit.area.height > 0.0 && !hit.action.is_field()).then_some(hit.area)
     }
 
     pub(crate) fn click(&self, client: (i32, i32)) -> Click {

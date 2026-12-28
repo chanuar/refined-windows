@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use refined_windows_core::accessibility::Label;
 use refined_windows_core::scene::{
     Action, Area, HitArea, Point, Scene, Shape, TextMetrics, TextStyle, Weight,
 };
@@ -20,6 +19,7 @@ use crate::panel_scenes::Column;
 use crate::scrolled_list::{ListLayout, ListView, Rows, Spot, draw_list};
 use crate::start_loader::IconKey;
 use crate::start_menu::{StartMenuState, StartView};
+use crate::text_box::{draw_text_line, named_hit};
 use crate::theme::{Palette, icon_style, style};
 
 const PANEL_WIDTH: f32 = 660.0;
@@ -31,12 +31,7 @@ const FIELD_HEIGHT: f32 = 42.0;
 const FIELD_ALPHA: u8 = 28;
 const FIELD_INSET: f32 = 16.0;
 const FIELD_GLYPH: f32 = 15.0;
-const FIELD_TEXT: f32 = 14.0;
 const FIELD_GAP: f32 = 6.0;
-const HINT_GAP: f32 = 4.0;
-const CARET_WIDTH: f32 = 1.5;
-const CARET_RISE: f32 = 1.0;
-const SELECTION_ALPHA: u8 = 90;
 
 const SECTION_TOP: f32 = 14.0;
 const SECTION_HEIGHT: f32 = 28.0;
@@ -151,67 +146,13 @@ fn draw_field(column: &mut Column<'_>, panel: &StartPanel<'_>) {
     column.y = glyph_top;
     column.text_at(&SEARCH.to_string(), glyph, area.left + FIELD_INSET, None);
 
-    let text_style = style(FIELD_TEXT, Weight::Regular, palette.text());
-    let line_height = column.measure(hint, text_style).height;
-    let inner = Area::new(
+    let line = Area::new(
         area.left + FIELD_INSET + glyph_size.width + ITEM_GAP,
-        area.top + (FIELD_HEIGHT - line_height) / 2.0,
+        area.top,
         area.width - FIELD_INSET * 2.0 - glyph_size.width - ITEM_GAP,
-        line_height,
+        area.height,
     );
-    let caret = width_with_spaces(column, field.before_caret(), text_style);
-    let shift = (caret + CARET_WIDTH - inner.width).max(0.0);
-    let text_left = inner.left - shift;
-    let mut shapes = Vec::new();
-    if field.all_selected() {
-        shapes.push(Shape::Box {
-            area: Area::new(
-                text_left,
-                inner.top,
-                width_with_spaces(column, field.text(), text_style),
-                line_height,
-            ),
-            radius: 3.0,
-            fill: palette.mint.with_alpha(SELECTION_ALPHA),
-        });
-    }
-    let (text, text_style, gap) = if field.text().is_empty() {
-        (
-            hint,
-            style(FIELD_TEXT, Weight::Regular, palette.secondary()),
-            HINT_GAP,
-        )
-    } else {
-        (field.text(), text_style, 0.0)
-    };
-    shapes.push(Shape::Text {
-        origin: Point {
-            x: text_left + gap,
-            y: inner.top,
-        },
-        text: text.to_owned(),
-        style: text_style,
-        max_width: None,
-    });
-    shapes.push(Shape::Box {
-        area: Area::new(
-            text_left + caret,
-            inner.top - CARET_RISE,
-            CARET_WIDTH,
-            line_height + CARET_RISE * 2.0,
-        ),
-        radius: 0.0,
-        fill: palette.mint,
-    });
-    column.shapes.push(Shape::Clipped {
-        area: Area::new(
-            inner.left - CARET_WIDTH,
-            area.top,
-            inner.width + CARET_WIDTH * 2.0,
-            FIELD_HEIGHT,
-        ),
-        shapes,
-    });
+    draw_text_line(column, field, hint, line);
     named_hit(
         column,
         area,
@@ -219,24 +160,6 @@ fn draw_field(column: &mut Column<'_>, panel: &StartPanel<'_>) {
         Action::Start(StartCommand::EditSearch),
     );
     column.y = area.top + FIELD_HEIGHT;
-}
-
-/// Spaces at the end of a text do not count when it is measured.
-fn width_with_spaces(column: &Column<'_>, text: &str, style: TextStyle) -> f32 {
-    const END: &str = "|";
-    if text.is_empty() {
-        return 0.0;
-    }
-    column.measure(&format!("{text}{END}"), style).width - column.measure(END, style).width
-}
-
-fn named_hit(column: &mut Column<'_>, area: Area, name: String, action: Action) {
-    column.labels.push(Label {
-        area,
-        text: name,
-        checked: None,
-    });
-    column.hits.push(HitArea { area, action });
 }
 
 struct Body<'a> {

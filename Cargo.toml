@@ -19,7 +19,9 @@ serde = { version = "1.0.230", default-features = false, features = ["derive", "
 serde_json = { version = "1.0.157", default-features = false, features = ["preserve_order", "std"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 windows = "0.101.0"
+windows-collections = "0.101.0"
 windows-core = "0.101.0"
+windows-future = "0.101.0"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }

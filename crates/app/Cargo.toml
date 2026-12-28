@@ -18,7 +18,9 @@ refined-windows-sources.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+windows-collections.workspace = true
 windows-core.workspace = true
+windows-future.workspace = true
 windows = { workspace = true, features = [
   "ApplicationModel",
   "Data_Xml_Dom",

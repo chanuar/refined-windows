@@ -206,7 +206,7 @@ fn low_energy_device(found: &DeviceInformation) -> Result<PairedDevice> {
     })
 }
 
-const fn kind_of_class(class: u32) -> DeviceKind {
+pub(crate) const fn kind_of_class(class: u32) -> DeviceKind {
     let major = (class >> 8) & 0x1F;
     let minor = (class >> 2) & 0x3F;
     match (major, minor) {
@@ -221,7 +221,7 @@ const fn kind_of_class(class: u32) -> DeviceKind {
     }
 }
 
-const fn kind_of_appearance(category: u16, sub_category: u16) -> DeviceKind {
+pub(crate) const fn kind_of_appearance(category: u16, sub_category: u16) -> DeviceKind {
     match (category, sub_category) {
         (LOW_ENERGY_INPUT, 1) => DeviceKind::Keyboard,
         (LOW_ENERGY_INPUT, 2) => DeviceKind::Mouse,

@@ -1,7 +1,6 @@
-use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_A, VK_APPS, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, VK_V,
+    VIRTUAL_KEY, VK_APPS, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_RETURN,
+    VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 
 use refined_windows_core::focus::{Direction, FocusStep};
@@ -9,12 +8,10 @@ use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Action, Scene};
 use refined_windows_core::start::StartCommand;
-use refined_windows_core::text_field::TextEdit;
 
 use super::{State, schedule_dock_refresh, whole_pixels};
-use crate::clipboard;
 use crate::panel_visual::scale_of;
-use crate::panel_window::{Anchor, PanelContent, PanelWindow, fitting_dpi, room_for_panels};
+use crate::panel_window::{Anchor, PanelContent, fitting_dpi, room_for_panels};
 
 const EDIT_SEARCH: Action = Action::Start(StartCommand::EditSearch);
 
@@ -23,8 +20,6 @@ pub(super) struct StartState {
     dock: usize,
     follows_search: bool,
     menu_opener: Option<Action>,
-    pressed_with_space: bool,
-    high_surrogate: Option<u16>,
 }
 
 impl State {
@@ -133,10 +128,11 @@ impl State {
 
     pub(super) fn start_key(&mut self, key: VIRTUAL_KEY, modifiers: Modifiers) {
         let shift = modifiers.contains(Modifiers::SHIFT);
-        let control = modifiers.contains(Modifiers::CONTROL);
-        let shortcut = control && !modifiers.contains(Modifiers::ALT);
         let writing = self.is_writing();
-        self.start.pressed_with_space = key == VK_SPACE && !writing;
+        self.typing.pressed_with_space = key == VK_SPACE && !writing;
+        if self.edit_with(key, modifiers, writing) {
+            return;
+        }
         match key {
             VK_ESCAPE => self.step_back_in_start(),
             VK_RETURN => self.press_focused(),
@@ -147,15 +143,6 @@ impl State {
             VK_TAB => self.walk_start(|state| state.move_focus(FocusStep::Next)),
             VK_UP => self.walk_across(Direction::Up),
             VK_DOWN => self.walk_across(Direction::Down),
-            VK_A if shortcut => self.write(&TextEdit::SelectAll),
-            VK_V if shortcut => self.paste(),
-            VK_BACK if control => self.write(&TextEdit::DeleteWordBefore),
-            VK_BACK => self.write(&TextEdit::DeleteBefore),
-            VK_DELETE => self.write(&TextEdit::DeleteAfter),
-            VK_LEFT if writing => self.write(&TextEdit::Left),
-            VK_RIGHT if writing => self.write(&TextEdit::Right),
-            VK_HOME if writing => self.write(&TextEdit::Start),
-            VK_END if writing => self.write(&TextEdit::End),
             VK_LEFT => self.walk_across(Direction::Left),
             VK_RIGHT => self.walk_across(Direction::Right),
             VK_HOME => self.walk_start(|state| state.move_focus(FocusStep::First)),
@@ -164,44 +151,13 @@ impl State {
         }
     }
 
-    pub(super) fn panel_character(&mut self, sender: WPARAM, unit: LPARAM) {
-        let is_start = self.panel_shows(PanelContent::Start)
-            && self.panel.as_ref().is_some_and(|panel| panel.sent(sender));
-        let Ok(unit) = u16::try_from(unit.0) else {
-            return;
-        };
-        if !is_start {
-            return;
-        }
-        let Some(character) = whole_character(&mut self.start.high_surrogate, unit) else {
-            return;
-        };
-        let already_pressed = character == ' ' && self.start.pressed_with_space;
-        if !character.is_control() && !already_pressed {
-            self.write(&TextEdit::Insert(character.to_string()));
-        }
-    }
-
-    fn is_writing(&self) -> bool {
+    pub(super) fn is_writing(&self) -> bool {
         self.panel.as_ref().is_some_and(|panel| {
             !panel.typed().is_empty()
                 || panel
                     .focused_action()
                     .is_none_or(|action| *action == EDIT_SEARCH)
         })
-    }
-
-    fn write(&mut self, edit: &TextEdit) {
-        self.presenter.typed(edit);
-        self.refresh_panel();
-        self.focus_search();
-    }
-
-    fn paste(&mut self) {
-        let window = self.panel.as_ref().map(PanelWindow::hwnd);
-        if let Some(text) = window.and_then(clipboard::text) {
-            self.write(&TextEdit::Insert(text));
-        }
     }
 
     fn step_back_in_start(&mut self) {
@@ -248,30 +204,9 @@ const fn placed_in_the_middle(band: Rect, width: i32) -> i32 {
     band.left + (band.right - band.left - width) / 2
 }
 
-/// Windows sends characters such as emoji in two halves.
-fn whole_character(high: &mut Option<u16>, unit: u16) -> Option<char> {
-    if (0xD800..0xDC00).contains(&unit) {
-        *high = Some(unit);
-        return None;
-    }
-    let units = high.take().into_iter().chain([unit]);
-    char::decode_utf16(units).last()?.ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_character_in_two_halves_is_put_together() {
-        let mut high = None;
-        assert_eq!(whole_character(&mut high, 0x00F1), Some('ñ'));
-        assert_eq!(whole_character(&mut high, 0xD83D), None);
-        assert_eq!(whole_character(&mut high, 0xDE00), Some('😀'));
-        assert_eq!(whole_character(&mut high, 0xDE00), None);
-        assert_eq!(whole_character(&mut high, 0xD83D), None);
-        assert_eq!(whole_character(&mut high, 0x0061), Some('a'));
-    }
 
     #[test]
     fn the_menu_opens_in_the_middle_of_its_screen() {

@@ -111,8 +111,8 @@ fn takes_over(gone: &Action, action: &Action) -> bool {
     matches!(
         (gone, action),
         (
-            Action::Connections(ConnectionsCommand::Show(_)),
-            Action::Connections(ConnectionsCommand::Show(_))
+            Action::Connections(ConnectionsCommand::Show(_) | ConnectionsCommand::GoBack(_)),
+            Action::Connections(ConnectionsCommand::Show(_) | ConnectionsCommand::GoBack(_))
         ) | (
             Action::Sound(SoundCommand::UseOutput(_)),
             Action::Sound(SoundCommand::ToggleOutputs)
