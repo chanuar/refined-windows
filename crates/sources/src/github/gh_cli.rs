@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use super::token::{Token, TokenError, TokenSource};
 use crate::child::{CaptureError, Captured, capture_output};
+use crate::programs::program;
 
+const GH: &str = "gh.exe";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const TOKEN_VARIABLES: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
 
@@ -21,7 +23,7 @@ impl GhCli {
         {
             return None;
         }
-        let mut command = Command::new("gh");
+        let mut command = Command::new(program(GH)?);
         command.args(["config", "get", "user", "--host", "github.com"]);
         account_printed_by(command, TIMEOUT)
     }
@@ -29,7 +31,7 @@ impl GhCli {
 
 impl TokenSource for GhCli {
     fn token(&self) -> Result<Token, TokenError> {
-        let mut command = Command::new("gh");
+        let mut command = Command::new(program(GH).ok_or(TokenError::GhNotInstalled)?);
         command.args(["auth", "token", "--hostname", "github.com"]);
         token_printed_by(command, TIMEOUT)
     }
