@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use refined_windows_core::time::Timestamp;
 use serde::Deserialize;
@@ -170,46 +170,63 @@ fn merge_request(raw: RawMergeRequest) -> Option<PullRequest> {
 
 fn pipelines(projects: &[RawProject], site_url: &str) -> ActionsSummary {
     let origin = origin(site_url);
-    let mut newest: Vec<WorkflowRun> = Vec::new();
-    for project in projects {
-        let runs = project
-            .pipelines
-            .iter()
-            .filter_map(|pipelines| pipelines.nodes.as_ref())
-            .flatten()
-            .flatten()
-            .filter_map(|pipeline| pipeline_run(project, pipeline, origin));
-        for run in runs {
-            let same = newest
-                .iter_mut()
-                .find(|known| known.repository == run.repository && known.workflow == run.workflow);
-            match same {
-                Some(known) if known.updated_at < run.updated_at => *known = run,
-                Some(_) => {}
-                None => newest.push(run),
-            }
-        }
-    }
-    newest.sort_by_key(|run| std::cmp::Reverse(run.updated_at));
+    let mut runs: Vec<(u64, WorkflowRun)> = projects
+        .iter()
+        .flat_map(|project| {
+            let pipelines = project.pipelines.iter();
+            pipelines
+                .filter_map(|pipelines| pipelines.nodes.as_ref())
+                .flatten()
+                .flatten()
+                .filter_map(|pipeline| pipeline_run(project, pipeline, origin))
+        })
+        .collect();
+    let latest_run = runs
+        .iter()
+        .max_by_key(|(_, run)| run.updated_at)
+        .map(|(_, run)| Box::new(run.clone()));
+    runs.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
+    let mut branches = HashSet::new();
+    let mut failed_runs: Vec<WorkflowRun> = runs
+        .into_iter()
+        .map(|(_, run)| run)
+        .filter(|run| says_how_the_branch_is(run.conclusion))
+        .filter(|run| branches.insert((run.repository.clone(), run.workflow.clone())))
+        .filter(|run| run.conclusion == RunConclusion::Failure)
+        .collect();
+    failed_runs.sort_by_key(|run| std::cmp::Reverse(run.updated_at));
+    failed_runs.truncate(FAILED_PIPELINE_LIMIT);
     ActionsSummary {
-        latest_run: newest.first().cloned().map(Box::new),
-        failed_runs: newest
-            .into_iter()
-            .filter(|run| run.conclusion == RunConclusion::Failure)
-            .take(FAILED_PIPELINE_LIMIT)
-            .collect(),
+        failed_runs,
+        latest_run,
     }
 }
 
-fn pipeline_run(project: &RawProject, pipeline: &RawPipeline, origin: &str) -> Option<WorkflowRun> {
-    Some(WorkflowRun {
+/// A canceled or skipped pipeline does not fix the one that failed before it.
+const fn says_how_the_branch_is(conclusion: RunConclusion) -> bool {
+    matches!(
+        conclusion,
+        RunConclusion::Success | RunConclusion::Failure | RunConclusion::InProgress
+    )
+}
+
+/// The number tells which pipeline is newer. An old one can still change after a new one ends.
+fn pipeline_run(
+    project: &RawProject,
+    pipeline: &RawPipeline,
+    origin: &str,
+) -> Option<(u64, WorkflowRun)> {
+    let path = pipeline.path.as_deref()?;
+    let number = path.rsplit('/').next()?.parse().ok()?;
+    let run = WorkflowRun {
         workflow: branch_name(pipeline.git_ref.as_deref()?),
         repository: project.full_path.clone(),
-        url: format!("{origin}{}", pipeline.path.as_deref()?),
+        url: format!("{origin}{path}"),
         conclusion: conclusion(&pipeline.status),
         updated_at: date_time(&pipeline.updated_at)?.unix_seconds(),
         failed_job: None,
-    })
+    };
+    Some((number, run))
 }
 
 fn branch_name(git_ref: &str) -> String {
@@ -458,6 +475,48 @@ mod tests {
             latest.url,
             "https://gitlab.example.com/code/lantern/app/-/pipelines/903"
         );
+    }
+
+    fn failing(pipelines: &str) -> Vec<String> {
+        let body = format!(
+            r#"{{"data":{{"currentUser":{{"username":"ana","webUrl":"https://gitlab.example.com/ana"}},
+            "projects":{{"nodes":[{{"id":"gid://gitlab/Project/7","fullPath":"lantern/app","webUrl":null,
+            "pipelines":{{"nodes":[{pipelines}]}}}}]}}}}}}"#
+        );
+        let runs = work(body.as_bytes()).expect("work").pipelines.failed_runs;
+        runs.into_iter().map(|run| run.url).collect()
+    }
+
+    fn pipeline(number: u32, status: &str, minute: u32) -> String {
+        format!(
+            r#"{{"path":"/lantern/app/-/pipelines/{number}","ref":"topic","status":"{status}","updatedAt":"2026-12-25T11:{minute}:00Z"}}"#
+        )
+    }
+
+    #[test]
+    fn the_newest_pipeline_counts_even_when_an_older_one_ends_later() {
+        let (failed, passed) = (pipeline(12, "FAILED", 10), pipeline(11, "SUCCESS", 20));
+        for order in [format!("{failed},{passed}"), format!("{passed},{failed}")] {
+            assert_eq!(
+                failing(&order),
+                ["https://gitlab.example.com/lantern/app/-/pipelines/12"]
+            );
+        }
+        let (passed, failed) = (pipeline(12, "SUCCESS", 10), pipeline(11, "FAILED", 20));
+        assert_eq!(failing(&format!("{passed},{failed}")).len(), 0);
+    }
+
+    #[test]
+    fn canceling_or_skipping_a_pipeline_does_not_hide_a_failure() {
+        let failed = pipeline(11, "FAILED", 10);
+        for (status, count) in [("CANCELED", 1), ("SKIPPED", 1), ("RUNNING", 0)] {
+            let newest = pipeline(12, status, 20);
+            assert_eq!(
+                failing(&format!("{newest},{failed}")).len(),
+                count,
+                "{status}"
+            );
+        }
     }
 
     #[test]

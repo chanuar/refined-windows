@@ -10,10 +10,11 @@ use super::status::{Account, account_in_use};
 use crate::github::{CalendarDate, ContributionCalendar, ContributionDay, ContributionWeek};
 
 const DAYS_BEFORE_TODAY: i64 = 364;
-const PIPELINE_LOOKBACK_SECONDS: i64 = 7 * 86_400;
+const PIPELINE_LOOKBACK_DAYS: i64 = 7;
+const SECONDS_PER_DAY: i64 = 86_400;
 const EVENT_PAGE_LIMIT: usize = 60;
 const TOP_PROJECT_COUNT: usize = 5;
-const PROJECT_COUNT: usize = 10;
+const PROJECT_COUNT: usize = 30;
 /// Read again each time, for the events that GitLab writes down late.
 const EVENT_OVERLAP_SECONDS: i64 = 3_600;
 const SHORT_ANSWER: usize = 2048;
@@ -131,7 +132,8 @@ impl<G: Glab> GitLabClient<G> {
         let events_from = if matches!(session.calendar, Calendar::NotOffered) {
             year_from
         } else {
-            today.first_of_month()
+            let pipelines_from = today.days_before(PIPELINE_LOOKBACK_DAYS);
+            today.first_of_month().min(pipelines_from)
         };
         let has_news = self.read_events(session, events_from, now, day_of)?;
         let is_outdated =
@@ -223,7 +225,8 @@ impl<G: Glab> GitLabClient<G> {
         let account = &session.account;
         if !projects.is_empty() {
             let pipelines_from = Timestamp::from_unix_seconds(
-                now.unix_seconds().saturating_sub(PIPELINE_LOOKBACK_SECONDS),
+                now.unix_seconds()
+                    .saturating_sub(PIPELINE_LOOKBACK_DAYS * SECONDS_PER_DAY),
             );
             let query =
                 query::merge_requests_and_pipelines(&account.username, projects, pipelines_from);
@@ -537,6 +540,20 @@ mod tests {
         assert_eq!(asked.len(), 3, "{asked:?}");
         assert!(asked[1].contains("contributionCalendar"));
         assert_eq!(busy.month.top_projects[1].contributions, 2);
+    }
+
+    #[test]
+    fn at_the_start_of_a_month_the_projects_of_last_week_still_count() {
+        let glab = FakeGlab::new(CALENDAR);
+        let january = Timestamp::from_unix_seconds(NOW + 7 * SECONDS_PER_DAY);
+        let snapshot = GitLabClient::new(&glab)
+            .fetch(january, CalendarDate::containing_utc)
+            .expect("snapshot");
+        let asked = glab.take_asked();
+        assert!(asked[2].contains("after=2026-12-23"), "{asked:?}");
+        assert!(asked[4].contains("gitlab/Project/7"), "{asked:?}");
+        assert_eq!(snapshot.month.contributions, 0);
+        assert_eq!(snapshot.month.top_projects, []);
     }
 
     #[test]
