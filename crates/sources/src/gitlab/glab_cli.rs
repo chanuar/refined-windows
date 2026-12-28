@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::client::{Glab, Printed};
 use super::error::GitLabError;
 use crate::child::{CaptureError, capture_output_and_complaints};
+use crate::programs::program;
 
 const TIMEOUT: Duration = Duration::from_secs(40);
 
@@ -14,7 +15,7 @@ pub struct GlabCli;
 
 impl Glab for GlabCli {
     fn run(&self, arguments: &[&str]) -> Result<Printed, GitLabError> {
-        let mut command = Command::new("glab");
+        let mut command = Command::new(program("glab.exe").ok_or(GitLabError::NotInstalled)?);
         command.args(arguments);
         printed_by(command, TIMEOUT)
     }
