@@ -12,7 +12,6 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 const GITHUB_API_HOST: &str = "api.github.com";
 const GRAPHQL_PATH: &str = "/graphql";
 const RATE_LIMIT_REMAINING: &str = "x-ratelimit-remaining";
-const RATE_LIMIT_RESET: &str = "x-ratelimit-reset";
 const JSON: &str = "application/json";
 
 pub struct WinHttpTransport {
@@ -45,7 +44,7 @@ impl Transport for WinHttpTransport {
                 path: GRAPHQL_PATH,
                 headers: &headers,
                 body: body.as_bytes(),
-                response_headers: &[RATE_LIMIT_REMAINING, RATE_LIMIT_RESET],
+                response_headers: &[RATE_LIMIT_REMAINING],
             })
         };
         raw.map(http_response)
@@ -65,7 +64,6 @@ fn http_response(raw: RawResponse) -> HttpResponse {
     HttpResponse {
         status: raw.status,
         rate_limit_remaining: raw.header(RATE_LIMIT_REMAINING).map(str::to_owned),
-        rate_limit_reset: raw.header(RATE_LIMIT_RESET).map(str::to_owned),
         body: raw.body,
     }
 }
@@ -100,13 +98,10 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_headers_are_copied_into_the_response() {
+    fn the_requests_left_are_copied_into_the_response() {
         let raw = RawResponse {
             status: 200,
-            headers: vec![
-                ("x-ratelimit-remaining".to_owned(), "4987".to_owned()),
-                ("x-ratelimit-reset".to_owned(), "1798205400".to_owned()),
-            ],
+            headers: vec![("x-ratelimit-remaining".to_owned(), "4987".to_owned())],
             body: b"{}".to_vec(),
         };
         assert_eq!(
@@ -114,14 +109,13 @@ mod tests {
             HttpResponse {
                 status: 200,
                 rate_limit_remaining: Some("4987".to_owned()),
-                rate_limit_reset: Some("1798205400".to_owned()),
                 body: b"{}".to_vec(),
             }
         );
     }
 
     #[test]
-    fn missing_rate_limit_headers_are_none() {
+    fn a_missing_rate_limit_header_is_none() {
         let raw = RawResponse {
             status: 502,
             headers: Vec::new(),
@@ -130,7 +124,6 @@ mod tests {
         let response = http_response(raw);
         assert_eq!(response.status, 502);
         assert_eq!(response.rate_limit_remaining, None);
-        assert_eq!(response.rate_limit_reset, None);
     }
 
     #[test]

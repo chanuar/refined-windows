@@ -14,6 +14,7 @@ use windows::Win32::System::Com::COINIT_MULTITHREADED;
 use crate::bluetooth_audio::BluetoothAudio;
 use crate::brightness::Screens;
 use crate::connection_form::ConnectionForm;
+use crate::error_log::Incidents;
 use crate::network::Network;
 use crate::new_devices::{Finder, NewDevice, PairProblem, Pairing, PairingStep};
 use crate::radios::{self, Link, PairedDevice, RadioProblem};
@@ -21,6 +22,7 @@ use crate::wifi::{Joining, NearbyNetworks, WifiClient, WifiNetwork};
 use crate::wifi_events::JoinProblem;
 use crate::wifi_profile::Password;
 
+const LOG_NAME: &str = "Connections";
 const READ_EVERY: Duration = Duration::from_secs(2);
 const READ_EVERY_WHILE_LINKING: Duration = Duration::from_millis(500);
 const SCAN_EVERY: Duration = Duration::from_secs(10);
@@ -175,12 +177,15 @@ pub(crate) struct Connections {
 }
 
 impl Connections {
-    pub(crate) fn start(on_change: impl Fn() + Send + 'static) -> Option<Self> {
+    pub(crate) fn start(
+        incidents: Incidents,
+        on_change: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
         let (requests, inbox) = mpsc::channel();
         let published = Shared::default();
         let shared = Arc::clone(&published);
         start_com_thread("connections", COINIT_MULTITHREADED, move || {
-            Worker::new(shared, on_change).run(&inbox);
+            Worker::new(shared, incidents, on_change).run(&inbox);
         })
         .ok()?;
         Some(Self::new(requests, published))
@@ -382,11 +387,12 @@ struct Worker<F> {
     reading: ConnectionsReading,
     applied: u64,
     shared: Shared,
+    incidents: Incidents,
     on_change: F,
 }
 
 impl<F: Fn()> Worker<F> {
-    fn new(shared: Shared, on_change: F) -> Self {
+    fn new(shared: Shared, incidents: Incidents, on_change: F) -> Self {
         Self {
             watching: None,
             screens: Screens::default(),
@@ -400,6 +406,7 @@ impl<F: Fn()> Worker<F> {
             reading: ConnectionsReading::default(),
             applied: 0,
             shared,
+            incidents,
             on_change,
         }
     }
@@ -447,8 +454,12 @@ impl<F: Fn()> Worker<F> {
         for request in without_repeated_levels(batch) {
             match request {
                 Request::Turn(kind, on) => {
-                    self.reading.problem =
-                        radios::turn(kind, on).err().map(|problem| (kind, problem));
+                    let turned = radios::turn(kind, on);
+                    if let Err(problem) = &turned {
+                        self.incidents
+                            .write(LOG_NAME, format!("{kind:?} could not change: {problem:?}"));
+                    }
+                    self.reading.problem = turned.err().map(|problem| (kind, problem));
                     self.scanned_at = None;
                     self.searching_since = None;
                     read = true;
@@ -534,6 +545,9 @@ impl<F: Fn()> Worker<F> {
             .map_or(Err(JoinProblem::NoAnswer), |wifi| {
                 wifi.join(&network, password)
             });
+        if let Err(problem) = &asked {
+            self.log_join(*problem);
+        }
         self.reading.join = Some(Join {
             network: network.clone(),
             state: asked
@@ -559,6 +573,9 @@ impl<F: Fn()> Worker<F> {
         let Some(outcome) = outcome else {
             return;
         };
+        if let Err(problem) = &outcome {
+            self.log_join(*problem);
+        }
         self.reading.join = outcome.err().map(|problem| Join {
             network: attempt.network.clone(),
             state: JoinState::Failed(problem),
@@ -566,6 +583,14 @@ impl<F: Fn()> Worker<F> {
         self.join = None;
         self.reading.wifi_name = radios::connected_wifi();
         self.read_networks();
+    }
+
+    /// The name of the network stays out of the log.
+    fn log_join(&self, problem: JoinProblem) {
+        self.incidents.write(
+            LOG_NAME,
+            format!("a network could not be joined: {problem:?}"),
+        );
     }
 
     fn read_new_devices(&mut self) {
@@ -592,7 +617,13 @@ impl<F: Fn()> Worker<F> {
         let step = match pairing.outcome() {
             None => Some(pairing.step()),
             Some(Ok(())) => None,
-            Some(Err(problem)) => Some(PairingStep::Failed(problem)),
+            Some(Err(problem)) => {
+                self.incidents.write(
+                    LOG_NAME,
+                    format!("a device could not be paired: {problem:?}"),
+                );
+                Some(PairingStep::Failed(problem))
+            }
         };
         self.reading.has_paired = step.is_none();
         let is_over = matches!(step, None | Some(PairingStep::Failed(_)));
@@ -617,6 +648,10 @@ impl<F: Fn()> Worker<F> {
 
     fn ask_link(&mut self, device: u64, connect: bool) {
         let accepted = BluetoothAudio::find().is_ok_and(|audio| audio.ask(device, connect));
+        if !accepted {
+            self.incidents
+                .write(LOG_NAME, "a Bluetooth device did not take the request");
+        }
         let patience = if accepted {
             LONGEST_LINK
         } else {
@@ -782,7 +817,7 @@ mod tests {
             applied: 0,
             reading: Arc::new(reading()),
         }));
-        let mut worker = Worker::new(shared, || {});
+        let mut worker = Worker::new(shared, Incidents::default(), || {});
         worker.watching = Some(ConnectionsView::NewDevices);
         worker.reading.new_devices = vec![NewDevice {
             id: "one".to_owned(),

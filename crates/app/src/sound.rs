@@ -13,11 +13,13 @@ use crate::audio::{
     AudioDevices, Change, Device, MainVolume, OnSoundChange, OutputKind, Session, Volume,
 };
 use crate::default_output;
+use crate::error_log::Incidents;
 use crate::open_windows::{AppSource, window_process};
 use crate::own_process;
 use crate::taskbar_dock::SOUND_SETTINGS;
 use crate::{app_icons, app_names};
 
+const LOG_NAME: &str = "Sound";
 const APPS_EVERY: Duration = Duration::from_secs(1);
 const OPEN_AGAIN_EVERY: Duration = Duration::from_secs(5);
 
@@ -119,7 +121,10 @@ pub(crate) struct SoundMixer {
 }
 
 impl SoundMixer {
-    pub(crate) fn start(on_change: impl Fn() + Send + 'static) -> Option<Self> {
+    pub(crate) fn start(
+        incidents: Incidents,
+        on_change: impl Fn() + Send + 'static,
+    ) -> Option<Self> {
         let (requests, inbox) = mpsc::channel();
         let published = Shared::default();
         let shared = Arc::clone(&published);
@@ -131,7 +136,7 @@ impl SoundMixer {
                     request: Request::Changed(change),
                 });
             });
-            Worker::new(on_sound_change, shared, on_change).run(&inbox);
+            Worker::new(on_sound_change, shared, incidents, on_change).run(&inbox);
         })
         .ok()?;
         Some(Self {
@@ -248,11 +253,17 @@ struct Worker<F> {
     reading: SoundReading,
     applied: u64,
     shared: Shared,
+    incidents: Incidents,
     on_change: F,
 }
 
 impl<F: Fn()> Worker<F> {
-    fn new(on_sound_change: OnSoundChange, shared: Shared, on_change: F) -> Self {
+    fn new(
+        on_sound_change: OnSoundChange,
+        shared: Shared,
+        incidents: Incidents,
+        on_change: F,
+    ) -> Self {
         Self {
             devices: None,
             unanswered: true,
@@ -264,13 +275,16 @@ impl<F: Fn()> Worker<F> {
             reading: SoundReading::default(),
             applied: 0,
             shared,
+            incidents,
             on_change,
         }
     }
 
     fn open(&mut self) {
         self.in_use = None;
-        self.devices = AudioDevices::new(Arc::clone(&self.on_sound_change)).ok();
+        self.devices = AudioDevices::new(Arc::clone(&self.on_sound_change))
+            .inspect_err(|error| self.incidents.failed(LOG_NAME, error.code()))
+            .ok();
         self.read_devices();
         self.read_volume();
     }
@@ -355,6 +369,10 @@ impl<F: Fn()> Worker<F> {
 
     fn use_output(&mut self, id: &str) {
         let chosen = own_process::succeeds([default_output::COMMAND, id]);
+        if !chosen {
+            self.incidents
+                .write(LOG_NAME, "the output could not be changed");
+        }
         self.read_devices();
         let in_use = self.in_use.as_ref().is_some_and(|(used, _)| used == id);
         if !(chosen && in_use) {
@@ -364,6 +382,11 @@ impl<F: Fn()> Worker<F> {
 
     fn read_devices(&mut self) {
         let used = self.devices.as_ref().map(AudioDevices::default_output);
+        match &used {
+            Some(Ok(_)) => self.incidents.worked(LOG_NAME),
+            Some(Err(error)) => self.incidents.failed(LOG_NAME, error.code()),
+            None => {}
+        }
         let answered = matches!(used, Some(Ok(_)));
         let used = used.and_then(Result::ok).flatten();
         let used_id = used.as_ref().map(|device| device.id.clone());

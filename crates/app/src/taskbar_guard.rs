@@ -6,10 +6,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    WaitForSingleObject,
+};
 
 use refined_windows_core::freeze::{Decision, FreezeWatch};
 use refined_windows_shell::WatchedApp;
+
+use crate::error_log::ErrorLog;
 
 pub(crate) const COMMAND: &str = "guard";
 pub(crate) const LAUNCH_COMMAND: &str = "launch-guard";
@@ -19,6 +24,7 @@ const READY: &str = "ready";
 const RESTART_PAUSE: Duration = Duration::from_secs(30);
 const STEADY_AFTER: Duration = Duration::from_mins(10);
 const MAX_STARTS: u8 = 3;
+const LOG_NAME: &str = "Taskbar guard";
 
 type OnChange = Arc<dyn Fn() + Send + Sync>;
 
@@ -228,17 +234,34 @@ pub(crate) fn restore() -> ExitCode {
 
 fn watch_until_exit(process: u32) -> bool {
     // SAFETY: OpenProcess only reads its arguments; the handle is closed below.
-    let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, process) }) else {
+    let Ok(handle) = (unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            process,
+        )
+    }) else {
         return false;
     };
     report_ready();
-    let exited = watch_for_freezes(handle, WatchedApp::new(process));
+    let log = ErrorLog::of_this_user().ok();
+    let exited = watch_for_freezes(handle, WatchedApp::new(process), log.as_ref());
+    if let (Some(log), Some(code)) = (&log, exit_code(handle).filter(|code| *code != 0)) {
+        log.write(LOG_NAME, format!("the app ended with code {code:#x}"));
+    }
     // SAFETY: `handle` is open and is not used after this call.
     let _closed = unsafe { CloseHandle(handle) };
     exited
 }
 
-fn watch_for_freezes(process: HANDLE, app: WatchedApp) -> bool {
+fn exit_code(process: HANDLE) -> Option<u32> {
+    let mut code = 0;
+    // SAFETY: the caller keeps `process` open and `code` is a valid out pointer.
+    unsafe { GetExitCodeProcess(process, &raw mut code) }.ok()?;
+    Some(code)
+}
+
+fn watch_for_freezes(process: HANDLE, app: WatchedApp, log: Option<&ErrorLog>) -> bool {
     let started = Instant::now();
     let mut watch = FreezeWatch::new();
     loop {
@@ -251,7 +274,12 @@ fn watch_for_freezes(process: HANDLE, app: WatchedApp) -> bool {
         let probe = app.probe();
         match watch.observe(probe, WatchedApp::windows_taskbars(), started.elapsed()) {
             Decision::Nothing => {}
-            Decision::ShowWindowsTaskbar => app.show_windows_taskbars(),
+            Decision::ShowWindowsTaskbar => {
+                app.show_windows_taskbars();
+                if let Some(log) = log {
+                    log.write(LOG_NAME, "the app does not answer");
+                }
+            }
             Decision::AskAppToHideIt => app.ask_to_hide_windows_taskbars(),
         }
     }
@@ -352,12 +380,16 @@ mod tests {
         let mut child = ends_at_once().expect("running");
         child.wait().expect("ended");
         let app = WatchedApp::new(child.id());
-        assert!(watch_for_freezes(HANDLE(child.as_raw_handle()), app));
+        assert!(watch_for_freezes(HANDLE(child.as_raw_handle()), app, None));
     }
 
     #[test]
     fn a_process_that_cannot_be_waited_on_is_not_taken_for_ended() {
-        assert!(!watch_for_freezes(HANDLE::default(), WatchedApp::new(0)));
+        assert!(!watch_for_freezes(
+            HANDLE::default(),
+            WatchedApp::new(0),
+            None
+        ));
     }
 
     #[test]

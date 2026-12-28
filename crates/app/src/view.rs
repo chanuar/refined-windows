@@ -527,7 +527,7 @@ impl<C: Clock> AppPresenter<C> {
             StartCommand::OpenInstalledApps => launch("ms-settings:appsfeatures".to_owned()),
             StartCommand::OpenWindowsSettings => launch("ms-settings:".to_owned()),
             StartCommand::OpenWindowsSearch => system_flyouts::open_search(),
-            StartCommand::Power(command) => power::run(*command),
+            StartCommand::Power(command) => power::run(*command, self.locale()),
             _ => {}
         }
         self.start_menu.run(command);

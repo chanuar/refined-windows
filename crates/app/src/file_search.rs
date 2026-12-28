@@ -22,13 +22,13 @@ struct PathRow {
 }
 
 /// Asks the index that Windows already keeps, so nothing is read from the disk here.
-pub(crate) fn find(text: &str, most: usize) -> Vec<PathBuf> {
+pub(crate) fn find(text: &str, most: usize) -> Result<Vec<PathBuf>> {
     let newest_first =
-        query_for(text, MOST_COMPARED).map_or_default(|query| run(&query).unwrap_or_default());
+        query_for(text, MOST_COMPARED).map_or(Ok(Vec::new()), |query| run(&query))?;
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let mut files = likely_first(newest_first, text, home.as_deref());
     files.truncate(most);
-    files
+    Ok(files)
 }
 
 /// Programs keep thousands of files of their own, which would hide the ones of the user.

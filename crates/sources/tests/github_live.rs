@@ -50,17 +50,14 @@ fn parse_included_response(raw: &[u8]) -> Result<HttpResponse, TransportError> {
     let mut response = HttpResponse {
         status,
         rate_limit_remaining: None,
-        rate_limit_reset: None,
         body: body.as_bytes().to_vec(),
     };
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
-        match name.trim().to_ascii_lowercase().as_str() {
-            "x-ratelimit-remaining" => response.rate_limit_remaining = Some(value.trim().into()),
-            "x-ratelimit-reset" => response.rate_limit_reset = Some(value.trim().into()),
-            _ => {}
+        if name.trim().eq_ignore_ascii_case("x-ratelimit-remaining") {
+            response.rate_limit_remaining = Some(value.trim().into());
         }
     }
     Ok(response)
@@ -71,12 +68,11 @@ fn parse_included_response(raw: &[u8]) -> Result<HttpResponse, TransportError> {
 fn fetches_and_parses_the_real_snapshot() {
     let now = SystemClock.now();
     let started = Instant::now();
-    let fetched = GitHubClient::new(GhApiTransport, GhCli)
+    let snapshot = GitHubClient::new(GhApiTransport, GhCli)
         .fetch(now, CalendarDate::containing_utc(now))
         .expect("fetch should succeed");
-    let snapshot = &fetched.snapshot;
     println!(
-        "parsed in {:?}: {} weeks, {} days, {} top repositories this month, {} open PRs ({} listed), {} review requests ({} listed), {} default branches ({} failing), {} PRs with update time, {} failed runs in 7 days ({} with failed job), latest run known: {}, {} warnings, rate limit known: {}",
+        "parsed in {:?}: {} weeks, {} days, {} top repositories this month, {} open PRs ({} listed), {} review requests ({} listed), {} default branches ({} failing), {} PRs with update time, {} failed runs in 7 days ({} with failed job), latest run known: {}, {} warnings",
         started.elapsed(),
         snapshot.calendar.weeks.len(),
         snapshot
@@ -108,7 +104,6 @@ fn fetches_and_parses_the_real_snapshot() {
             .count(),
         snapshot.actions.latest_run.is_some(),
         snapshot.warnings.len(),
-        fetched.rate_limit.is_some(),
     );
     assert!(snapshot.calendar.weeks.len() >= 52);
 }
