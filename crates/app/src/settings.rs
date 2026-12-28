@@ -8,6 +8,21 @@ use crate::durable_file;
 use crate::language::LanguageChoice;
 
 const MAX_BROKEN_COPIES: u32 = 100;
+const FLAGS: [&str; 10] = [
+    "start_with_windows",
+    "usage_alerts",
+    "own_taskbar",
+    "taskbar_islands",
+    "count_notifications",
+    "show_calendar",
+    "windows_key_opens_start",
+    "show_recent_files",
+    "windows_pins_pending",
+    "start_pins_pending",
+];
+const LISTS: [&str; 3] = ["hidden_pills", "pinned_apps", "start_pins"];
+const HOTKEY: &str = "hotkey";
+const LANGUAGE: &str = "language";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -31,6 +46,8 @@ pub(crate) struct Settings {
     pub(crate) start_pins_pending: bool,
     /// The apps of the Start menu. `None` until those of Windows have been read.
     pub(crate) start_pins: Option<Vec<String>>,
+    /// The lines of a newer version, written back so that going back to an older one loses nothing.
+    pub(crate) unknown_lines: String,
 }
 
 impl Default for Settings {
@@ -51,6 +68,7 @@ impl Default for Settings {
             windows_pins_pending: true,
             start_pins_pending: true,
             start_pins: None,
+            unknown_lines: String::new(),
         }
     }
 }
@@ -126,7 +144,7 @@ impl Settings {
             format!("start_pins = [{}]\n{pending}", pins.join(", "))
         });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}{}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
@@ -137,7 +155,8 @@ impl Settings {
             self.show_recent_files,
             quoted(self.language.id()),
             quoted(&self.hotkey),
-            hidden.join(", ")
+            hidden.join(", "),
+            self.unknown_lines
         )
     }
 
@@ -152,15 +171,19 @@ impl Settings {
     }
 
     fn parse(text: &str) -> Loaded {
-        match text.parse::<Table>() {
-            Ok(table) => Loaded {
-                settings: Self::from_table(&table),
-                broken: has_unusable_values(&table),
+        let (table, broken) = match text.parse::<Table>() {
+            Ok(table) => {
+                let broken = has_unusable_values(&table);
+                (table, broken)
+            }
+            Err(_) => (readable_lines(text), true),
+        };
+        Loaded {
+            settings: Self {
+                unknown_lines: unknown_lines(text),
+                ..Self::from_table(&table)
             },
-            Err(_) => Loaded {
-                settings: Self::from_table(&readable_lines(text)),
-                broken: true,
-            },
+            broken,
         }
     }
 
@@ -195,10 +218,10 @@ impl Settings {
                 &mut settings.start_pins_pending,
             );
         }
-        if let Some(language) = table.get("language").and_then(language_choice) {
+        if let Some(language) = table.get(LANGUAGE).and_then(language_choice) {
             settings.language = language;
         }
-        if let Some(hotkey) = table.get("hotkey").and_then(Value::as_str) {
+        if let Some(hotkey) = table.get(HOTKEY).and_then(Value::as_str) {
             hotkey.clone_into(&mut settings.hotkey);
         }
         if let Some(hidden) = text_list(table, "hidden_pills") {
@@ -256,25 +279,12 @@ fn keep_broken_copy(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn has_unusable_values(table: &Table) -> bool {
-    let flags = [
-        "start_with_windows",
-        "usage_alerts",
-        "own_taskbar",
-        "taskbar_islands",
-        "count_notifications",
-        "show_calendar",
-        "windows_key_opens_start",
-        "show_recent_files",
-        "windows_pins_pending",
-        "start_pins_pending",
-    ];
-    let lists = ["hidden_pills", "pinned_apps", "start_pins"];
     let unusable =
         |key: &str, usable: fn(&Value) -> bool| table.get(key).is_some_and(|value| !usable(value));
-    flags.iter().any(|key| unusable(key, Value::is_bool))
-        || lists.iter().any(|key| unusable(key, is_text_list))
-        || unusable("hotkey", is_hotkey)
-        || unusable("language", |value| language_choice(value).is_some())
+    FLAGS.iter().any(|key| unusable(key, Value::is_bool))
+        || LISTS.iter().any(|key| unusable(key, is_text_list))
+        || unusable(HOTKEY, is_hotkey)
+        || unusable(LANGUAGE, |value| language_choice(value).is_some())
 }
 
 fn language_choice(value: &Value) -> Option<LanguageChoice> {
@@ -305,6 +315,21 @@ fn readable_lines(text: &str) -> Table {
         .filter_map(|line| line.parse::<Table>().ok())
         .flatten()
         .collect()
+}
+
+/// Every version writes one setting per line, which is what makes this enough.
+fn unknown_lines(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            line.parse::<Table>()
+                .is_ok_and(|table| !table.is_empty() && !table.keys().any(|key| is_known(key)))
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
+fn is_known(key: &str) -> bool {
+    FLAGS.contains(&key) || LISTS.contains(&key) || key == HOTKEY || key == LANGUAGE
 }
 
 fn read_flag(table: &Table, key: &str, flag: &mut bool) {
@@ -382,6 +407,7 @@ mod tests {
             windows_pins_pending: true,
             start_pins_pending: true,
             start_pins: Some(vec!["Example.App_abc!Main".to_owned()]),
+            unknown_lines: "clock_seconds = true\n".to_owned(),
         };
         settings.set_pill_shown("github", false);
         settings.set_pill_shown("limits", false);
@@ -420,9 +446,39 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_are_ignored() {
-        let settings = parsed("start_with_windows = true\ntheme = \"dark\"");
+    fn what_a_newer_version_wrote_is_written_back() {
+        let newer = "clock_seconds = true\nstart_with_windows = true\n\n# a note\naccents = [\"blue\", \"red\"]";
+        let mut settings = parsed(newer);
         assert!(settings.start_with_windows);
+        settings.usage_alerts = false;
+        let saved = settings.to_toml();
+        assert!(saved.ends_with("clock_seconds = true\naccents = [\"blue\", \"red\"]\n"));
+        assert_eq!(parsed(&saved), settings);
+        assert_eq!(parsed(&saved).to_toml(), saved);
+    }
+
+    #[test]
+    fn a_broken_file_also_keeps_what_a_newer_version_wrote() {
+        let parsed = Settings::parse("clock_seconds = true\nhotkey = \"Ctrl+");
+        assert!(parsed.broken);
+        assert!(
+            parsed
+                .settings
+                .to_toml()
+                .ends_with("clock_seconds = true\n")
+        );
+    }
+
+    #[test]
+    fn every_setting_the_file_holds_is_known() {
+        let settings = Settings {
+            pinned_apps: Some(Vec::new()),
+            start_pins: Some(Vec::new()),
+            ..Settings::default()
+        };
+        let table: Table = settings.to_toml().parse().expect("valid file");
+        assert_eq!(table.len(), FLAGS.len() + LISTS.len() + 2);
+        assert!(table.keys().all(|key| is_known(key)));
     }
 
     #[test]
