@@ -2,13 +2,15 @@ use std::mem::size_of;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN,
+    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::win32::class_of;
 
 const FLYOUT_CLASSES: [&str; 2] = ["ControlCenterWindow", "Windows.UI.Core.CoreWindow"];
+const MEANINGLESS_KEY: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
 /// Whether Start, quick settings, notifications or another panel of Windows has the foreground.
 pub(crate) fn windows_flyout_in_front() -> bool {
@@ -23,26 +25,52 @@ pub(crate) fn close_windows_flyout() -> bool {
     windows_flyout_in_front() && !modifier_held() && press_escape()
 }
 
+/// Presses a key without meaning. While the Windows key is held it makes a shortcut of it, so
+/// releasing it does not open the Start of Windows. It answers false when the key did not arrive,
+/// as with a program that runs as administrator in front.
+pub(crate) fn press_nothing() -> bool {
+    let pressed = send_key(MEANINGLESS_KEY, KEYBD_EVENT_FLAGS(0)) && is_held(MEANINGLESS_KEY);
+    send_key(MEANINGLESS_KEY, KEYEVENTF_KEYUP);
+    pressed
+}
+
+pub(crate) fn is_held(key: VIRTUAL_KEY) -> bool {
+    key_state(key) < 0
+}
+
+/// Whether the key is held or was pressed since the last time it was asked for.
+pub(crate) fn was_pressed(key: VIRTUAL_KEY) -> bool {
+    key_state(key) != 0
+}
+
+fn key_state(key: VIRTUAL_KEY) -> i16 {
+    // SAFETY: GetAsyncKeyState only reads the state of the keyboard.
+    unsafe { GetAsyncKeyState(i32::from(key.0)) }
+}
+
 /// Escape with a modifier is a shortcut of Windows, such as Ctrl + Esc for Start.
 fn modifier_held() -> bool {
     [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
         .into_iter()
-        // SAFETY: GetAsyncKeyState only reads the state of the keyboard.
-        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0)
+        .any(is_held)
 }
 
 fn press_escape() -> bool {
-    let inputs = [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP].map(|flags| INPUT {
+    send_key(VK_ESCAPE, KEYBD_EVENT_FLAGS(0)) && send_key(VK_ESCAPE, KEYEVENTF_KEYUP)
+}
+
+fn send_key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> bool {
+    let input = INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VK_ESCAPE,
+                wVk: key,
                 dwFlags: flags,
                 ..KEYBDINPUT::default()
             },
         },
-    });
+    };
     let size = i32::try_from(size_of::<INPUT>()).unwrap_or_default();
-    // SAFETY: `inputs` holds fully initialised keyboard inputs and `size` is the size of one.
-    unsafe { SendInput(&inputs, size) != 0 }
+    // SAFETY: `input` is a fully initialised keyboard input and `size` is its size.
+    unsafe { SendInput(&[input], size) != 0 }
 }

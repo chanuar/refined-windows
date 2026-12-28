@@ -52,6 +52,9 @@ pub trait Presenter {
 
     fn has_start_menu(&self) -> bool;
 
+    /// Whether the Windows key opens it too.
+    fn start_opens_with_windows_key(&self) -> bool;
+
     /// `room` is the height there is above the bar.
     fn start_menu(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<Scene>;
 

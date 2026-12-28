@@ -50,15 +50,16 @@ It replaces the Windows taskbar with a centered dock of pinned apps and open win
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/start-dark.webp"><img src="assets/start-light.webp" width="64%" alt="The Start menu with the pinned apps and the recent files"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/notifications-dark.webp"><img src="assets/notifications-light.webp" width="32%" alt="Notifications grouped by app, above a calendar of the month"></picture>
 
-- **Start**: pinned apps, all the installed ones, recent files and a search of apps and files. Just type to search, and right click an app to pin it, open its folder or uninstall it from Windows. The pinned apps are copied once from the Start menu of Windows and kept apart after that. The Windows key still opens the Start menu of Windows.
+- **Start**: opens with the Windows key or its button. It has the pinned apps, all the installed ones, recent files and a search of apps and files. Just type to search, and right click an app to pin it, open its folder or uninstall it from Windows. The pinned apps are copied once from the Start menu of Windows and kept apart after that. `Ctrl+Esc` still opens the Start menu of Windows, and a switch in the settings gives it the Windows key back.
 - **Clock**: click it for the notifications and the calendar. The wheel or the arrows change the month, and a click on the date folds the calendar. The moon turns do not disturb of Windows on and off. Turn on **Count notifications next to the clock**, in the settings or in that panel, to read, open or delete your notifications, grouped by app, and to see how many there are. Opening one opens its app: Windows does not tell other programs which conversation it came from, nor its buttons or pictures. `Win+N` still opens the panel of Windows.
 
-When Windows has an update waiting, the power menu does not offer to update and shut down. Use the Start menu of Windows for that.
+When Windows has an update waiting, the power menu does not offer to update and shut down. Press `Ctrl+Esc` and use the Start menu of Windows for that.
 
 ## Keyboard
 
 | Key | What it does |
 | --- | --- |
+| `Win` | Opens and closes the Start menu. The shortcuts of Windows, such as `Win+R`, stay the same. |
 | `Ctrl+Alt+B` | Opens the panels from anywhere. You can change it in the settings. |
 | `Left` `Right` | Move between panels: the pills, the tray icons, the connections, the sound, the notifications with the calendar and the settings. On a slider, change its value. |
 | `Tab` `Up` `Down` | Move inside a panel |
