@@ -1,8 +1,9 @@
 use std::time::Duration;
 use std::{error::Error, fmt, io};
 
-const SIGNED_OUT: [&str; 7] = [
-    "401",
+const SIGNED_OUT: [&str; 8] = [
+    "http 401",
+    ": 401 ",
     "unauthorized",
     "invalid_grant",
     "refresh the oauth2 token",
@@ -10,7 +11,7 @@ const SIGNED_OUT: [&str; 7] = [
     "been authenticated with glab",
     "no token",
 ];
-const RATE_LIMITED: [&str; 2] = ["429", "too many requests"];
+const RATE_LIMITED: [&str; 3] = ["http 429", ": 429 ", "too many requests"];
 const UNREACHABLE: [&str; 9] = [
     "dial tcp",
     "no such host",
@@ -92,12 +93,14 @@ mod tests {
             "401 Unauthorized (HTTP 401)",
             "ERROR no GitLab instances have been authenticated with glab; run `glab auth login`",
             "failed to refresh the OAuth2 token",
+            "x gitlab.example.com: API call failed: GET https://gitlab.example.com/api/v4/user: 401 {message: expired}",
         ] {
             assert!(matches!(cause(signed_out), GitLabError::NotSignedIn));
         }
         for unreachable in [
             "Get \"https://gitlab.example.com/api/v4/user\": dial tcp: lookup gitlab.example.com: no such host",
             "tls: failed to verify certificate: x509: certificate signed by unknown authority",
+            "read tcp 192.0.2.5:54013->192.0.2.9:443: connection reset by peer",
         ] {
             assert!(matches!(cause(unreachable), GitLabError::Unreachable));
         }
