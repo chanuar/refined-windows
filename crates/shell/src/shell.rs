@@ -307,6 +307,7 @@ impl State {
             self.refresh_status();
         } else {
             if self.full_check_due() {
+                self.hide_taskbars_again();
                 if self.band_window.is_some() && self.presenter.dock_outdated() {
                     self.refresh_dock();
                 }
@@ -995,6 +996,13 @@ impl State {
         if let Some(band_window) = self.band_window.as_mut() {
             band_window.hide();
         }
+    }
+
+    fn hide_taskbars_again(&self) {
+        self.hidden_taskbar.iter().for_each(HiddenTaskbar::hide_again);
+        self.secondaries
+            .iter()
+            .for_each(SecondaryBand::hide_taskbar_again);
     }
 
     fn taskbar_shown(&self, sender: WPARAM) {
