@@ -152,7 +152,10 @@ pub(crate) fn settings_panel(
     }
     switch_row(
         &mut column,
-        locale.pick("Avisar al llegar al 80 % de uso", "Warn me at 80% usage"),
+        locale.pick(
+            "Avisar al 80% y al 92% de uso",
+            "Warn me at 80% and 92% usage",
+        ),
         panel.usage_alerts,
         Preference::UsageAlerts,
     );
@@ -239,8 +242,8 @@ fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState, locale
         HotkeyState::Idle => (
             locale
                 .pick(
-                    "Abre el primer panel. Púlsalo para cambiarlo.",
-                    "Opens the first panel. Click it to change it.",
+                    "Abre el primer panel. Pulsa aquí para cambiarlo.",
+                    "Opens the first panel. Click here to change it.",
                 )
                 .to_owned(),
             palette.secondary(),

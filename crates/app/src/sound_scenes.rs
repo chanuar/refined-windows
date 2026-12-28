@@ -81,7 +81,10 @@ pub(crate) fn sound_panel(
     column.gap(4.0);
     draw_link(
         &mut column,
-        locale.pick("Ajustes de sonido de Windows", "Windows sound settings"),
+        locale.pick(
+            "Configuración de sonido de Windows",
+            "Windows sound settings",
+        ),
         Action::Dock(DockCommand::OpenSoundSettings),
     );
     column.into_scene(PANEL_WIDTH, PADDING_BOTTOM)

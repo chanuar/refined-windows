@@ -336,6 +336,25 @@ pub(crate) fn contributions_this_month(count: u32, month: u8, locale: Locale) ->
     }
 }
 
+/// The names of the long months do not fit in a tile.
+pub(crate) fn contributions_in_tile(count: u32, month: u8, locale: Locale) -> String {
+    let month = month_short(month, locale);
+    match (locale.language, count) {
+        (Language::Spanish, 1) => format!("contribución en {month}"),
+        (Language::Spanish, _) => format!("contribuciones en {month}"),
+        (Language::English, 1) => format!("contribution in {month}"),
+        (Language::English, _) => format!("contributions in {month}"),
+    }
+}
+
+pub(crate) const fn contributions_in_a_year(count: u32, locale: Locale) -> &'static str {
+    if count == 1 {
+        locale.pick("contribución en un año", "contribution in a year")
+    } else {
+        locale.pick("contribuciones en un año", "contributions in a year")
+    }
+}
+
 pub(crate) fn contributions_this_month_short(month: u8, locale: Locale) -> String {
     format!(
         "contrib. {} {}",
@@ -363,11 +382,13 @@ pub(crate) fn most_active_projects(month: u8, locale: Locale) -> String {
     )
 }
 
-pub(crate) fn contributions_since(day: CalendarDate, locale: Locale) -> String {
+pub(crate) fn contributions_since(count: u32, day: CalendarDate, locale: Locale) -> String {
     let month = month_label(day.month(), locale);
-    match locale.language {
-        Language::Spanish => format!("contribuciones desde el {} {month}", day.day()),
-        Language::English => format!("contributions since {month} {}", day.day()),
+    match (locale.language, count) {
+        (Language::Spanish, 1) => format!("contrib. desde el {} {month}", day.day()),
+        (Language::Spanish, _) => format!("contribs. desde el {} {month}", day.day()),
+        (Language::English, 1) => format!("contribution since {month} {}", day.day()),
+        (Language::English, _) => format!("contributions since {month} {}", day.day()),
     }
 }
 

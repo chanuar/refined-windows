@@ -105,8 +105,8 @@ const PILL_SWITCHES: [PillText; 5] = [
     PillText {
         pill: MEDIA_PILL,
         id: "media",
-        spanish: "Música",
-        english: "Music",
+        spanish: "Multimedia",
+        english: "Media",
     },
 ];
 

@@ -7,7 +7,7 @@ use refined_windows_sources::gitlab::GitLabSnapshot;
 
 use crate::account_view::{
     Site, check_color, conclusion_color, last_weeks, month_of, month_starts, pull_request_list,
-    run_meta, tile, week_slots,
+    run_meta, spoken_marks, tile, week_slots,
 };
 use crate::activity_panel::{
     ActivityPanel, MAX_ROWS, RepositoryBar, Row, RowList, Tile, activity_panel,
@@ -56,9 +56,17 @@ pub(crate) fn pill(
     PillView {
         scene: activity_pill(&pill, palette, metrics),
         name: format!(
-            "{}: {contributions} {}",
+            "{}: {contributions} {}{}",
             title(locale),
-            format::contributions_this_month(contributions, month, locale)
+            format::contributions_this_month(contributions, month, locale),
+            spoken_marks(
+                snapshot
+                    .has_failing_merge_request()
+                    .then(|| locale.pick("hay pipelines fallidas", "some pipelines failed")),
+                snapshot.review_requests.total,
+                stale.then(|| reading.age(now)),
+                locale
+            )
         ),
     }
 }
@@ -184,18 +192,16 @@ fn tiles(snapshot: &GitLabSnapshot, month: u8, locale: Locale) -> Vec<Tile> {
         tile(
             snapshot.calendar.total,
             if snapshot.is_whole_year {
-                locale
-                    .pick("contribuciones en un año", "contributions in a year")
-                    .to_owned()
+                format::contributions_in_a_year(snapshot.calendar.total, locale).to_owned()
             } else {
-                format::contributions_since(snapshot.calendar_from, locale)
+                format::contributions_since(snapshot.calendar.total, snapshot.calendar_from, locale)
             },
             &profile,
             false,
         ),
         tile(
             snapshot.month.contributions,
-            format::contributions_this_month(snapshot.month.contributions, month, locale),
+            format::contributions_in_tile(snapshot.month.contributions, month, locale),
             &profile,
             false,
         ),
@@ -401,7 +407,7 @@ pub(crate) mod tests {
         let (pill, panel) = draw(&gitlab(), None, 0, SPANISH);
         assert_eq!(
             pill.name,
-            "Actividad en GitLab: 38 contribuciones en diciembre"
+            "Actividad en GitLab: 38 contribuciones en diciembre, hay pipelines fallidas, 1 pendiente de tu revisión"
         );
         assert_eq!(texts(&pill.scene), ["38", "contrib. en dic."]);
         let shown = texts(&panel);
@@ -421,7 +427,10 @@ pub(crate) mod tests {
     #[test]
     fn every_text_has_an_english_version() {
         let (pill, panel) = draw(&gitlab(), None, 0, ENGLISH);
-        assert_eq!(pill.name, "GitLab activity: 38 contributions in December");
+        assert_eq!(
+            pill.name,
+            "GitLab activity: 38 contributions in December, some pipelines failed, 1 waiting for your review"
+        );
         let shown = texts(&panel);
         for text in [
             "contributions in a year",
@@ -471,7 +480,7 @@ pub(crate) mod tests {
         reading.value.is_whole_year = false;
         reading.value.calendar_from = CalendarDate::new(2026, 3, 9).expect("valid date");
         let (_, panel) = draw(&reading, None, 0, SPANISH);
-        assert!(texts(&panel).contains(&"contribuciones desde el 9 mar"));
+        assert!(texts(&panel).contains(&"contribs. desde el 9 mar"));
         let (_, panel) = draw(&reading, None, 0, ENGLISH);
         assert!(texts(&panel).contains(&"contributions since Mar 9"));
     }
