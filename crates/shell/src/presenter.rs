@@ -60,7 +60,9 @@ pub trait Presenter {
 
     fn start_menu_shown(&mut self, shown: bool);
 
-    fn typed(&mut self, edit: &TextEdit);
+    fn typed_in_start(&mut self, edit: &TextEdit);
+
+    fn typed_in_connections(&mut self, edit: &TextEdit);
 
     /// Whether there was a step to undo before leaving the Start menu.
     fn step_back_in_start(&mut self) -> bool;

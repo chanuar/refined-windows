@@ -35,6 +35,9 @@ impl State {
             self.start_key(VIRTUAL_KEY(key), modifiers);
             return;
         }
+        if self.field_key(VIRTUAL_KEY(key), modifiers) {
+            return;
+        }
         let shift = modifiers.contains(Modifiers::SHIFT);
         match VIRTUAL_KEY(key) {
             VK_ESCAPE => self.dismiss_panel(),

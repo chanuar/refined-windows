@@ -1131,6 +1131,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         Some(connections_panel(
             &reading,
             connections.view(),
+            connections.form(),
             &self.palette,
             metrics,
             locale,
@@ -1234,8 +1235,14 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         }
     }
 
-    fn typed(&mut self, edit: &TextEdit) {
+    fn typed_in_start(&mut self, edit: &TextEdit) {
         self.start_menu.typed(edit);
+    }
+
+    fn typed_in_connections(&mut self, edit: &TextEdit) {
+        if let Some(connections) = self.connections.as_mut() {
+            connections.typed(edit);
+        }
     }
 
     fn step_back_in_start(&mut self) -> bool {
@@ -1286,7 +1293,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             Action::StepLevel(level, step) => self.step_level(level, *step),
             Action::Connections(command) => {
                 if let Some(connections) = self.connections.as_mut() {
-                    connections.run(*command);
+                    connections.run(command.clone());
                 }
             }
             Action::Sound(command) => {

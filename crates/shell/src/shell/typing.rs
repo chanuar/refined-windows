@@ -1,0 +1,142 @@
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VIRTUAL_KEY, VK_A, VK_BACK, VK_DELETE, VK_END, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
+    VK_V,
+};
+
+use refined_windows_core::hotkey::Modifiers;
+use refined_windows_core::scene::Action;
+use refined_windows_core::text_field::TextEdit;
+
+use super::State;
+use crate::clipboard;
+use crate::panel_window::{PanelContent, PanelWindow};
+
+#[derive(Default)]
+pub(super) struct TypingState {
+    pub(super) pressed_with_space: bool,
+    high_surrogate: Option<u16>,
+}
+
+impl State {
+    /// Whether the key belongs to the field that has the focus.
+    pub(super) fn field_key(&mut self, key: VIRTUAL_KEY, modifiers: Modifiers) -> bool {
+        let writing = self.has_focused_field();
+        self.typing.pressed_with_space = key == VK_SPACE && !writing;
+        if !writing {
+            return false;
+        }
+        if key == VK_RETURN {
+            let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
+            if let Some(action) = focused.and_then(Action::on_return) {
+                self.perform(&action);
+            }
+            return true;
+        }
+        key == VK_SPACE || self.edit_with(key, modifiers, true)
+    }
+
+    pub(super) fn edit_with(
+        &mut self,
+        key: VIRTUAL_KEY,
+        modifiers: Modifiers,
+        writing: bool,
+    ) -> bool {
+        let control = modifiers.contains(Modifiers::CONTROL);
+        let shortcut = control && !modifiers.contains(Modifiers::ALT);
+        let edit = match key {
+            VK_V if shortcut => {
+                self.paste();
+                return true;
+            }
+            VK_A if shortcut => TextEdit::SelectAll,
+            VK_BACK if control => TextEdit::DeleteWordBefore,
+            VK_BACK => TextEdit::DeleteBefore,
+            VK_DELETE => TextEdit::DeleteAfter,
+            VK_LEFT if writing => TextEdit::Left,
+            VK_RIGHT if writing => TextEdit::Right,
+            VK_HOME if writing => TextEdit::Start,
+            VK_END if writing => TextEdit::End,
+            _ => return false,
+        };
+        self.write(&edit);
+        true
+    }
+
+    pub(super) fn panel_character(&mut self, sender: WPARAM, unit: LPARAM) {
+        let takes_text = self.panel.as_ref().is_some_and(|panel| panel.sent(sender))
+            && (self.panel_shows(PanelContent::Start) || self.has_focused_field());
+        let Ok(unit) = u16::try_from(unit.0) else {
+            return;
+        };
+        if !takes_text {
+            return;
+        }
+        let Some(character) = whole_character(&mut self.typing.high_surrogate, unit) else {
+            return;
+        };
+        let already_pressed = character == ' ' && self.typing.pressed_with_space;
+        if !character.is_control() && !already_pressed {
+            self.write(&TextEdit::Insert(character.to_string()));
+        }
+    }
+
+    pub(super) fn focus_field(&mut self) {
+        if let Some(panel) = self.panel.as_mut() {
+            panel.focus_first(&self.glass, Action::is_field);
+        }
+    }
+
+    fn has_focused_field(&self) -> bool {
+        self.panel
+            .as_ref()
+            .and_then(|panel| panel.focused_action())
+            .is_some_and(Action::is_field)
+    }
+
+    fn write(&mut self, edit: &TextEdit) {
+        let in_start = self.panel_shows(PanelContent::Start);
+        if in_start {
+            self.presenter.typed_in_start(edit);
+        } else {
+            self.presenter.typed_in_connections(edit);
+        }
+        self.refresh_panel();
+        if in_start {
+            self.focus_search();
+        }
+    }
+
+    fn paste(&mut self) {
+        let window = self.panel.as_ref().map(PanelWindow::hwnd);
+        if let Some(text) = window.and_then(clipboard::text) {
+            self.write(&TextEdit::Insert(text));
+        }
+    }
+}
+
+/// Windows sends characters such as emoji in two halves.
+fn whole_character(high: &mut Option<u16>, unit: u16) -> Option<char> {
+    if (0xD800..0xDC00).contains(&unit) {
+        *high = Some(unit);
+        return None;
+    }
+    let units = high.take().into_iter().chain([unit]);
+    char::decode_utf16(units).last()?.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_character_in_two_halves_is_put_together() {
+        let mut high = None;
+        assert_eq!(whole_character(&mut high, 0x00F1), Some('ñ'));
+        assert_eq!(whole_character(&mut high, 0xD83D), None);
+        assert_eq!(whole_character(&mut high, 0xDE00), Some('😀'));
+        assert_eq!(whole_character(&mut high, 0xDE00), None);
+        assert_eq!(whole_character(&mut high, 0xD83D), None);
+        assert_eq!(whole_character(&mut high, 0x0061), Some('a'));
+    }
+}

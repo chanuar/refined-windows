@@ -1,5 +1,4 @@
 use crate::scene::{Action, Area, Font, Scene, Shape};
-use crate::start::StartCommand;
 
 const AVERAGE_GLYPH_WIDTH: f32 = 0.55;
 const LINE_HEIGHT: f32 = 1.35;
@@ -22,8 +21,10 @@ pub enum Role {
         percent: u8,
     },
     Text,
-    /// A field to write in. What it holds is in `Element::value`.
-    Field,
+    /// A field to write in. What it shows is in `Element::value`.
+    Field {
+        is_password: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,10 +67,7 @@ pub fn elements(scene: &Scene) -> Vec<Element> {
                     .iter()
                     .find(|tile| tile.area == hit.area)
                     .map(|tile| tile.id.clone()),
-                value: scene
-                    .typed
-                    .clone()
-                    .filter(|_| hit.action == Action::Start(StartCommand::EditSearch)),
+                value: scene.typed.clone().filter(|_| hit.action.is_field()),
             }
         })
         .collect();
@@ -102,7 +100,9 @@ fn role_of(scene: &Scene, action: &Action, label: Option<&Label>) -> Role {
     match (action, label.and_then(|label| label.checked)) {
         (_, Some(on)) => Role::Switch { on },
         (Action::OpenUrl(_), None) => Role::Link,
-        (Action::Start(StartCommand::EditSearch), None) => Role::Field,
+        (action, None) if action.is_field() => Role::Field {
+            is_password: scene.hides_text,
+        },
         _ => Role::Button,
     }
 }

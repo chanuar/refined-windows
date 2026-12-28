@@ -3,16 +3,23 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use refined_windows_core::connections::{ConnectionsCommand, ConnectionsView, RadioKind};
+use refined_windows_core::connections::{
+    ConnectionsCommand, ConnectionsView, NetworkId, RadioKind,
+};
 use refined_windows_core::slider::stepped;
+use refined_windows_core::text_field::TextEdit;
 use refined_windows_shell::start_com_thread;
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
 use crate::bluetooth_audio::BluetoothAudio;
 use crate::brightness::Screens;
+use crate::connection_form::ConnectionForm;
 use crate::network::Network;
+use crate::new_devices::{Finder, NewDevice, PairProblem, Pairing, PairingStep};
 use crate::radios::{self, Link, PairedDevice, RadioProblem};
-use crate::wifi::{NearbyNetworks, WifiClient};
+use crate::wifi::{Joining, NearbyNetworks, WifiClient, WifiNetwork};
+use crate::wifi_events::JoinProblem;
+use crate::wifi_profile::Password;
 
 const READ_EVERY: Duration = Duration::from_secs(2);
 const READ_EVERY_WHILE_LINKING: Duration = Duration::from_millis(500);
@@ -20,6 +27,19 @@ const SCAN_EVERY: Duration = Duration::from_secs(10);
 /// Windows takes up to four seconds to complete a scan, and longer right after turning on.
 const FIRST_SCAN: Duration = Duration::from_secs(8);
 const LONGEST_LINK: Duration = Duration::from_secs(15);
+const LONGEST_JOIN: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Join {
+    pub(crate) network: NetworkId,
+    pub(crate) state: JoinState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinState {
+    Trying,
+    Failed(JoinProblem),
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ConnectionsReading {
@@ -31,9 +51,30 @@ pub(crate) struct ConnectionsReading {
     pub(crate) devices: Vec<PairedDevice>,
     pub(crate) screens: Vec<Screen>,
     pub(crate) problem: Option<(RadioKind, RadioProblem)>,
+    pub(crate) join: Option<Join>,
+    pub(crate) new_devices: Vec<NewDevice>,
+    pub(crate) pairing: Option<(NewDevice, PairingStep)>,
+    /// The device that was being added is ready.
+    pub(crate) has_paired: bool,
 }
 
 impl ConnectionsReading {
+    pub(crate) fn network(&self, id: &NetworkId) -> Option<&WifiNetwork> {
+        let NearbyNetworks::Found(networks) = &self.networks else {
+            return None;
+        };
+        networks.iter().find(|network| network.id() == *id)
+    }
+
+    pub(crate) fn is_connected_to(&self, id: &NetworkId) -> bool {
+        self.network(id).is_some_and(|network| network.connected)
+    }
+
+    pub(crate) fn join_of(&self, id: &NetworkId) -> Option<JoinState> {
+        let join = self.join.as_ref().filter(|join| join.network == *id)?;
+        Some(join.state)
+    }
+
     pub(crate) const fn radio(&self, kind: RadioKind) -> Option<bool> {
         match kind {
             RadioKind::Wifi => self.wifi_on,
@@ -61,6 +102,10 @@ enum Request {
     Turn(RadioKind, bool),
     SetBrightness(String, u8),
     Link { device: u64, connect: bool },
+    Join(NetworkId, Option<Password>),
+    Leave(NetworkId),
+    Pair(String),
+    AnswerPairing { accept: bool, code: String },
     Watch(Option<ConnectionsView>),
 }
 
@@ -84,6 +129,7 @@ struct Asked {
     radios: HashMap<RadioKind, (u64, bool)>,
     brightness: HashMap<String, (u64, u8)>,
     links: HashMap<u64, (u64, bool)>,
+    join: Option<(u64, NetworkId)>,
 }
 
 impl Asked {
@@ -91,6 +137,7 @@ impl Asked {
         self.radios.retain(|_, (number, _)| *number > applied);
         self.brightness.retain(|_, (number, _)| *number > applied);
         self.links.retain(|_, (number, _)| *number > applied);
+        self.join.take_if(|(number, _)| *number <= applied);
     }
 
     fn put_on(&self, reading: &mut ConnectionsReading) {
@@ -98,6 +145,12 @@ impl Asked {
             if let Some(shown) = reading.radio_mut(kind) {
                 *shown = on;
             }
+        }
+        if let Some((_, network)) = &self.join {
+            reading.join = Some(Join {
+                network: network.clone(),
+                state: JoinState::Trying,
+            });
         }
         for device in &mut reading.devices {
             if let Some(&(_, connect)) = self.links.get(&device.address) {
@@ -118,6 +171,7 @@ pub(crate) struct Connections {
     asked: Asked,
     sent: u64,
     watched: Option<ConnectionsView>,
+    form: ConnectionForm,
 }
 
 impl Connections {
@@ -139,6 +193,7 @@ impl Connections {
             asked: Asked::default(),
             sent: 0,
             watched: None,
+            form: ConnectionForm::default(),
         }
     }
 
@@ -149,6 +204,9 @@ impl Connections {
             ConnectionsReading::clone(&published.reading)
         };
         self.asked.put_on(&mut reading);
+        if let Some(view) = self.watched {
+            self.follow(Some(self.form.view_after(view, &reading)));
+        }
         reading
     }
 
@@ -156,16 +214,82 @@ impl Connections {
         self.watched.unwrap_or_default()
     }
 
+    pub(crate) const fn form(&self) -> &ConnectionForm {
+        &self.form
+    }
+
+    pub(crate) fn typed(&mut self, edit: &TextEdit) {
+        self.form.edit(edit);
+    }
+
     pub(crate) fn run(&mut self, command: ConnectionsCommand) {
         match command {
             ConnectionsCommand::Toggle(kind) => self.toggle(kind),
-            ConnectionsCommand::Show(view) => self.follow(Some(view)),
+            ConnectionsCommand::Show(view) | ConnectionsCommand::GoBack(view) => {
+                self.follow(Some(view));
+            }
+            ConnectionsCommand::Choose(network) => self.choose(&network),
+            ConnectionsCommand::Submit => self.submit(),
+            ConnectionsCommand::Leave(network) => {
+                self.send(Request::Leave(network));
+            }
+            ConnectionsCommand::EditText => {}
+            ConnectionsCommand::SetText(text) => self.form.set_text(&text),
+            ConnectionsCommand::ToggleHiddenText => self.form.shows_text = !self.form.shows_text,
+            ConnectionsCommand::Pair(device) => {
+                self.send(Request::Pair(device));
+            }
+            ConnectionsCommand::AnswerPairing { accept } => self.answer_pairing(accept),
             ConnectionsCommand::Link { device, .. } if self.is_changing(device) => {}
             ConnectionsCommand::Link { device, connect } => {
                 let number = self.send(Request::Link { device, connect });
                 self.asked.links.insert(device, (number, connect));
             }
         }
+    }
+
+    /// A network that Windows remembers is joined at once, unless its password stopped working.
+    fn choose(&mut self, id: &NetworkId) {
+        let reading = self.reading();
+        let Some(network) = reading.network(id) else {
+            return;
+        };
+        let join = reading.join_of(id);
+        if join == Some(JoinState::Trying) {
+            return;
+        }
+        if network.saved_as.is_some() && join != Some(JoinState::Failed(JoinProblem::WrongPassword))
+        {
+            self.join(id.clone(), None);
+        } else {
+            self.follow(Some(ConnectionsView::Network));
+            self.form = ConnectionForm::for_network(network.clone());
+        }
+    }
+
+    fn submit(&mut self) {
+        if self.view() == ConnectionsView::NewDevices {
+            self.answer_pairing(true);
+            return;
+        }
+        match self.form.ready() {
+            Some(Ok((network, password))) => self.join(network, password),
+            Some(Err(problem)) => self.form.problem = Some(problem),
+            None => {}
+        }
+    }
+
+    fn join(&mut self, network: NetworkId, password: Option<Password>) {
+        if self.reading().join_of(&network) != Some(JoinState::Trying) {
+            let number = self.send(Request::Join(network.clone(), password));
+            self.asked.join = Some((number, network));
+        }
+    }
+
+    fn answer_pairing(&mut self, accept: bool) {
+        let code = self.form.text().to_owned();
+        self.form = ConnectionForm::default();
+        self.send(Request::AnswerPairing { accept, code });
     }
 
     fn is_changing(&mut self, address: u64) -> bool {
@@ -201,6 +325,7 @@ impl Connections {
 
     fn follow(&mut self, view: Option<ConnectionsView>) {
         if self.watched != view {
+            self.form = ConnectionForm::default();
             self.watched = view;
             self.send(Request::Watch(view));
         }
@@ -238,10 +363,19 @@ impl LinkAttempt {
     }
 }
 
+struct JoinAttempt {
+    network: NetworkId,
+    joining: Joining,
+    until: Instant,
+}
+
 struct Worker<F> {
     watching: Option<ConnectionsView>,
     screens: Screens,
     wifi: Option<WifiClient>,
+    join: Option<JoinAttempt>,
+    finder: Option<Finder>,
+    pairing: Option<Pairing>,
     scanned_at: Option<Instant>,
     searching_since: Option<Instant>,
     links: HashMap<u64, LinkAttempt>,
@@ -257,6 +391,9 @@ impl<F: Fn()> Worker<F> {
             watching: None,
             screens: Screens::default(),
             wifi: None,
+            join: None,
+            finder: None,
+            pairing: None,
             scanned_at: None,
             searching_since: None,
             links: HashMap::new(),
@@ -272,7 +409,7 @@ impl<F: Fn()> Worker<F> {
         self.read_screens();
         self.publish(0);
         loop {
-            let first = if self.watching.is_some() {
+            let first = if self.watching.is_some() || self.join.is_some() {
                 match inbox.recv_timeout(self.read_every()) {
                     Ok(request) => Some(request),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -290,7 +427,10 @@ impl<F: Fn()> Worker<F> {
 
     fn read_every(&self) -> Duration {
         let changing = |device: &PairedDevice| matches!(device.link, Some(Link::Changing { .. }));
-        if self.reading.devices.iter().any(changing) {
+        if self.join.is_some()
+            || self.watching == Some(ConnectionsView::NewDevices)
+            || self.reading.devices.iter().any(changing)
+        {
             READ_EVERY_WHILE_LINKING
         } else {
             READ_EVERY
@@ -321,11 +461,34 @@ impl<F: Fn()> Worker<F> {
                     self.ask_link(device, connect);
                     read = true;
                 }
+                Request::Join(network, password) => {
+                    self.ask_join(network, password.as_ref());
+                    read = true;
+                }
+                Request::Leave(network) => {
+                    if let Some(wifi) = &self.wifi {
+                        wifi.leave(&network);
+                    }
+                    read = true;
+                }
+                Request::Pair(device) => {
+                    self.reading.pairing = None;
+                    self.pairing = self.finder.as_ref().and_then(|finder| finder.pair(&device));
+                    read = true;
+                }
+                Request::AnswerPairing { accept, code } => {
+                    self.answer_pairing(accept, &code);
+                    read = true;
+                }
                 Request::Watch(view) => {
                     if view.is_none() {
                         self.reading.problem = None;
                         self.links.clear();
                     }
+                    if self.join.is_none() {
+                        self.reading.join = None;
+                    }
+                    self.reading.has_paired = false;
                     opened |= self.watching.is_none() && view.is_some();
                     self.watching = view;
                     read |= view.is_some();
@@ -351,6 +514,97 @@ impl<F: Fn()> Worker<F> {
         self.read_links();
         radios::sort_devices(&mut self.reading.devices);
         self.read_networks();
+        self.read_join();
+        self.read_new_devices();
+    }
+
+    fn ask_join(&mut self, network: NetworkId, password: Option<&Password>) {
+        self.join = None;
+        let asked = self
+            .wifi
+            .as_ref()
+            .map_or(Err(JoinProblem::NoAnswer), |wifi| {
+                wifi.join(&network, password)
+            });
+        self.reading.join = Some(Join {
+            network: network.clone(),
+            state: asked
+                .as_ref()
+                .err()
+                .map_or(JoinState::Trying, |problem| JoinState::Failed(*problem)),
+        });
+        self.join = asked.ok().map(|joining| JoinAttempt {
+            network,
+            joining,
+            until: Instant::now() + LONGEST_JOIN,
+        });
+    }
+
+    fn read_join(&mut self) {
+        let (Some(attempt), Some(wifi)) = (&self.join, &self.wifi) else {
+            return;
+        };
+        let late = Instant::now() >= attempt.until;
+        let outcome = wifi
+            .outcome(&attempt.joining)
+            .or_else(|| late.then_some(Err(JoinProblem::NoAnswer)));
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.reading.join = outcome.err().map(|problem| Join {
+            network: attempt.network.clone(),
+            state: JoinState::Failed(problem),
+        });
+        self.join = None;
+        self.reading.wifi_name = radios::connected_wifi();
+        self.read_networks();
+    }
+
+    fn read_new_devices(&mut self) {
+        if self.watching != Some(ConnectionsView::NewDevices)
+            || self.reading.bluetooth_on != Some(true)
+        {
+            self.pairing = None;
+            self.finder = None;
+            self.reading.pairing = None;
+            self.reading.new_devices.clear();
+            return;
+        }
+        if self.finder.is_none() {
+            self.finder = Finder::start().ok();
+        }
+        self.read_pairing();
+        self.reading.new_devices = self.finder.as_ref().map_or_else(Vec::new, Finder::devices);
+    }
+
+    fn read_pairing(&mut self) {
+        let Some(pairing) = &self.pairing else {
+            return;
+        };
+        let step = match pairing.outcome() {
+            None => Some(pairing.step()),
+            Some(Ok(())) => None,
+            Some(Err(problem)) => Some(PairingStep::Failed(problem)),
+        };
+        self.reading.has_paired = step.is_none();
+        let is_over = matches!(step, None | Some(PairingStep::Failed(_)));
+        self.reading.pairing = step.map(|step| (pairing.device.clone(), step));
+        if is_over {
+            self.pairing = None;
+        }
+    }
+
+    fn answer_pairing(&mut self, accept: bool, code: &str) {
+        let Some(pairing) = &self.pairing else {
+            self.reading.pairing = None;
+            return;
+        };
+        pairing.answer(accept, code);
+        if !accept {
+            let refused = PairingStep::Failed(PairProblem::Refused);
+            self.reading.pairing = Some((pairing.device.clone(), refused));
+            self.pairing = None;
+        }
     }
 
     fn ask_link(&mut self, device: u64, connect: bool) {
@@ -386,7 +640,13 @@ impl<F: Fn()> Worker<F> {
     }
 
     fn read_networks(&mut self) {
-        if self.watching != Some(ConnectionsView::Wifi) || self.reading.wifi_on != Some(true) {
+        let in_use = self.join.is_some()
+            || matches!(
+                self.watching,
+                Some(ConnectionsView::Wifi | ConnectionsView::Network)
+            );
+        if !in_use || self.reading.wifi_on != Some(true) {
+            self.join = None;
             self.wifi = None;
             self.scanned_at = None;
             self.searching_since = None;
@@ -400,10 +660,10 @@ impl<F: Fn()> Worker<F> {
             self.reading.networks = NearbyNetworks::Unavailable;
             return;
         };
-        if self
+        let scan_is_old = self
             .scanned_at
-            .is_none_or(|scanned| scanned.elapsed() >= SCAN_EVERY)
-        {
+            .is_none_or(|scanned| scanned.elapsed() >= SCAN_EVERY);
+        if self.join.is_none() && scan_is_old {
             wifi.scan();
             self.scanned_at = Some(Instant::now());
         }
@@ -469,6 +729,7 @@ fn without_repeated_levels(batch: Vec<Numbered>) -> Vec<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wifi::tests::network;
 
     fn connections(reading: ConnectionsReading) -> (Connections, Receiver<Numbered>) {
         let (requests, inbox) = mpsc::channel();
@@ -580,6 +841,84 @@ mod tests {
         assert!(inbox.try_recv().is_err());
         lock(&connections.published).applied = 1;
         assert_eq!(connections.reading().devices[0].link, Some(Link::Available));
+    }
+
+    fn nearby(networks: Vec<WifiNetwork>) -> ConnectionsReading {
+        ConnectionsReading {
+            wifi_on: Some(true),
+            networks: NearbyNetworks::Found(networks),
+            ..ConnectionsReading::default()
+        }
+    }
+
+    #[test]
+    fn a_new_network_asks_for_its_password_before_joining() {
+        let cafe = network("Cafe", 60);
+        let (mut connections, inbox) = connections(nearby(vec![cafe.clone()]));
+        connections.run(ConnectionsCommand::Show(ConnectionsView::Wifi));
+        connections.run(ConnectionsCommand::Choose(cafe.id()));
+        assert_eq!(connections.view(), ConnectionsView::Network);
+        connections.run(ConnectionsCommand::SetText("short".to_owned()));
+        connections.run(ConnectionsCommand::Submit);
+        assert_eq!(
+            connections.form().problem,
+            Some(JoinProblem::ImpossiblePassword)
+        );
+        connections.run(ConnectionsCommand::SetText("long enough".to_owned()));
+        connections.run(ConnectionsCommand::Submit);
+        connections.run(ConnectionsCommand::Submit);
+        assert_eq!(
+            connections.reading().join_of(&cafe.id()),
+            Some(JoinState::Trying)
+        );
+        let joins = inbox
+            .try_iter()
+            .map(|sent| sent.request)
+            .filter(|request| *request == Request::Join(cafe.id(), Password::new("long enough")));
+        assert_eq!(joins.count(), 1);
+    }
+
+    #[test]
+    fn a_saved_network_joins_at_once_until_its_password_fails() {
+        let home = WifiNetwork {
+            saved_as: Some("Home".to_owned()),
+            ..network("Home", 90)
+        };
+        let (mut connections, inbox) = connections(nearby(vec![home.clone()]));
+        connections.run(ConnectionsCommand::Show(ConnectionsView::Wifi));
+        connections.run(ConnectionsCommand::Choose(home.id()));
+        assert_eq!(connections.view(), ConnectionsView::Wifi);
+        let last = inbox.try_iter().last().map(|sent| sent.request);
+        assert_eq!(last, Some(Request::Join(home.id(), None)));
+        *lock(&connections.published) = Published {
+            applied: 2,
+            reading: Arc::new(ConnectionsReading {
+                join: Some(Join {
+                    network: home.id(),
+                    state: JoinState::Failed(JoinProblem::WrongPassword),
+                }),
+                ..nearby(vec![home.clone()])
+            }),
+        };
+        connections.run(ConnectionsCommand::Choose(home.id()));
+        assert_eq!(connections.view(), ConnectionsView::Network);
+    }
+
+    #[test]
+    fn the_list_comes_back_when_the_network_works() {
+        let cafe = network("Cafe", 60);
+        let (mut connections, _inbox) = connections(nearby(vec![cafe.clone()]));
+        connections.run(ConnectionsCommand::Show(ConnectionsView::Wifi));
+        connections.run(ConnectionsCommand::Choose(cafe.id()));
+        connections.run(ConnectionsCommand::SetText("long enough".to_owned()));
+        let joined = WifiNetwork {
+            connected: true,
+            ..cafe
+        };
+        lock(&connections.published).reading = Arc::new(nearby(vec![joined]));
+        let _reading = connections.reading();
+        assert_eq!(connections.view(), ConnectionsView::Wifi);
+        assert_eq!(connections.form().text(), "");
     }
 
     #[test]

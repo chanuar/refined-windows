@@ -25,10 +25,11 @@ use windows::Win32::UI::Accessibility::{
     UIA_ControlTypePropertyId, UIA_E_ELEMENTNOTAVAILABLE, UIA_EditControlTypeId,
     UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HyperlinkControlTypeId,
     UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
-    UIA_IsOffscreenPropertyId, UIA_LocalizedControlTypePropertyId, UIA_NamePropertyId,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId, UIA_RangeValuePatternId,
-    UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_ValueValuePropertyId, UiaAppendRuntimeId, UiaHostProviderFromHwnd, UiaRect,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LocalizedControlTypePropertyId,
+    UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId,
+    UIA_RangeValuePatternId, UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
+    UIA_ValuePatternId, UIA_ValueValuePropertyId, UiaAppendRuntimeId, UiaHostProviderFromHwnd,
+    UiaRect,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
 use windows::core::{BOOL, BSTR, Error, HRESULT, IUnknown, Interface, PCWSTR, Result, implement};
@@ -36,7 +37,6 @@ use windows::core::{BOOL, BSTR, Error, HRESULT, IUnknown, Interface, PCWSTR, Res
 use refined_windows_core::accessibility::{Element, Role};
 use refined_windows_core::scene::{Action, Area, Point};
 use refined_windows_core::slider::{LARGE_STEP, SMALL_STEP};
-use refined_windows_core::start::StartCommand;
 
 use super::{Described, Focus, Kind, Press};
 
@@ -243,7 +243,7 @@ impl IRawElementProviderSimple_Impl for ElementProvider_Impl {
                 let range: IRangeValueProvider = provider.into();
                 range.cast()
             }
-            (UIA_ValuePatternId, Role::Field) => {
+            (UIA_ValuePatternId, Role::Field { .. }) => {
                 let value: IValueProvider = provider.into();
                 value.cast()
             }
@@ -260,9 +260,10 @@ impl IRawElementProviderSimple_Impl for ElementProvider_Impl {
         Ok(match property {
             UIA_NamePropertyId => element.name.as_str().into(),
             UIA_ControlTypePropertyId => control_type(element.role).0.into(),
-            UIA_ValueValuePropertyId if element.role == Role::Field => {
+            UIA_ValueValuePropertyId if matches!(element.role, Role::Field { .. }) => {
                 element.value.unwrap_or_default().as_str().into()
             }
+            UIA_IsPasswordPropertyId => (element.role == Role::Field { is_password: true }).into(),
             UIA_LocalizedControlTypePropertyId if matches!(element.role, Role::Switch { .. }) => {
                 self.window.snapshot().switch_name.into()
             }
@@ -339,9 +340,7 @@ impl IToggleProvider_Impl for ElementProvider_Impl {
     fn ToggleState(&self) -> Result<ToggleState> {
         match self.current()?.role {
             Role::Switch { on } => Ok(toggle_state(on)),
-            Role::Slider { .. } | Role::Button | Role::Link | Role::Text | Role::Field => {
-                Err(gone())
-            }
+            _ => Err(gone()),
         }
     }
 }
@@ -392,13 +391,14 @@ impl IRangeValueProvider_Impl for ElementProvider_Impl {
 
 impl IValueProvider_Impl for ElementProvider_Impl {
     fn SetValue(&self, value: &PCWSTR) -> Result<()> {
-        if self.current()?.role != Role::Field || value.is_null() {
+        let field = self.current()?.action.ok_or_else(gone)?;
+        if value.is_null() {
             return Err(gone());
         }
         // SAFETY: the caller passes a text that ends in a nul and outlives the call.
         let text = unsafe { value.to_string() }?;
-        self.window
-            .press(Press::Action(Action::Start(StartCommand::SetSearch(text))));
+        let written = field.with_text(text).ok_or_else(gone)?;
+        self.window.press(Press::Action(written));
         Ok(())
     }
 
@@ -422,7 +422,7 @@ const fn control_type(role: Role) -> UIA_CONTROLTYPE_ID {
         Role::Slider { .. } => UIA_SliderControlTypeId,
         Role::Link => UIA_HyperlinkControlTypeId,
         Role::Text => UIA_TextControlTypeId,
-        Role::Field => UIA_EditControlTypeId,
+        Role::Field { .. } => UIA_EditControlTypeId,
     }
 }
 

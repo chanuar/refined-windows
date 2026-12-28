@@ -34,6 +34,17 @@ impl TextField {
         self.all_selected
     }
 
+    /// The same field with its text hidden.
+    #[must_use]
+    pub fn with_each_character_as(&self, character: char) -> Self {
+        let hidden = |text: &str| -> String { text.chars().map(|_| character).collect() };
+        Self {
+            text: hidden(&self.text),
+            caret: hidden(self.before_caret()).len(),
+            all_selected: self.all_selected,
+        }
+    }
+
     pub fn is_blank(&self) -> bool {
         self.text.trim().is_empty()
     }

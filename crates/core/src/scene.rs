@@ -271,10 +271,37 @@ impl Action {
 
     /// Areas as large as the panel, or drawn with their own look, get no light under the pointer.
     pub const fn lights_up(&self) -> bool {
-        !matches!(
+        !self.is_field() && !matches!(self, Self::Slide(_) | Self::Start(StartCommand::CloseMenu))
+    }
+
+    /// Whether its area is a field to write in.
+    pub const fn is_field(&self) -> bool {
+        matches!(
             self,
-            Self::Slide(_) | Self::Start(StartCommand::EditSearch | StartCommand::CloseMenu)
+            Self::Start(StartCommand::EditSearch) | Self::Connections(ConnectionsCommand::EditText)
         )
+    }
+
+    pub fn on_return(&self) -> Option<Self> {
+        match self {
+            Self::Connections(ConnectionsCommand::EditText) => {
+                Some(Self::Connections(ConnectionsCommand::Submit))
+            }
+            _ => None,
+        }
+    }
+
+    /// What replaces the whole text of a field.
+    pub fn with_text(&self, text: String) -> Option<Self> {
+        match self {
+            Self::Start(StartCommand::EditSearch) => {
+                Some(Self::Start(StartCommand::SetSearch(text)))
+            }
+            Self::Connections(ConnectionsCommand::EditText) => {
+                Some(Self::Connections(ConnectionsCommand::SetText(text)))
+            }
+            _ => None,
+        }
     }
 
     /// The action of the hit area this one comes from.
@@ -282,6 +309,9 @@ impl Action {
     pub fn control(&self) -> Self {
         match self {
             Self::Start(StartCommand::SetSearch(_)) => Self::Start(StartCommand::EditSearch),
+            Self::Connections(ConnectionsCommand::SetText(_)) => {
+                Self::Connections(ConnectionsCommand::EditText)
+            }
             Self::SetLevel(level, _) | Self::StepLevel(level, _) => Self::Slide(level.clone()),
             other => other.clone(),
         }
@@ -329,8 +359,10 @@ pub struct Scene {
     pub wave: Option<Wave>,
     /// What an open menu covers. A right click there opens another menu instead.
     pub covered: Vec<HitArea>,
-    /// What the user wrote in the search field, if there is one.
+    /// What the field shows, if there is one.
     pub typed: Option<String>,
+    /// The field shows dots instead of its text.
+    pub hides_text: bool,
 }
 
 impl Scene {
@@ -348,6 +380,7 @@ impl Scene {
             wave: None,
             covered: Vec::new(),
             typed: None,
+            hides_text: false,
         }
     }
 

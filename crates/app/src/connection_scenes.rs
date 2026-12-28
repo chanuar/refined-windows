@@ -4,8 +4,10 @@ use refined_windows_core::dock::DockCommand;
 use refined_windows_core::scene::{Action, Area, Color, HitArea, Scene, TextMetrics, Weight};
 use refined_windows_core::slider::Level;
 
-use crate::connections::{ConnectionsReading, Screen};
+use crate::connection_form::ConnectionForm;
+use crate::connections::{ConnectionsReading, JoinState, Screen};
 use crate::format;
+use crate::joining_scenes::{draw_network, draw_new_devices, join_problem_text};
 use crate::language::{Language, Locale};
 use crate::panel_rows::{
     BUTTON_SIZE, GAP, GLYPH_SIZE, KNOB_RADIUS, OPENS, ROW_INSET, SECTION_GAP, SWITCH_WIDTH,
@@ -15,6 +17,7 @@ use crate::panel_scenes::Column;
 use crate::radios::{DeviceKind, Link, PairedDevice, RadioProblem};
 use crate::theme::{Palette, style};
 use crate::wifi::{NearbyNetworks, WifiNetwork};
+use crate::wifi_profile::Security;
 
 const PANEL_WIDTH: f32 = 360.0;
 const PADDING_X: f32 = 22.0;
@@ -22,7 +25,7 @@ const PADDING_TOP: f32 = 20.0;
 const PADDING_BOTTOM: f32 = 14.0;
 const TILE_HEIGHT: f32 = 56.0;
 const TILE_RADIUS: f32 = 12.0;
-const TILE_GAP: f32 = 10.0;
+pub(crate) const BUTTON_GAP: f32 = 10.0;
 const TILE_PADDING: f32 = 12.0;
 const TILE_FILL_ALPHA: u8 = 20;
 const DETAILS_WIDTH: f32 = 34.0;
@@ -39,6 +42,7 @@ const WIFI_BARS: [char; 4] = ['\u{E872}', '\u{E873}', '\u{E874}', '\u{E701}'];
 pub(crate) fn connections_panel(
     reading: &ConnectionsReading,
     view: ConnectionsView,
+    form: &ConnectionForm,
     palette: &Palette,
     metrics: &dyn TextMetrics,
     locale: Locale,
@@ -47,9 +51,21 @@ pub(crate) fn connections_panel(
     match view {
         ConnectionsView::Main => draw_main(&mut column, reading, locale),
         ConnectionsView::Wifi => draw_wifi(&mut column, reading, locale),
+        ConnectionsView::Network => draw_network(&mut column, reading, form, locale),
         ConnectionsView::Bluetooth => draw_bluetooth(&mut column, reading, locale),
+        ConnectionsView::NewDevices => draw_new_devices(&mut column, reading, form, locale),
     }
-    column.into_scene(PANEL_WIDTH, PADDING_BOTTOM)
+    let mut scene = column.into_scene(PANEL_WIDTH, PADDING_BOTTOM);
+    if scene.hits.iter().any(|hit| hit.action.is_field()) {
+        scene.hides_text = form.wants_password() && !form.shows_text;
+        let shown = if scene.hides_text {
+            form.shown()
+        } else {
+            form.plain()
+        };
+        scene.typed = Some(shown.text().to_owned());
+    }
+    scene
 }
 
 fn draw_main(column: &mut Column<'_>, reading: &ConnectionsReading, locale: Locale) {
@@ -116,7 +132,7 @@ fn draw_tiles(column: &mut Column<'_>, reading: &ConnectionsReading, locale: Loc
     let width = match tiles.len() {
         0 => return,
         1 => column.width(),
-        _ => (column.width() - TILE_GAP) / 2.0,
+        _ => (column.width() - BUTTON_GAP) / 2.0,
     };
     let top = column.y;
     let mut left = column.left;
@@ -127,7 +143,7 @@ fn draw_tiles(column: &mut Column<'_>, reading: &ConnectionsReading, locale: Loc
             Area::new(left, top, width, TILE_HEIGHT),
             locale,
         );
-        left += width + TILE_GAP;
+        left += width + BUTTON_GAP;
     }
     column.y = top + TILE_HEIGHT + SECTION_GAP;
 }
@@ -273,17 +289,46 @@ fn draw_networks(column: &mut Column<'_>, reading: &ConnectionsReading, locale: 
         }
         NearbyNetworks::Found(networks) => {
             for network in networks.iter().take(MOST_NETWORKS) {
-                draw_tall_row(
-                    column,
-                    signal_glyph(network.signal),
-                    &network.name,
-                    network_note(network, locale),
-                    Some(Action::Dock(DockCommand::OpenWifiNetworks)),
-                );
+                draw_network_row(column, network, reading.join_of(&network.id()), locale);
             }
             draw_left_out(column, networks.len().saturating_sub(MOST_NETWORKS), locale);
         }
     }
+}
+
+fn draw_network_row(
+    column: &mut Column<'_>,
+    network: &WifiNetwork,
+    join: Option<JoinState>,
+    locale: Locale,
+) {
+    let id = network.id();
+    let (action, does) = if network.connected {
+        let leave = locale.pick("Desconectar", "Disconnect");
+        (ConnectionsCommand::Leave(id), Some(leave))
+    } else if join == Some(JoinState::Trying) {
+        (ConnectionsCommand::Choose(id), None)
+    } else {
+        let choose = locale.pick("Conectar", "Connect");
+        (ConnectionsCommand::Choose(id), Some(choose))
+    };
+    let action = if network.security == Security::Other && network.saved_as.is_none() {
+        Action::Dock(DockCommand::OpenWifiNetworks)
+    } else {
+        Action::Connections(action)
+    };
+    let note = match join {
+        _ if network.connected => network_note(network, locale),
+        Some(JoinState::Trying) => locale.pick("Conectando", "Connecting"),
+        Some(JoinState::Failed(problem)) => join_problem_text(problem, locale),
+        None => network_note(network, locale),
+    };
+    draw_row_that_does(
+        column,
+        (signal_glyph(network.signal), &network.name, note),
+        does,
+        action,
+    );
 }
 
 fn draw_bluetooth(column: &mut Column<'_>, reading: &ConnectionsReading, locale: Locale) {
@@ -311,9 +356,14 @@ fn draw_bluetooth(column: &mut Column<'_>, reading: &ConnectionsReading, locale:
     column.gap(4.0);
     draw_link(
         column,
+        locale.pick("Añadir un dispositivo", "Add a device"),
+        Action::Connections(ConnectionsCommand::Show(ConnectionsView::NewDevices)),
+    );
+    draw_link(
+        column,
         locale.pick(
-            "Añadir un dispositivo en Windows",
-            "Add a device in Windows",
+            "Ajustes de Bluetooth de Windows",
+            "Windows Bluetooth settings",
         ),
         Action::Dock(DockCommand::OpenBluetoothSettings),
     );
@@ -344,6 +394,21 @@ fn draw_device(column: &mut Column<'_>, device: &PairedDevice, locale: Locale) {
         ),
         None => (Action::Dock(DockCommand::OpenBluetoothSettings), None),
     };
+    draw_row_that_does(
+        column,
+        (device_glyph(device.kind), &device.name, state),
+        does,
+        action,
+    );
+}
+
+/// A row with what a click does written at its end.
+fn draw_row_that_does(
+    column: &mut Column<'_>,
+    (glyph, name, note): (char, &str, &str),
+    does: Option<&str>,
+    action: Action,
+) {
     let palette = column.palette;
     let top = column.y;
     let right = column.right;
@@ -352,7 +417,7 @@ fn draw_device(column: &mut Column<'_>, device: &PairedDevice, locale: Locale) {
     if let Some((_, size)) = does {
         column.right = right - size.width - GAP;
     }
-    draw_tall_row(column, device_glyph(device.kind), &device.name, state, None);
+    draw_tall_row(column, glyph, name, note, None);
     column.right = right;
     if let Some((does, size)) = does {
         let below = column.y;
@@ -379,24 +444,8 @@ fn draw_view_header(
     reading: &ConnectionsReading,
     locale: Locale,
 ) {
-    let palette = column.palette;
     let name = radio_name(kind, locale);
-    let top = column.y - 6.0;
-    let back = Area::new(column.left - ROW_INSET, top, BUTTON_SIZE, BUTTON_SIZE);
-    glyph_in(column, BACK, back, palette.text());
-    column.labels.push(Label {
-        area: back,
-        text: locale.pick("Volver", "Back").to_owned(),
-        checked: None,
-    });
-    column.hits.push(HitArea {
-        area: back,
-        action: Action::Connections(ConnectionsCommand::Show(ConnectionsView::Main)),
-    });
-    let title = style(16.0, Weight::Semibold, palette.text());
-    column.y = top + (BUTTON_SIZE - column.measure(name, title).height) / 2.0;
-    column.text_at(name, title, back.left + back.width + 4.0, None);
-    column.y = top + BUTTON_SIZE + 8.0;
+    let top = draw_header(column, name, ConnectionsView::Main, locale);
     if let Some(on) = reading.radio(kind) {
         draw_switch(column, on, top, BUTTON_SIZE);
         let area = Area::new(
@@ -420,7 +469,36 @@ fn draw_view_header(
     }
 }
 
-fn draw_problem(column: &mut Column<'_>, text: &str) {
+/// Returns where its row starts.
+pub(crate) fn draw_header(
+    column: &mut Column<'_>,
+    name: &str,
+    before: ConnectionsView,
+    locale: Locale,
+) -> f32 {
+    let palette = column.palette;
+    let top = column.y - 6.0;
+    let back = Area::new(column.left - ROW_INSET, top, BUTTON_SIZE, BUTTON_SIZE);
+    glyph_in(column, BACK, back, palette.text());
+    column.labels.push(Label {
+        area: back,
+        text: locale.pick("Volver", "Back").to_owned(),
+        checked: None,
+    });
+    column.hits.push(HitArea {
+        area: back,
+        action: Action::Connections(ConnectionsCommand::GoBack(before)),
+    });
+    let title = style(16.0, Weight::Semibold, palette.text());
+    column.y = top + (BUTTON_SIZE - column.measure(name, title).height) / 2.0;
+    let left = back.left + back.width + 4.0;
+    let room = column.right - SWITCH_WIDTH - GAP - left;
+    column.text_at(name, title, left, Some(room));
+    column.y = top + BUTTON_SIZE + 8.0;
+    top
+}
+
+pub(crate) fn draw_problem(column: &mut Column<'_>, text: &str) {
     let color = column.palette.amber_text;
     column.line(text, style(12.0, Weight::Regular, color));
     column.gap(8.0);
@@ -455,7 +533,7 @@ const fn problem_text(kind: RadioKind, problem: RadioProblem, locale: Locale) ->
     }
 }
 
-fn draw_note(column: &mut Column<'_>, text: &str) {
+pub(crate) fn draw_note(column: &mut Column<'_>, text: &str) {
     column.line(
         text,
         style(13.0, Weight::Regular, column.palette.secondary()),
@@ -473,7 +551,7 @@ fn draw_left_out(column: &mut Column<'_>, count: usize, locale: Locale) {
     }
 }
 
-fn draw_tall_row(
+pub(crate) fn draw_tall_row(
     column: &mut Column<'_>,
     glyph: char,
     name: &str,
@@ -560,7 +638,7 @@ const fn signal_glyph(signal: u8) -> char {
     }
 }
 
-const fn device_glyph(kind: DeviceKind) -> char {
+pub(crate) const fn device_glyph(kind: DeviceKind) -> char {
     match kind {
         DeviceKind::Headphones => '\u{E7F6}',
         DeviceKind::Headset => '\u{E95B}',
@@ -576,9 +654,13 @@ const fn device_glyph(kind: DeviceKind) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connections::Join;
     use crate::language::tests::{ENGLISH, SPANISH};
+    use crate::new_devices::PairingStep;
+    use crate::new_devices::tests::new_device;
     use crate::pill_scenes::tests::FixedWidthText;
     use crate::wifi::tests::network;
+    use crate::wifi_events::JoinProblem;
     use refined_windows_core::accessibility::{Role, elements};
     use refined_windows_core::scene::Shape;
 
@@ -609,12 +691,122 @@ mod tests {
             networks: NearbyNetworks::Found(vec![network("Home", 90), network("Cafe", 30)]),
             devices: vec![device("Buds", true), device("Speaker", false)],
             screens: vec![screen("One"), screen("Two")],
-            problem: None,
+            new_devices: vec![new_device("Bluetooth#1", "Pixel")],
+            ..ConnectionsReading::default()
         }
     }
 
     fn panel(reading: &ConnectionsReading, view: ConnectionsView, locale: Locale) -> Scene {
-        connections_panel(reading, view, &Palette::dark(), &FixedWidthText, locale)
+        panel_with(reading, view, &ConnectionForm::default(), locale)
+    }
+
+    fn panel_with(
+        reading: &ConnectionsReading,
+        view: ConnectionsView,
+        form: &ConnectionForm,
+        locale: Locale,
+    ) -> Scene {
+        connections_panel(
+            reading,
+            view,
+            form,
+            &Palette::dark(),
+            &FixedWidthText,
+            locale,
+        )
+    }
+
+    fn command(command: ConnectionsCommand) -> Action {
+        Action::Connections(command)
+    }
+
+    #[test]
+    fn a_password_is_only_shown_when_the_user_asks() {
+        let mut form = ConnectionForm::for_network(network("Cafe", 50));
+        form.set_text("12345678");
+        let draw =
+            |form: &ConnectionForm| panel_with(&full(), ConnectionsView::Network, form, SPANISH);
+        let hidden = draw(&form);
+        assert_eq!(hidden.typed, Some("\u{25CF}".repeat(8)));
+        assert!(!format!("{hidden:?}").contains("12345678"));
+        let is_password = |scene: &Scene| {
+            elements(scene)
+                .iter()
+                .any(|element| element.role == Role::Field { is_password: true })
+        };
+        assert!(is_password(&hidden));
+        form.shows_text = true;
+        let shown = draw(&form);
+        assert_eq!(shown.typed.as_deref(), Some("12345678"));
+        assert!(!is_password(&shown));
+    }
+
+    #[test]
+    fn an_open_network_asks_before_joining_and_needs_no_password() {
+        let open = WifiNetwork {
+            secured: false,
+            security: Security::Open,
+            ..network("Cafe", 50)
+        };
+        let form = ConnectionForm::for_network(open);
+        let scene = panel_with(&full(), ConnectionsView::Network, &form, ENGLISH);
+        assert_eq!(scene.typed, None);
+        assert!(does(&scene, &command(ConnectionsCommand::Submit)));
+        assert!(!does(&scene, &command(ConnectionsCommand::EditText)));
+    }
+
+    #[test]
+    fn a_network_row_joins_leaves_or_says_why_it_could_not() {
+        let mut reading = full();
+        let cafe = network("Cafe", 30).id();
+        let connected = WifiNetwork {
+            connected: true,
+            ..network("Home", 90)
+        };
+        reading.networks = NearbyNetworks::Found(vec![connected.clone(), network("Cafe", 30)]);
+        reading.join = Some(Join {
+            network: cafe.clone(),
+            state: JoinState::Failed(JoinProblem::WrongPassword),
+        });
+        let scene = panel(&reading, ConnectionsView::Wifi, SPANISH);
+        assert!(does(
+            &scene,
+            &command(ConnectionsCommand::Leave(connected.id()))
+        ));
+        assert!(does(&scene, &command(ConnectionsCommand::Choose(cafe))));
+        assert!(texts(&scene).contains(&"Contraseña incorrecta"));
+    }
+
+    #[test]
+    fn a_network_that_needs_an_account_opens_windows() {
+        let office = WifiNetwork {
+            security: Security::Other,
+            ..network("Office", 80)
+        };
+        let reading = ConnectionsReading {
+            networks: NearbyNetworks::Found(vec![office]),
+            ..full()
+        };
+        let scene = panel(&reading, ConnectionsView::Wifi, SPANISH);
+        assert!(does(&scene, &Action::Dock(DockCommand::OpenWifiNetworks)));
+    }
+
+    #[test]
+    fn a_code_is_compared_before_pairing() {
+        let mut reading = full();
+        let pixel = new_device("Bluetooth#1", "Pixel");
+        let scene = panel(&reading, ConnectionsView::NewDevices, SPANISH);
+        assert!(does(
+            &scene,
+            &command(ConnectionsCommand::Pair(pixel.id.clone()))
+        ));
+        reading.pairing = Some((pixel, PairingStep::CompareCode("482913".to_owned())));
+        let scene = panel(&reading, ConnectionsView::NewDevices, SPANISH);
+        assert!(texts(&scene).contains(&"482913"));
+        for accept in [true, false] {
+            let answer = ConnectionsCommand::AnswerPairing { accept };
+            assert!(does(&scene, &command(answer)));
+        }
     }
 
     fn texts(scene: &Scene) -> Vec<&str> {
@@ -755,6 +947,8 @@ mod tests {
                 .count()
         };
         assert_eq!(opening(&clicks(None, true)), 2);
+        let adding = ConnectionsCommand::Show(ConnectionsView::NewDevices);
+        assert!(does(&clicks(None, true), &command(adding)));
     }
 
     #[test]
@@ -776,10 +970,13 @@ mod tests {
         for view in [
             ConnectionsView::Main,
             ConnectionsView::Wifi,
+            ConnectionsView::Network,
             ConnectionsView::Bluetooth,
+            ConnectionsView::NewDevices,
         ] {
             for locale in [SPANISH, ENGLISH] {
-                let scene = panel(&full(), view, locale);
+                let form = ConnectionForm::for_network(network("Cafe", 50));
+                let scene = panel_with(&full(), view, &form, locale);
                 let controls = elements(&scene)
                     .into_iter()
                     .filter(|element| element.role != Role::Text);
