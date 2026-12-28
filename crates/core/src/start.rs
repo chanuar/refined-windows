@@ -7,6 +7,8 @@ pub enum StartCommand {
     OpenApp(String),
     OpenFile(String),
     ShowMenu(StartMenu),
+    /// The menu of an app, where the pointer is.
+    ShowMenuAt(String, (i32, i32)),
     CloseMenu,
     Pin(String),
     Unpin(String),
@@ -16,7 +18,6 @@ pub enum StartCommand {
     OpenWindowsSearch,
     OpenWindowsSettings,
     Power(PowerCommand),
-    Scroll(i32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +66,6 @@ mod tests {
             StartCommand::PinToTaskbar(id()),
             StartCommand::ShowMenu(StartMenu::Power),
             StartCommand::ShowAllApps,
-            StartCommand::Scroll(56),
         ] {
             assert!(!command.closes_the_panel(), "{command:?}");
         }

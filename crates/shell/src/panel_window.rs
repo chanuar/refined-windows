@@ -23,6 +23,7 @@ use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Scene, Size};
 use refined_windows_core::scene_change::{Turn, common_ends};
+use refined_windows_core::scroll::ScrollMove;
 use refined_windows_core::slider::Level;
 use refined_windows_core::start::StartCommand;
 
@@ -94,6 +95,15 @@ pub(crate) enum PanelSpot {
     BandClick,
 }
 
+enum Held {
+    Slider(Level),
+    /// How far below the top of the thumb it was taken, and whether it has moved since.
+    Bar {
+        grip: f32,
+        moved: bool,
+    },
+}
+
 pub(crate) struct PanelWindow {
     accessible: Accessible,
     hwnd: HWND,
@@ -101,7 +111,8 @@ pub(crate) struct PanelWindow {
     scene: Scene,
     hovered: Option<usize>,
     focused: Option<usize>,
-    held: Option<Level>,
+    pointer: Option<(i32, i32)>,
+    held: Option<Held>,
     pub(crate) anchor: Anchor,
     dpi: u32,
     window_height: i32,
@@ -173,6 +184,7 @@ impl PanelWindow {
             scene,
             hovered: None,
             focused: None,
+            pointer: None,
             held: None,
             anchor: *anchor,
             dpi,
@@ -211,14 +223,34 @@ impl PanelWindow {
             && *anchor == self.anchor
             && animations_enabled();
         let resized = taller || wider || dpi != self.dpi;
+        let list_moves = animations_enabled()
+            && dpi == self.dpi
+            && *anchor == self.anchor
+            && self.scene.scrolls_to(&scene);
+        let list_stays = !turns && !resized && scene.list == self.scene.list;
         let before = std::mem::replace(&mut self.scene, scene);
         self.accessible.describe(Some(&self.scene));
         self.accessible.set_focused(self.spoken_focus());
         self.anchor = *anchor;
-        self.dpi = dpi;
+        let before_dpi = std::mem::replace(&mut self.dpi, dpi);
         if redraw {
             if self.hovered_area() != hovered {
                 self.hovered = None;
+            }
+            if let (true, Some(from)) = (list_moves, &before.list) {
+                self.hovered = None;
+                let glides = !matches!(self.held, Some(Held::Bar { moved: true, .. }));
+                let marked = self.marked();
+                self.visual
+                    .scroll_to(glass, from, &self.scene, marked, glides, dpi)?;
+                return Ok(true);
+            }
+            if self.visual.is_scrolling() && !list_stays {
+                self.visual.stop_scroll()?;
+                if turns {
+                    self.visual
+                        .draw(glass, &before, Marked::default(), before_dpi)?;
+                }
             }
             if turns {
                 let ends = common_ends(&before, &self.scene);
@@ -240,7 +272,12 @@ impl PanelWindow {
         self.visual.is_turning()
     }
 
-    pub(crate) fn settle(&mut self) -> Result<()> {
+    pub(crate) fn settle(&mut self, glass: &Glass) -> Result<()> {
+        if self.visual.is_scrolling() {
+            self.visual.stop_scroll()?;
+            self.hovered = self.pointer.and_then(|pointer| self.hit_at(pointer));
+            return self.draw(glass);
+        }
         self.visual.settle()?;
         let anchor = self.anchor;
         self.place(&anchor)
@@ -255,36 +292,74 @@ impl PanelWindow {
     }
 
     pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
-        let hovered = client.and_then(|client| {
-            let point = self.to_scene(client);
-            self.scene
-                .hits
-                .iter()
-                .position(|hit| hit.area.contains(point))
+        let bar_was_lit = self.lights_bar();
+        self.pointer = client;
+        let hovered = client.and_then(|client| self.hit_at(client));
+        let presses = hovered.is_some_and(|hit| {
+            self.scene.hits[hit].action != Action::Start(StartCommand::CloseMenu)
         });
-        OVER_ACTION.with(|cell| cell.set(hovered.is_some()));
-        if hovered == self.hovered {
+        OVER_ACTION.with(|cell| cell.set(presses));
+        let still_lit = self.lights_bar() == bar_was_lit;
+        if self.visual.is_scrolling() || (hovered == self.hovered && still_lit) {
             return;
         }
         self.hovered = hovered;
         let _drawn = self.draw(glass);
     }
 
-    pub(crate) fn hold(&mut self, client: (i32, i32)) -> Option<Action> {
-        let hit = self.scene.hit(self.to_scene(client))?;
-        let Action::Slide(level) = &hit.action else {
-            return None;
-        };
-        self.held = Some(level.clone());
-        // SAFETY: `hwnd` is a window owned by this thread.
-        unsafe { SetCapture(self.hwnd) };
-        self.dragged_to(client)
+    fn hit_at(&self, client: (i32, i32)) -> Option<usize> {
+        let point = self.to_scene(client);
+        let mut hits = self.scene.hits.iter();
+        hits.position(|hit| hit.area.contains(point))
     }
 
-    pub(crate) fn dragged_to(&self, client: (i32, i32)) -> Option<Action> {
-        let slider = self.scene.slider(self.held.as_ref()?)?;
-        let percent = slider.percent_at(self.to_scene(client).x);
-        (percent != slider.percent).then(|| Action::SetLevel(slider.level.clone(), percent))
+    fn lights_bar(&self) -> bool {
+        matches!(self.held, Some(Held::Bar { .. }))
+            || self.pointer.is_some_and(|pointer| {
+                let point = self.to_scene(pointer);
+                self.scene.list_with_bar_at(point).is_some()
+            })
+    }
+
+    pub(crate) fn hold(&mut self, client: (i32, i32)) -> Option<Action> {
+        let point = self.to_scene(client);
+        let held = if let Some(list) = self.scene.list_with_bar_at(point) {
+            Held::Bar {
+                grip: list.grip(point.y),
+                moved: false,
+            }
+        } else if let Action::Slide(level) = &self.scene.hit(point)?.action {
+            Held::Slider(level.clone())
+        } else {
+            return None;
+        };
+        self.held = Some(held);
+        // SAFETY: `hwnd` is a window owned by this thread.
+        unsafe { SetCapture(self.hwnd) };
+        self.moved_to(point)
+    }
+
+    pub(crate) fn dragged_to(&mut self, client: (i32, i32)) -> Option<Action> {
+        let action = self.moved_to(self.to_scene(client));
+        if let Some(Held::Bar { moved, .. }) = &mut self.held {
+            *moved |= action.is_some();
+        }
+        action
+    }
+
+    fn moved_to(&self, point: Point) -> Option<Action> {
+        match self.held.as_ref()? {
+            Held::Slider(level) => {
+                let slider = self.scene.slider(level)?;
+                let percent = slider.percent_at(point.x);
+                (percent != slider.percent).then(|| Action::SetLevel(level.clone(), percent))
+            }
+            Held::Bar { grip, .. } => {
+                let list = self.scene.list.as_ref()?;
+                let place = list.dragged_to(point.y, *grip);
+                (place != ScrollMove::To(list.place())).then_some(Action::Scroll(list.name, place))
+            }
+        }
     }
 
     pub(crate) const fn is_held(&self) -> bool {
@@ -395,6 +470,7 @@ impl PanelWindow {
         Marked {
             hovered: self.hovered_area(),
             focused: self.area_of(self.focused),
+            bar: self.lights_bar(),
         }
     }
 
@@ -422,6 +498,14 @@ impl PanelWindow {
         } else {
             Click::Outside
         }
+    }
+
+    pub(crate) fn right_click(&self, client: (i32, i32)) -> Option<Action> {
+        self.scene.right_click(self.to_scene(client))
+    }
+
+    pub(crate) fn scroll(&self, client: (i32, i32), delta: i32) -> Option<Action> {
+        self.scene.scroll(self.to_scene(client), delta)
     }
 
     pub(crate) fn wheel(&self, client: (i32, i32), notches: i32) -> Option<Action> {

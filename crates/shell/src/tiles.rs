@@ -391,7 +391,7 @@ fn surface_side(pixels: f32) -> i32 {
     i32::try_from(dips_to_whole(pixels * OVERSAMPLING)).unwrap_or(1)
 }
 
-const fn mark_color(color: SceneColor) -> Color {
+pub(crate) const fn mark_color(color: SceneColor) -> Color {
     Color {
         A: color.alpha,
         R: color.red,

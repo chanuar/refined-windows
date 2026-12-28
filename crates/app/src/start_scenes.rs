@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use refined_windows_core::accessibility::Label;
 use refined_windows_core::scene::{
-    Action, Area, HitArea, Point, Scene, Shape, TextMetrics, TextStyle, Weight, WheelArea,
+    Action, Area, HitArea, Point, Scene, Shape, TextMetrics, TextStyle, Weight,
 };
+use refined_windows_core::scroll::ListName;
 use refined_windows_core::start::{PowerCommand, StartCommand, StartMenu};
 use refined_windows_core::time::Timestamp;
 
@@ -16,7 +17,7 @@ use crate::language::Locale;
 use crate::local_time::{LocalDateTime, to_local};
 use crate::panel_rows::{BUTTON_SIZE, ROW_INSET, draw_link, glyph_in, row_area};
 use crate::panel_scenes::Column;
-use crate::scrolled_list::{ListLayout, ListView, Rows, SCROLL_STEP, Spot, draw_list};
+use crate::scrolled_list::{ListLayout, ListView, Rows, Spot, draw_list};
 use crate::start_loader::IconKey;
 use crate::start_menu::{StartMenuState, StartView};
 use crate::theme::{Palette, icon_style, style};
@@ -107,6 +108,7 @@ pub(crate) fn start_panel(
     draw_field(&mut column, panel);
     column.gap(FIELD_GAP);
     let view = ListView {
+        name: ListName::Start,
         top: column.y,
         tallest: (height - FOOTER_HEIGHT - column.y).max(0.0),
         scrolled: panel.state.list.scrolled,
@@ -119,17 +121,14 @@ pub(crate) fn start_panel(
     column.y = height - FOOTER_HEIGHT;
     draw_footer(&mut column, panel);
     column.y = height;
-    let mut wheels = vec![WheelArea {
-        area: Area::new(0.0, view.top, PANEL_WIDTH, view.tallest),
-        up: Action::Start(StartCommand::Scroll(-SCROLL_STEP)),
-        down: Action::Start(StartCommand::Scroll(SCROLL_STEP)),
-    }];
-    if let Some(menu) = &panel.state.menu {
-        draw_menu(&mut column, panel, menu, height);
-        wheels.clear();
-    }
+    let covered = panel
+        .state
+        .menu
+        .as_ref()
+        .map_or_else(Vec::new, |menu| draw_menu(&mut column, panel, menu, height));
     let mut scene = column.into_scene(PANEL_WIDTH, 0.0);
-    scene.wheels = wheels;
+    scene.list = list.scroll;
+    scene.covered = covered;
     scene.typed = Some(panel.state.field.text().to_owned());
     DrawnStart {
         scene,
@@ -735,13 +734,18 @@ fn power_items(locale: Locale) -> Vec<MenuItem> {
     .collect()
 }
 
-/// While a menu is open the rest of the panel only closes it.
-fn draw_menu(column: &mut Column<'_>, panel: &StartPanel<'_>, menu: &StartMenu, height: f32) {
+/// While a menu is open a click on the rest of the panel only closes it. Gives back what it covers.
+fn draw_menu(
+    column: &mut Column<'_>,
+    panel: &StartPanel<'_>,
+    menu: &StartMenu,
+    height: f32,
+) -> Vec<HitArea> {
     let items = menu_items(panel, menu);
     let tall =
         f32::from(u8::try_from(items.len()).unwrap_or(u8::MAX)) * MENU_ROW + MENU_PADDING * 2.0;
-    let corner = menu_corner(column, menu, tall, height);
-    column.hits.clear();
+    let corner = menu_corner(column, panel.state.menu_at, menu, tall, height);
+    let covered = std::mem::take(&mut column.hits);
     column.labels.clear();
     let palette = column.palette;
     let area = Area::new(corner.x, corner.y, MENU_WIDTH, tall);
@@ -789,9 +793,16 @@ fn draw_menu(column: &mut Column<'_>, panel: &StartPanel<'_>, menu: &StartMenu, 
         Action::Start(StartCommand::CloseMenu),
     );
     column.y = height;
+    covered
 }
 
-fn menu_corner(column: &Column<'_>, menu: &StartMenu, tall: f32, height: f32) -> Point {
+fn menu_corner(
+    column: &Column<'_>,
+    at: Option<(i32, i32)>,
+    menu: &StartMenu,
+    tall: f32,
+    height: f32,
+) -> Point {
     let opener = match menu {
         StartMenu::Power => None,
         StartMenu::App(id) => column
@@ -800,6 +811,14 @@ fn menu_corner(column: &Column<'_>, menu: &StartMenu, tall: f32, height: f32) ->
             .find(|hit| hit.action == Action::Start(StartCommand::OpenApp(id.clone()))),
     };
     let rightmost = PANEL_WIDTH - MENU_WIDTH - MENU_EDGE;
+    let lowest = (height - tall - MENU_EDGE).max(MENU_EDGE);
+    if let Some((x, y)) = at {
+        let dips = |place: i32| f32::from(i16::try_from(place).unwrap_or_default());
+        return Point {
+            x: dips(x).min(rightmost),
+            y: dips(y).clamp(MENU_EDGE, lowest),
+        };
+    }
     opener.map_or(
         Point {
             x: rightmost,
@@ -807,9 +826,7 @@ fn menu_corner(column: &Column<'_>, menu: &StartMenu, tall: f32, height: f32) ->
         },
         |opener| Point {
             x: (opener.area.left + MENU_SHIFT).min(rightmost),
-            y: (opener.area.top + opener.area.height / 2.0)
-                .min(height - tall - MENU_EDGE)
-                .max(MENU_EDGE),
+            y: (opener.area.top + opener.area.height / 2.0).clamp(MENU_EDGE, lowest),
         },
     )
 }
@@ -817,6 +834,7 @@ fn menu_corner(column: &Column<'_>, menu: &StartMenu, tall: f32, height: f32) ->
 #[cfg(test)]
 mod tests {
     use refined_windows_core::accessibility::elements;
+    use refined_windows_core::scroll::ScrollMove;
     use refined_windows_core::text_field::TextEdit;
 
     use super::*;
@@ -941,6 +959,68 @@ mod tests {
             hits.last().map(|hit| hit.action.clone()),
             Some(Action::Start(StartCommand::CloseMenu))
         );
+    }
+
+    fn place_of(scene: &Scene, name: &str) -> Point {
+        let label = scene.labels.iter().find(|label| label.text == name);
+        let area = label.expect("something with that name").area;
+        Point {
+            x: area.left + 60.0,
+            y: area.top + area.height / 2.0,
+        }
+    }
+
+    #[test]
+    fn a_right_click_on_another_app_brings_its_menu_to_the_pointer() {
+        let mut state = with_recent();
+        state.run(&StartCommand::ShowAllApps);
+        let closed = drawn(&state, 900.0, ENGLISH).scene;
+        let (seven, camera) = (place_of(&closed, "7-Zip"), place_of(&closed, "Camera"));
+        for (at, id) in [(seven, "id.7-Zip"), (camera, "id.Camera")] {
+            let scene = drawn(&state, 900.0, ENGLISH).scene;
+            let Some(Action::Start(command)) = scene.right_click(at) else {
+                panic!("a menu opens");
+            };
+            state.run(&command);
+            assert_eq!(state.menu, Some(StartMenu::App(id.to_owned())));
+            let first_row = drawn(&state, 900.0, ENGLISH).scene.hits[0].area;
+            assert!((first_row.left - MENU_PADDING - at.x).abs() < 1.0);
+            state.run(&StartCommand::ShowMenuAt(id.to_owned(), (600, 20)));
+        }
+    }
+
+    #[test]
+    fn around_a_menu_the_wheel_and_empty_places_only_close_it() {
+        let mut state = with_apps(&NAMES);
+        state.run(&StartCommand::ShowAllApps);
+        state.run(&StartCommand::ShowMenu(StartMenu::Power));
+        let scene = drawn(&state, 480.0, ENGLISH).scene;
+        let close = Some(Action::Start(StartCommand::CloseMenu));
+        let empty = Point { x: 330.0, y: 5.0 };
+        assert_eq!(scene.right_click(empty), close);
+        assert_eq!(scene.scroll(empty, -120), close);
+        let row = scene.hits[0].area;
+        let on_menu = Point {
+            x: row.left + 5.0,
+            y: row.top + 5.0,
+        };
+        assert_eq!(scene.right_click(on_menu), None);
+        assert_eq!(scene.list_with_bar_at(Point { x: 655.0, y: 200.0 }), None);
+    }
+
+    #[test]
+    fn scrolling_changes_nothing_but_the_list() {
+        let mut state = with_apps(&NAMES);
+        state.run(&StartCommand::ShowAllApps);
+        let before = drawn(&state, 480.0, ENGLISH);
+        state.list = before.list;
+        state.list.scroll(ScrollMove::By(84));
+        let after = drawn(&state, 480.0, ENGLISH).scene;
+        assert!(before.scene.scrolls_to(&after));
+        assert!(!after.scrolls_to(&after));
+        assert_ne!(after.list_rows(), &[]);
+        state.run(&StartCommand::ShowMenu(StartMenu::Power));
+        assert!(!after.scrolls_to(&drawn(&state, 480.0, ENGLISH).scene));
     }
 
     #[test]

@@ -1,10 +1,9 @@
 use refined_windows_core::accessibility::Label;
 use refined_windows_core::scene::{Action, Area, HitArea, Shape};
+use refined_windows_core::scroll::{ListName, ScrollList, ScrollMove};
 
 use crate::panel_scenes::Column;
 
-pub(crate) const SCROLL_STEP: i32 = 56;
-const SCROLL_BAR_WIDTH: f32 = 3.0;
 const SCROLL_BAR_ALPHA: u8 = 70;
 /// Hidden parts of the list keep their order for the keyboard with almost no distance.
 const FOLDED: f32 = 0.000_1;
@@ -22,12 +21,17 @@ pub(crate) struct ListLayout {
     pub(crate) places: Vec<Place>,
     pub(crate) scrolled: f32,
     pub(crate) in_view: f32,
+    /// Only when there is more than fits.
+    pub(crate) scroll: Option<ScrollList>,
 }
 
 impl ListLayout {
-    pub(crate) fn scroll(&mut self, distance: i32) {
-        let distance = i16::try_from(distance).unwrap_or_default();
-        self.scrolled = (self.scrolled + f32::from(distance)).max(0.0);
+    pub(crate) fn scroll(&mut self, step: ScrollMove) {
+        let dips = |distance: i32| f32::from(i16::try_from(distance).unwrap_or(i16::MAX));
+        self.scrolled = match step {
+            ScrollMove::By(distance) => (self.scrolled + dips(distance)).max(0.0),
+            ScrollMove::To(place) => dips(place),
+        };
     }
 
     pub(crate) fn reveal(&mut self, action: &Action) {
@@ -42,6 +46,7 @@ impl ListLayout {
 /// The part of the panel the list can take.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ListView {
+    pub(crate) name: ListName,
     pub(crate) top: f32,
     pub(crate) tallest: f32,
     pub(crate) scrolled: f32,
@@ -69,8 +74,10 @@ impl Rows<'_> {
         }
     }
 
+    /// What is one view away is drawn too, so it is there while the list glides.
     pub(crate) fn sees(&self, top: f32, height: f32) -> bool {
-        top + height >= self.view.top && top <= self.view.top + self.view.tallest
+        let reach = self.view.tallest;
+        top + height >= self.view.top - reach && top <= self.view.top + self.view.tallest + reach
     }
 }
 
@@ -111,14 +118,18 @@ pub(crate) fn draw_list(
             action: spot.action,
         });
     }
-    if in_view < height {
-        draw_scroll_bar(column, area, scrolled, height);
-    }
     column.y = view.top + in_view;
     ListLayout {
         places,
         scrolled,
         in_view,
+        scroll: (in_view < height).then(|| ScrollList {
+            name: view.name,
+            view: area,
+            scrolled,
+            height,
+            bar: column.palette.ink(SCROLL_BAR_ALPHA),
+        }),
     }
 }
 
@@ -162,19 +173,4 @@ fn seen_through(view: Area, area: Area) -> Area {
     let top = area.top.max(view.top);
     let bottom = bottom.min(view.top + view.height);
     Area::new(area.left, top, area.width, bottom - top)
-}
-
-fn draw_scroll_bar(column: &mut Column<'_>, view: Area, scrolled: f32, height: f32) {
-    let length = view.height * view.height / height;
-    let fill = column.palette.ink(SCROLL_BAR_ALPHA);
-    column.fill(
-        Area::new(
-            view.width - SCROLL_BAR_WIDTH * 2.0,
-            view.top + scrolled * view.height / height,
-            SCROLL_BAR_WIDTH,
-            length,
-        ),
-        SCROLL_BAR_WIDTH / 2.0,
-        fill,
-    );
 }

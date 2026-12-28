@@ -1291,7 +1291,10 @@ impl State {
                 self.refresh_status();
             }
             Action::Dock(_) => self.act_on_dock(action),
-            Action::Media(_) | Action::Connections(_) | Action::ClockPanel(_) => {
+            Action::Media(_)
+            | Action::Connections(_)
+            | Action::ClockPanel(_)
+            | Action::Scroll(..) => {
                 self.presenter.act(action);
                 self.turn_panel(action);
                 self.refresh_panel();
@@ -1534,7 +1537,7 @@ impl State {
     fn settle_panel(&mut self) {
         self.cancel(PANEL_TURN_TIMER);
         if let Some(panel) = self.panel.as_mut()
-            && panel.settle().is_err()
+            && panel.settle(&self.glass).is_err()
         {
             self.close_panel();
         }
@@ -1583,9 +1586,7 @@ impl State {
         let Some(panel) = self.panel.as_ref().filter(|panel| panel.sent(sender)) else {
             return;
         };
-        if let Click::Action(action) = panel.click(client_point(lparam))
-            && let Some(action) = action.on_right_click()
-        {
+        if let Some(action) = panel.right_click(client_point(lparam)) {
             self.perform(&action);
         }
     }

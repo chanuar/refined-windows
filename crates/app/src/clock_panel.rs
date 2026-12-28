@@ -30,9 +30,6 @@ impl ClockPanelState {
                     self.open_apps.insert(app.clone());
                 }
             }
-            ClockPanelCommand::Scroll(distance) => {
-                self.list.scroll(*distance);
-            }
             ClockPanelCommand::ToggleCalendar => {}
         }
     }
@@ -54,6 +51,8 @@ impl ClockPanelState {
 
 #[cfg(test)]
 mod tests {
+    use refined_windows_core::scroll::ScrollMove;
+
     use super::*;
     use crate::scrolled_list::Place;
     use refined_windows_core::notifications::{NotificationCommand, NotificationId};
@@ -73,6 +72,7 @@ mod tests {
                 .to_vec(),
             scrolled: 0.0,
             in_view: 100.0,
+            scroll: None,
         };
         ClockPanelState {
             list,
@@ -130,9 +130,9 @@ mod tests {
     #[test]
     fn the_list_never_scrolls_above_its_top() {
         let mut state = ClockPanelState::default();
-        state.run(&ClockPanelCommand::Scroll(-56));
+        state.list.scroll(ScrollMove::By(-56));
         assert!(state.list.scrolled.abs() < f32::EPSILON);
-        state.run(&ClockPanelCommand::Scroll(56));
+        state.list.scroll(ScrollMove::By(56));
         assert!((state.list.scrolled - 56.0).abs() < f32::EPSILON);
     }
 }

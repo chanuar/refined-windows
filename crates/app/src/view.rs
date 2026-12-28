@@ -15,6 +15,7 @@ use refined_windows_core::hotkey::Hotkey;
 use refined_windows_core::notifications::NotificationCommand;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{Action, ColorMode, Point, Scene, TextMetrics};
+use refined_windows_core::scroll::ListName;
 use refined_windows_core::start::{StartCommand, StartMenu};
 use refined_windows_core::text_field::TextEdit;
 use refined_windows_core::time::{Clock, Timestamp};
@@ -398,6 +399,51 @@ impl<C: Clock> AppPresenter<C> {
         if !self.settings_file_broken {
             self.save_settings();
         }
+    }
+
+    fn switch(&mut self, preference: Preference) {
+        match preference {
+            Preference::StartWithWindows => {
+                self.settings.start_with_windows =
+                    !self.settings.start_with_windows || self.startup_blocked();
+            }
+            Preference::UsageAlerts => self.settings.usage_alerts = !self.settings.usage_alerts,
+            Preference::OwnTaskbar => {
+                self.settings.own_taskbar = !self.settings.own_taskbar;
+                if self.settings.own_taskbar {
+                    self.guard.start_by_hand();
+                }
+                self.watch_notifications_if_counted();
+                self.read_taskbar_if_replaced();
+                self.follow_sound_if_replaced();
+                self.follow_connections_if_replaced();
+                self.load_start_if_replaced();
+            }
+            Preference::TaskbarIslands => {
+                self.settings.taskbar_islands = !self.settings.taskbar_islands;
+            }
+            Preference::CountNotifications => {
+                self.settings.count_notifications = !self.settings.count_notifications;
+                self.watch_notifications_if_counted();
+            }
+            Preference::ShowRecentFiles => {
+                self.settings.show_recent_files = !self.settings.show_recent_files;
+                self.start_menu.set_recent_wanted(
+                    self.settings.show_recent_files && self.settings.own_taskbar,
+                );
+            }
+            Preference::Language => self.settings.language = self.settings.language.next(),
+            Preference::ShowPill(pill) => {
+                if let Some(&PillText { id, .. }) =
+                    PILL_SWITCHES.iter().find(|text| text.pill == pill)
+                {
+                    let shown = self.settings.shows_pill(id);
+                    self.settings.set_pill_shown(id, !shown);
+                }
+                self.watch_media_if_shown();
+            }
+        }
+        self.save_settings();
     }
 
     fn act_on_start(&mut self, command: &StartCommand) {
@@ -1173,106 +1219,44 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     }
 
     fn act(&mut self, action: &Action) {
-        if let Action::Dock(command) = action {
-            match command {
+        match action {
+            Action::Dock(command) => match command {
                 DockCommand::Pin(app) => self.pin(app),
                 DockCommand::Unpin(app) => self.unpin(app),
                 DockCommand::Reorder { dock, moved, onto } => self.reorder(*dock, moved, onto),
                 _ if self.pressed_in_windows_taskbar(command) => {}
                 _ => self.dock.run(command),
+            },
+            Action::Media(command) => {
+                if let Some(media) = &self.media {
+                    media.send(*command);
+                }
             }
-            return;
-        }
-        if let Action::Media(command) = action {
-            if let Some(media) = &self.media {
-                media.send(*command);
+            Action::Tray(command) => {
+                if let Some(reader) = &self.taskbar_reader {
+                    reader.act(command.gesture, TrayKey(command.icon.clone()));
+                }
             }
-            return;
-        }
-        if let Action::Tray(command) = action {
-            if let Some(reader) = &self.taskbar_reader {
-                reader.act(command.gesture, TrayKey(command.icon.clone()));
-            }
-            return;
-        }
-        if let Action::Notifications(command) = action {
-            self.act_on_notifications(command);
-            return;
-        }
-        if let Action::Start(command) = action {
-            self.act_on_start(command);
-            return;
-        }
-        if let Action::ClockPanel(command) = action {
-            self.act_on_clock_panel(command);
-            return;
-        }
-        let preference = match action {
-            Action::Toggle(preference) => preference,
-            Action::SetLevel(level, percent) => {
-                self.set_level(level, *percent);
-                return;
-            }
-            Action::StepLevel(level, step) => {
-                self.step_level(level, *step);
-                return;
-            }
+            Action::Notifications(command) => self.act_on_notifications(command),
+            Action::Start(command) => self.act_on_start(command),
+            Action::ClockPanel(command) => self.act_on_clock_panel(command),
+            Action::Scroll(ListName::Start, step) => self.start_menu.list.scroll(*step),
+            Action::Scroll(ListName::Notifications, step) => self.clock_panel.list.scroll(*step),
+            Action::SetLevel(level, percent) => self.set_level(level, *percent),
+            Action::StepLevel(level, step) => self.step_level(level, *step),
             Action::Connections(command) => {
                 if let Some(connections) = self.connections.as_mut() {
                     connections.run(*command);
                 }
-                return;
             }
             Action::Sound(command) => {
                 if let Some(sound) = self.sound.as_mut() {
                     sound.run(command);
                 }
-                return;
             }
-            _ => return,
-        };
-        match *preference {
-            Preference::StartWithWindows => {
-                self.settings.start_with_windows =
-                    !self.settings.start_with_windows || self.startup_blocked();
-            }
-            Preference::UsageAlerts => self.settings.usage_alerts = !self.settings.usage_alerts,
-            Preference::OwnTaskbar => {
-                self.settings.own_taskbar = !self.settings.own_taskbar;
-                if self.settings.own_taskbar {
-                    self.guard.start_by_hand();
-                }
-                self.watch_notifications_if_counted();
-                self.read_taskbar_if_replaced();
-                self.follow_sound_if_replaced();
-                self.follow_connections_if_replaced();
-                self.load_start_if_replaced();
-            }
-            Preference::TaskbarIslands => {
-                self.settings.taskbar_islands = !self.settings.taskbar_islands;
-            }
-            Preference::CountNotifications => {
-                self.settings.count_notifications = !self.settings.count_notifications;
-                self.watch_notifications_if_counted();
-            }
-            Preference::ShowRecentFiles => {
-                self.settings.show_recent_files = !self.settings.show_recent_files;
-                self.start_menu.set_recent_wanted(
-                    self.settings.show_recent_files && self.settings.own_taskbar,
-                );
-            }
-            Preference::Language => self.settings.language = self.settings.language.next(),
-            Preference::ShowPill(pill) => {
-                if let Some(&PillText { id, .. }) =
-                    PILL_SWITCHES.iter().find(|text| text.pill == pill)
-                {
-                    let shown = self.settings.shows_pill(id);
-                    self.settings.set_pill_shown(id, !shown);
-                }
-                self.watch_media_if_shown();
-            }
+            Action::Toggle(preference) => self.switch(*preference),
+            _ => {}
         }
-        self.save_settings();
     }
 
     fn color_mode_changed(&mut self, mode: ColorMode) {
