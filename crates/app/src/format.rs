@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use refined_windows_core::hotkey::Hotkey;
+use refined_windows_sources::github::CalendarDate;
 
 use crate::language::{Hours, Language, Locale};
 use crate::local_time::{LocalDateTime, Weekday};
@@ -178,7 +179,7 @@ pub(crate) fn updated_text(
     }
 }
 
-pub(crate) fn last_read_github(
+pub(crate) fn last_read(
     now: LocalDateTime,
     read_at: LocalDateTime,
     elapsed: Duration,
@@ -307,6 +308,76 @@ pub(crate) fn commits_this_month_short(count: u32, month: u8, locale: Locale) ->
         locale.pick("en", "in"),
         month_short(month, locale)
     )
+}
+
+pub(crate) fn repositories_with_most_commits(month: u8, locale: Locale) -> String {
+    format!(
+        "{} {}",
+        locale.pick("Repos con más", "Repositories with the most"),
+        commits_this_month(0, month, locale)
+    )
+}
+
+pub(crate) fn no_commits(month: u8, locale: Locale) -> String {
+    format!(
+        "{} {}",
+        locale.pick("Sin", "No"),
+        commits_this_month(0, month, locale)
+    )
+}
+
+pub(crate) fn contributions_this_month(count: u32, month: u8, locale: Locale) -> String {
+    let name = month_name(month, locale);
+    match (locale.language, count) {
+        (Language::Spanish, 1) => format!("contribución en {name}"),
+        (Language::Spanish, _) => format!("contribuciones en {name}"),
+        (Language::English, 1) => format!("contribution in {name}"),
+        (Language::English, _) => format!("contributions in {name}"),
+    }
+}
+
+pub(crate) fn contributions_this_month_short(month: u8, locale: Locale) -> String {
+    format!(
+        "contrib. {} {}",
+        locale.pick("en", "in"),
+        month_short(month, locale)
+    )
+}
+
+pub(crate) fn no_contributions(month: u8, locale: Locale) -> String {
+    format!(
+        "{} {}",
+        locale.pick("Sin", "No"),
+        contributions_this_month(0, month, locale)
+    )
+}
+
+pub(crate) fn most_active_projects(month: u8, locale: Locale) -> String {
+    format!(
+        "{} {}",
+        locale.pick(
+            "Proyectos con más actividad en",
+            "Projects with the most activity in"
+        ),
+        month_name(month, locale)
+    )
+}
+
+pub(crate) fn contributions_since(day: CalendarDate, locale: Locale) -> String {
+    let month = month_label(day.month(), locale);
+    match locale.language {
+        Language::Spanish => format!("contribuciones desde el {} {month}", day.day()),
+        Language::English => format!("contributions since {month} {}", day.day()),
+    }
+}
+
+pub(crate) fn open_merge_requests(count: u32, locale: Locale) -> String {
+    if count == 1 {
+        locale.pick("MR tuya abierta", "open MR of yours")
+    } else {
+        locale.pick("MRs tuyas abiertas", "your open MRs")
+    }
+    .to_owned()
 }
 
 pub(crate) fn open_pull_requests(count: u32, locale: Locale) -> String {
@@ -634,11 +705,11 @@ mod tests {
     fn github_online_gives_the_read_time() {
         let now = at(2026, 12, 25, 19, 23);
         assert_eq!(
-            last_read_github(now, at(2026, 12, 25, 19, 20), minutes(3), None, SPANISH),
+            last_read(now, at(2026, 12, 25, 19, 20), minutes(3), None, SPANISH),
             "actualizado a las 19:20"
         );
         assert_eq!(
-            last_read_github(
+            last_read(
                 now,
                 at(2026, 12, 24, 22, 10),
                 hours_and_minutes(21, 13),
@@ -648,7 +719,7 @@ mod tests {
             "actualizado ayer a las 22:10"
         );
         assert_eq!(
-            last_read_github(
+            last_read(
                 now,
                 at(2026, 12, 20, 9, 0),
                 Duration::from_hours(130),
@@ -664,7 +735,7 @@ mod tests {
         let now = at(2026, 12, 25, 19, 23);
         let read_at = at(2026, 12, 25, 17, 23);
         assert_eq!(
-            last_read_github(
+            last_read(
                 now,
                 read_at,
                 Duration::from_hours(2),
@@ -674,7 +745,7 @@ mod tests {
             "sin conexión, dato de hace 2 h"
         );
         assert_eq!(
-            last_read_github(
+            last_read(
                 now,
                 read_at,
                 Duration::from_secs(10),
@@ -865,7 +936,7 @@ mod tests {
             "Last updated on January 3 at 5:02 PM (4 days ago)"
         );
         assert_eq!(
-            last_read_github(now, today, Duration::from_secs(9), Some("offline"), ENGLISH),
+            last_read(now, today, Duration::from_secs(9), Some("offline"), ENGLISH),
             "offline, data from less than 1 min ago"
         );
     }

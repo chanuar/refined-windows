@@ -2,6 +2,7 @@ use refined_windows_core::freshness::Source;
 use refined_windows_sources::claude::ClaudeError;
 use refined_windows_sources::codex::CodexError;
 use refined_windows_sources::github::{FetchError, ParseError, TokenError};
+use refined_windows_sources::gitlab::GitLabError;
 
 use crate::language::Locale;
 
@@ -26,6 +27,7 @@ impl Cause {
             Source::Codex => self.codex_text(locale),
             Source::Claude => self.claude_text(locale),
             Source::GitHub => self.github_text(locale),
+            Source::GitLab => self.gitlab_text(locale),
         }
     }
 
@@ -91,6 +93,39 @@ impl Cause {
         }
     }
 
+    const fn gitlab_text(self, locale: Locale) -> &'static str {
+        match self {
+            Self::NotInstalled => {
+                locale.pick("falta GitLab CLI (glab)", "GitLab CLI (glab) is missing")
+            }
+            Self::NotSignedIn => locale.pick(
+                "inicia sesión con glab auth login",
+                "sign in with glab auth login",
+            ),
+            Self::DidNotStart => locale.pick(
+                "no se ha podido abrir GitLab CLI (glab)",
+                "GitLab CLI (glab) could not be opened",
+            ),
+            Self::NoAnswer => locale.pick(
+                "GitLab CLI (glab) no ha respondido",
+                "GitLab CLI (glab) did not answer",
+            ),
+            Self::Offline | Self::Unreachable => locale.pick(
+                "no se ha podido conectar con GitLab",
+                "could not connect to GitLab",
+            ),
+            Self::RateLimited => locale.pick(
+                "límite de consultas a GitLab alcanzado",
+                "GitLab request limit reached",
+            ),
+            Self::Refused => locale.pick("GitLab ha devuelto un error", "GitLab returned an error"),
+            Self::Unreadable | Self::NoLimits | Self::StoppedAsking => locale.pick(
+                "respuesta de GitLab no válida",
+                "invalid answer from GitLab",
+            ),
+        }
+    }
+
     const fn github_text(self, locale: Locale) -> &'static str {
         match self {
             Self::NotInstalled => {
@@ -122,6 +157,21 @@ impl Cause {
                 "respuesta de GitHub no válida",
                 "invalid answer from GitHub",
             ),
+        }
+    }
+}
+
+impl From<&GitLabError> for Cause {
+    fn from(error: &GitLabError) -> Self {
+        match error {
+            GitLabError::NotInstalled => Self::NotInstalled,
+            GitLabError::CouldNotRun(_) => Self::DidNotStart,
+            GitLabError::TimedOut(_) => Self::NoAnswer,
+            GitLabError::NotSignedIn => Self::NotSignedIn,
+            GitLabError::Unreachable => Self::Unreachable,
+            GitLabError::RateLimited => Self::RateLimited,
+            GitLabError::Refused => Self::Refused,
+            GitLabError::Malformed => Self::Unreadable,
         }
     }
 }

@@ -7,19 +7,21 @@ use refined_windows_sources::github::{
     CheckState, ContributionWeek, GitHubSnapshot, PullRequest, PullRequestList, RunConclusion,
     WorkflowRun,
 };
+use refined_windows_sources::gitlab::GitLabSnapshot;
 
+use crate::activity_panel::{
+    ActivityPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, activity_panel,
+};
 use crate::data_thread::Update;
 use crate::failure::Cause;
 use crate::format;
-use crate::github_panel::{
-    GitHubPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, github_panel,
-};
+use crate::gitlab_view;
 use crate::language::{Language, Locale};
 use crate::local_time::{LocalDateTime, calendar_date, to_local};
 use crate::panel_scenes::{Note, ServiceSection, WindowRow, limits_panel};
-use crate::pill_scenes::{ActivityPill, Gauge, github_pill, limits_pill};
+use crate::pill_scenes::{ActivityIcon, ActivityPill, Gauge, activity_pill, limits_pill};
 use crate::theme::{Palette, TRANSPARENT};
-use crate::view::{GITHUB_PILL, LIMITS_PILL};
+use crate::view::{GITHUB_PILL, GITLAB_PILL, LIMITS_PILL};
 
 const MINI_GRID_WEEKS: usize = 8;
 const MIN_WEEKS_FOR_FIRST_MONTH: usize = 3;
@@ -38,10 +40,22 @@ pub(crate) struct AccountView {
     codex_plan: Option<String>,
     pub(crate) claude: Option<Reading<UsageLimits>>,
     github: Option<Reading<GitHubSnapshot>>,
+    gitlab: Option<Reading<GitLabSnapshot>>,
     codex_failure: Option<Cause>,
     claude_failure: Option<Cause>,
     github_failure: Option<Cause>,
+    gitlab_failure: Option<Cause>,
 }
+
+pub(crate) struct Site {
+    pub(crate) name: &'static str,
+    pub(crate) number_mark: char,
+}
+
+const GITHUB: Site = Site {
+    name: "GitHub",
+    number_mark: '#',
+};
 
 impl AccountView {
     pub(crate) fn apply(&mut self, update: Update) {
@@ -60,6 +74,10 @@ impl AccountView {
                 self.github_failure = None;
             }
             Update::GitHubAccountChanged => self.github = None,
+            Update::GitLab(reading) => {
+                self.gitlab = Some(reading);
+                self.gitlab_failure = None;
+            }
             Update::Failed(Source::Codex, cause) => self.codex_failure = Some(cause),
             Update::Failed(Source::Claude, cause) => self.claude_failure = Some(cause),
             Update::Failed(Source::GitHub, cause) => {
@@ -68,22 +86,23 @@ impl AccountView {
                 }
                 self.github_failure = Some(cause);
             }
+            Update::Failed(Source::GitLab, cause) => {
+                if cause == Cause::NotSignedIn {
+                    self.gitlab = None;
+                }
+                self.gitlab_failure = Some(cause);
+            }
         }
     }
 
     pub(crate) fn missing_data(&self, pill: usize, locale: Locale) -> Vec<String> {
         match pill {
-            GITHUB_PILL if self.github.is_none() => self
-                .github_failure
-                .map(|cause| {
-                    format!(
-                        "{}: {}",
-                        locale.pick("Sin datos", "No data"),
-                        cause.text(Source::GitHub, locale)
-                    )
-                })
-                .into_iter()
-                .collect(),
+            GITHUB_PILL if self.github.is_none() => {
+                no_data(self.github_failure, Source::GitHub, locale)
+            }
+            GITLAB_PILL if self.gitlab.is_none() => {
+                no_data(self.gitlab_failure, Source::GitLab, locale)
+            }
             LIMITS_PILL if self.codex.is_none() && self.claude.is_none() => [
                 (self.codex_failure, Source::Codex),
                 (self.claude_failure, Source::Claude),
@@ -188,7 +207,7 @@ impl AccountView {
         let failure = self
             .github_failure
             .map(|cause| cause.text(Source::GitHub, locale));
-        let read = format::last_read_github(
+        let read = format::last_read(
             local,
             to_local(reading.read_at)?,
             reading.age(now),
@@ -203,7 +222,8 @@ impl AccountView {
         };
         let month = month_of(reading);
         let profile = format!("https://github.com/{}", snapshot.login);
-        let panel = GitHubPanel {
+        let panel = ActivityPanel {
+            title: locale.pick("Actividad en GitHub", "GitHub activity"),
             status: format!("{}{scope} · {read}", snapshot.login),
             status_warning: stale || partial,
             tiles: vec![
@@ -238,6 +258,7 @@ impl AccountView {
             months: month_starts(&snapshot.calendar.weeks, locale),
             left_lists: vec![
                 pull_request_list(
+                    &GITHUB,
                     locale.pick("Pendientes de tu revisión", "Waiting for your review"),
                     &snapshot.review_requests,
                     REVIEWS_URL,
@@ -246,6 +267,7 @@ impl AccountView {
                     locale,
                 ),
                 pull_request_list(
+                    &GITHUB,
                     locale.pick("Tus PRs abiertas", "Your open PRs"),
                     &snapshot.authored_pull_requests,
                     PULLS_URL,
@@ -263,19 +285,47 @@ impl AccountView {
                 failure_list(snapshot, now, palette, locale),
                 last_run_list(snapshot, now, palette, locale),
             ],
-            month,
+            repositories_title: format::repositories_with_most_commits(month, locale),
+            no_repositories: format::no_commits(month, locale),
             repositories: snapshot
                 .month_commits
                 .top_repositories
                 .iter()
                 .map(|repository| RepositoryBar {
                     name: repository.repository.clone(),
-                    commits: repository.commits,
+                    count: repository.commits,
                     url: format!("https://github.com/{}", repository.repository),
                 })
                 .collect(),
         };
-        Some(github_panel(&panel, palette, metrics, locale))
+        Some(activity_panel(&panel, palette, metrics, locale))
+    }
+
+    pub(crate) fn gitlab_panel(
+        &self,
+        now: Timestamp,
+        local: LocalDateTime,
+        palette: &Palette,
+        metrics: &dyn TextMetrics,
+        locale: Locale,
+    ) -> Option<Scene> {
+        let reading = self.gitlab.as_ref()?;
+        let failure = self.gitlab_failure;
+        gitlab_view::panel(reading, failure, now, local, palette, metrics, locale)
+    }
+
+    pub(crate) fn gitlab_pill(
+        &self,
+        now: Timestamp,
+        palette: &Palette,
+        metrics: &dyn TextMetrics,
+        locale: Locale,
+    ) -> Option<PillView> {
+        let reading = self.gitlab.as_ref()?;
+        let failure = self.gitlab_failure;
+        Some(gitlab_view::pill(
+            reading, failure, now, palette, metrics, locale,
+        ))
     }
 
     pub(crate) fn github_pill(
@@ -301,10 +351,11 @@ impl AccountView {
             None => format::commits_this_month_short(snapshot.month_commits.total, month, locale),
         };
         let pill = ActivityPill {
+            icon: ActivityIcon::Commit,
             weeks: if failure.is_some() {
                 Vec::new()
             } else {
-                last_weeks(snapshot)
+                last_weeks(&snapshot.calendar.weeks)
             },
             count: count.clone(),
             caption,
@@ -312,7 +363,7 @@ impl AccountView {
             dimmed: stale,
         };
         Some(PillView {
-            scene: github_pill(&pill, palette, metrics),
+            scene: activity_pill(&pill, palette, metrics),
             name: format!(
                 "{}: {count} {}",
                 locale.pick("Actividad en GitHub", "GitHub activity"),
@@ -320,6 +371,19 @@ impl AccountView {
             ),
         })
     }
+}
+
+fn no_data(failure: Option<Cause>, source: Source, locale: Locale) -> Vec<String> {
+    failure
+        .map(|cause| {
+            format!(
+                "{}: {}",
+                locale.pick("Sin datos", "No data"),
+                cause.text(source, locale)
+            )
+        })
+        .into_iter()
+        .collect()
 }
 
 fn gauge(
@@ -465,7 +529,7 @@ fn window_row(
     }
 }
 
-fn month_of(reading: &Reading<GitHubSnapshot>) -> u8 {
+pub(crate) fn month_of<T>(reading: &Reading<T>) -> u8 {
     calendar_date(reading.read_at).month()
 }
 
@@ -502,15 +566,14 @@ fn service_note(
     })
 }
 
-fn last_weeks(snapshot: &GitHubSnapshot) -> Vec<[Option<u32>; 7]> {
-    let weeks = &snapshot.calendar.weeks;
+pub(crate) fn last_weeks(weeks: &[ContributionWeek]) -> Vec<[Option<u32>; 7]> {
     weeks[weeks.len().saturating_sub(MINI_GRID_WEEKS)..]
         .iter()
         .map(week_slots)
         .collect()
 }
 
-fn week_slots(week: &ContributionWeek) -> [Option<u32>; 7] {
+pub(crate) fn week_slots(week: &ContributionWeek) -> [Option<u32>; 7] {
     let mut days = [None; 7];
     for day in &week.days {
         let days_since_epoch = day
@@ -529,7 +592,7 @@ fn week_slots(week: &ContributionWeek) -> [Option<u32>; 7] {
     days
 }
 
-fn month_starts(weeks: &[ContributionWeek], locale: Locale) -> Vec<MonthStart> {
+pub(crate) fn month_starts(weeks: &[ContributionWeek], locale: Locale) -> Vec<MonthStart> {
     let mut starts: Vec<MonthStart> = Vec::new();
     let mut previous = None;
     for (index, week) in weeks.iter().enumerate() {
@@ -553,7 +616,7 @@ fn month_starts(weeks: &[ContributionWeek], locale: Locale) -> Vec<MonthStart> {
     starts
 }
 
-fn tile(value: u32, caption: String, url: &str, highlight: bool) -> Tile {
+pub(crate) fn tile(value: u32, caption: String, url: &str, highlight: bool) -> Tile {
     Tile {
         value: value.to_string(),
         caption,
@@ -562,7 +625,8 @@ fn tile(value: u32, caption: String, url: &str, highlight: bool) -> Tile {
     }
 }
 
-fn pull_request_list(
+pub(crate) fn pull_request_list(
+    site: &Site,
     title: &'static str,
     list: &PullRequestList,
     all_url: &str,
@@ -578,7 +642,7 @@ fn pull_request_list(
             let (dot, checks) = mark(pull);
             Row {
                 title: pull.title.clone(),
-                meta: pull_request_meta(pull, checks, now, locale),
+                meta: pull_request_meta(site, pull, checks, now, locale),
                 dot,
                 url: pull.url.clone(),
             }
@@ -589,8 +653,8 @@ fn pull_request_list(
         title: title.to_owned(),
         more: (list.total > shown).then(|| Row {
             title: match locale.language {
-                Language::Spanish => format!("Ver las {} en GitHub", list.total),
-                Language::English => format!("See all {} on GitHub", list.total),
+                Language::Spanish => format!("Ver las {} en {}", list.total, site.name),
+                Language::English => format!("See all {} on {}", list.total, site.name),
             },
             meta: String::new(),
             dot: TRANSPARENT,
@@ -602,6 +666,7 @@ fn pull_request_list(
 }
 
 fn pull_request_meta(
+    site: &Site,
     pull: &PullRequest,
     checks: Option<&str>,
     now: Timestamp,
@@ -611,7 +676,10 @@ fn pull_request_meta(
         .updated_at
         .map(|at| format::ago(now.elapsed_since(Timestamp::from_unix_seconds(at)), locale));
     [
-        Some(format!("{} #{}", pull.repository, pull.number)),
+        Some(format!(
+            "{} {}{}",
+            pull.repository, site.number_mark, pull.number
+        )),
         checks.map(str::to_owned),
         updated,
     ]
@@ -706,7 +774,7 @@ fn last_run_list(
     }
 }
 
-fn run_meta(run: &WorkflowRun, now: Timestamp, locale: Locale) -> String {
+pub(crate) fn run_meta(run: &WorkflowRun, now: Timestamp, locale: Locale) -> String {
     let when = format::ago(
         now.elapsed_since(Timestamp::from_unix_seconds(run.updated_at)),
         locale,
@@ -729,7 +797,7 @@ fn run_meta(run: &WorkflowRun, now: Timestamp, locale: Locale) -> String {
     format!("{} · {outcome}{job} {when}", run.repository)
 }
 
-fn conclusion_color(conclusion: RunConclusion, palette: &Palette) -> Color {
+pub(crate) fn conclusion_color(conclusion: RunConclusion, palette: &Palette) -> Color {
     match conclusion {
         RunConclusion::Success => palette.mint,
         RunConclusion::Failure => palette.red,
@@ -740,7 +808,7 @@ fn conclusion_color(conclusion: RunConclusion, palette: &Palette) -> Color {
     }
 }
 
-fn check_color(checks: CheckState, palette: &Palette) -> Color {
+pub(crate) fn check_color(checks: CheckState, palette: &Palette) -> Color {
     match checks {
         CheckState::Success => palette.mint,
         CheckState::Failure => palette.red,
@@ -1147,6 +1215,7 @@ pub(crate) mod tests {
         };
         let meta = |checks| {
             pull_request_meta(
+                &GITHUB,
                 &pull(Some(1_899_996_400)),
                 check_text(checks, SPANISH),
                 now,
@@ -1163,7 +1232,7 @@ pub(crate) mod tests {
         );
         assert_eq!(meta(CheckState::Success), "ana-sample/demo #7 · hace 1 h");
         assert_eq!(
-            pull_request_meta(&pull(None), None, now, SPANISH),
+            pull_request_meta(&GITHUB, &pull(None), None, now, SPANISH),
             "ana-sample/demo #7"
         );
     }

@@ -61,10 +61,11 @@ use crate::tray_scenes::tray_panel;
 use crate::usage_alerts::AlertSender;
 
 pub(crate) const GITHUB_PILL: usize = 0;
-pub(crate) const LIMITS_PILL: usize = 1;
-pub(crate) const SYSTEM_PILL: usize = 2;
-pub(crate) const MEDIA_PILL: usize = 3;
-pub(crate) const PILL_PRIORITIES: [u8; 4] = [3, 4, 2, 1];
+pub(crate) const GITLAB_PILL: usize = 1;
+pub(crate) const LIMITS_PILL: usize = 2;
+pub(crate) const SYSTEM_PILL: usize = 3;
+pub(crate) const MEDIA_PILL: usize = 4;
+pub(crate) const PILL_PRIORITIES: [u8; 5] = [4, 3, 5, 2, 1];
 const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
 const PLAYBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -72,12 +73,18 @@ const IMPORT_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(3
 const NETWORK_EVERY: std::time::Duration = std::time::Duration::from_secs(6);
 const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
-const PILL_SWITCHES: [PillText; 4] = [
+const PILL_SWITCHES: [PillText; 5] = [
     PillText {
         pill: GITHUB_PILL,
         id: "github",
         spanish: "GitHub",
         english: "GitHub",
+    },
+    PillText {
+        pill: GITLAB_PILL,
+        id: "gitlab",
+        spanish: "GitLab",
+        english: "GitLab",
     },
     PillText {
         pill: LIMITS_PILL,
@@ -247,6 +254,7 @@ impl<C: Clock> AppPresenter<C> {
             demand.set_shown(
                 self.shows(LIMITS_PILL) || self.settings.usage_alerts,
                 self.shows(GITHUB_PILL),
+                self.shows(GITLAB_PILL),
             );
         }
     }
@@ -908,8 +916,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         let github = self
             .view
             .github_pill(now, &self.palette, pills.metrics(), self.locale());
+        let gitlab = self
+            .view
+            .gitlab_pill(now, &self.palette, pills.metrics(), self.locale());
         pills.set(LIMITS_PILL, limits.filter(|_| self.shows(LIMITS_PILL)));
         pills.set(GITHUB_PILL, github.filter(|_| self.shows(GITHUB_PILL)));
+        pills.set(GITLAB_PILL, gitlab.filter(|_| self.shows(GITLAB_PILL)));
         self.check_alerts(now);
         self.sample_system();
         pills.set(SYSTEM_PILL, self.system_pill(pills.metrics()));
@@ -1380,6 +1392,10 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.view
                     .github_panel(now, local, &self.palette, metrics, self.locale())
             }
+            GITLAB_PILL => {
+                self.view
+                    .gitlab_panel(now, local, &self.palette, metrics, self.locale())
+            }
             SYSTEM_PILL => self.usage.as_ref().map(|usage| {
                 system_panel(
                     &system_scenes::panel(usage, &self.palette, self.locale()),
@@ -1535,7 +1551,7 @@ mod tests {
                 .iter()
                 .map(|pill| pill.shown)
                 .collect::<Vec<_>>(),
-            vec![false, true, true, true]
+            vec![false, true, true, true, true]
         );
     }
 

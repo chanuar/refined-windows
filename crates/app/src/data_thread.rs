@@ -15,6 +15,7 @@ use refined_windows_shell::Notifier;
 use refined_windows_sources::claude::{ClaudeError, UsageReport};
 use refined_windows_sources::codex::{CodexError, CodexLimits, LimitsSource, SourcedLimits};
 use refined_windows_sources::github::{FetchError, GhCli, GitHubClient, GitHubSnapshot};
+use refined_windows_sources::gitlab::{GitLabClient, GitLabSnapshot, GlabCli};
 use refined_windows_sources::{claude, codex};
 
 use crate::cache::{self, Cache};
@@ -26,6 +27,7 @@ use crate::local_time::calendar_date;
 const CODEX_EVERY: Duration = Duration::from_mins(5);
 const CODEX_EVERY_WHEN_HIGH: Duration = Duration::from_mins(1);
 const GITHUB_EVERY: Duration = Duration::from_mins(15);
+const GITLAB_EVERY: Duration = Duration::from_mins(15);
 const CLAUDE_EVERY: Duration = Duration::from_mins(1);
 const CLAUDE_USAGE_EVERY: Duration = Duration::from_mins(5);
 const CLAUDE_USAGE_EVERY_WITH_PANEL: Duration = Duration::from_mins(1);
@@ -35,6 +37,7 @@ const LIMITS_EVERY_UNSEEN: Duration = Duration::from_mins(20);
 const MISSED_ANSWERS_ALLOWED: u32 = 3;
 const CLAUDE_USAGE_FOLDER: &str = "claude-usage";
 const GITHUB_RETRY_OFFLINE: Duration = Duration::from_mins(2);
+const GITLAB_RETRY_OFFLINE: Duration = Duration::from_mins(5);
 const MISSING_TOOL_EVERY: Duration = Duration::from_hours(1);
 const SESSION_READ_DEBOUNCE: Duration = Duration::from_secs(10);
 const SESSION_READ_DEBOUNCE_WITH_PANEL: Duration = Duration::from_secs(2);
@@ -52,6 +55,7 @@ pub(crate) enum Update {
     Claude(Reading<UsageLimits>),
     GitHub(Reading<GitHubSnapshot>),
     GitHubAccountChanged,
+    GitLab(Reading<GitLabSnapshot>),
     Failed(Source, Cause),
 }
 
@@ -60,6 +64,7 @@ enum Job {
     Codex,
     GitHub,
     GitHubAccount,
+    GitLab,
     Claude,
     ClaudeUsage,
 }
@@ -70,6 +75,7 @@ enum Answer {
     Codex(Result<SourcedLimits, CodexError>),
     GitHub(GitHubAnswer),
     GitHubAccount(Option<String>),
+    GitLab(GitLabAnswer),
     ClaudeUsage(Result<UsageReport, ClaudeError>),
 }
 
@@ -78,6 +84,12 @@ struct GitHubAnswer {
     asked_at: Timestamp,
     outcome: Result<GitHubSnapshot, Cause>,
     account: Option<String>,
+}
+
+struct GitLabAnswer {
+    client: GitLabClient<GlabCli>,
+    asked_at: Timestamp,
+    outcome: Result<GitLabSnapshot, Cause>,
 }
 
 struct Queries {
@@ -131,6 +143,7 @@ pub(crate) struct Demand {
     limits_panel_open: AtomicBool,
     limits_shown: AtomicBool,
     github_shown: AtomicBool,
+    gitlab_shown: AtomicBool,
     main_bar_seen: AtomicBool,
     changed: OwnedHandle,
 }
@@ -141,6 +154,7 @@ impl Demand {
             limits_panel_open: AtomicBool::new(false),
             limits_shown: AtomicBool::new(true),
             github_shown: AtomicBool::new(true),
+            gitlab_shown: AtomicBool::new(true),
             main_bar_seen: AtomicBool::new(true),
             changed: kernel::auto_reset_event()?,
         })
@@ -150,9 +164,10 @@ impl Demand {
         self.store(&self.limits_panel_open, open);
     }
 
-    pub(crate) fn set_shown(&self, limits: bool, github: bool) {
+    pub(crate) fn set_shown(&self, limits: bool, github: bool, gitlab: bool) {
         self.store(&self.limits_shown, limits);
         self.store(&self.github_shown, github);
+        self.store(&self.gitlab_shown, gitlab);
     }
 
     /// Each reading starts a program, which is felt in the game that covers the bar.
@@ -179,6 +194,7 @@ impl Demand {
         Seen {
             limits: self.wants_limits(),
             github: self.wants_github(),
+            gitlab: self.wants_gitlab(),
             main_bar: self.is_main_bar_seen(),
         }
     }
@@ -194,12 +210,21 @@ impl Demand {
     fn wants_github(&self) -> bool {
         self.github_shown.load(Ordering::Relaxed)
     }
+
+    fn wants_gitlab(&self) -> bool {
+        self.gitlab_shown.load(Ordering::Relaxed)
+    }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each part of the bar is shown or hidden on its own"
+)]
 #[derive(Debug, Clone, Copy)]
 struct Seen {
     limits: bool,
     github: bool,
+    gitlab: bool,
     main_bar: bool,
 }
 
@@ -265,6 +290,8 @@ struct Worker {
     /// Whether the data in the cache belongs to the account in use, and so may be shown.
     github_confirmed: bool,
     github_failure: Option<Cause>,
+    gitlab: Option<GitLabClient<GlabCli>>,
+    gitlab_waits_for_bar: bool,
     claude_read_at: Option<Timestamp>,
     claude_usage_read_at: Option<Timestamp>,
     claude_usage_missed: u32,
@@ -317,6 +344,8 @@ impl Worker {
             github: None,
             github_confirmed: false,
             github_failure: None,
+            gitlab: None,
+            gitlab_waits_for_bar: false,
             claude_usage_read_at: None,
             claude_usage_missed: 0,
             sessions: None,
@@ -463,6 +492,7 @@ impl Worker {
         let codex_at = first_run(self.cache.codex.as_ref(), Source::Codex, codex_every, now);
         self.scheduler.add(Job::Codex, codex_every, codex_at);
         self.scheduler.add(Job::GitHub, GITHUB_EVERY, now);
+        self.scheduler.add(Job::GitLab, GITLAB_EVERY, now);
         self.scheduler.add(Job::Claude, CLAUDE_EVERY, now);
         self.scheduler
             .add(Job::ClaudeUsage, self.claude_usage_every(), now);
@@ -472,6 +502,7 @@ impl Worker {
         let wanted = match job {
             Job::Codex | Job::Claude | Job::ClaudeUsage => self.demand.wants_limits(),
             Job::GitHub | Job::GitHubAccount => self.demand.wants_github(),
+            Job::GitLab => self.demand.wants_gitlab(),
         };
         if !wanted {
             return;
@@ -480,6 +511,8 @@ impl Worker {
             Job::Codex => self.ask_codex(),
             Job::GitHub => self.ask_github(),
             Job::GitHubAccount => self.check_github_account(),
+            Job::GitLab if !self.demand.is_main_bar_seen() => self.gitlab_waits_for_bar = true,
+            Job::GitLab => self.ask_gitlab(),
             Job::Claude => self.refresh_claude(),
             Job::ClaudeUsage if self.sessions_keep_claude_fresh(SystemClock.now()) => {}
             Job::ClaudeUsage => self.ask_claude_usage(),
@@ -491,6 +524,7 @@ impl Worker {
             Answer::Codex(outcome) => self.codex_answered(outcome),
             Answer::GitHub(answer) => self.github_answered(answer),
             Answer::GitHubAccount(account) => self.github_account_answered(account.as_deref()),
+            Answer::GitLab(answer) => self.gitlab_answered(answer),
             Answer::ClaudeUsage(outcome) => self.claude_usage_answered(outcome),
         }
     }
@@ -581,6 +615,10 @@ impl Worker {
             if !self.github_confirmed {
                 self.check_github_account();
             }
+        }
+        let bar_is_back = seen.main_bar && self.gitlab_waits_for_bar;
+        if seen.gitlab && (!before.gitlab || bar_is_back) {
+            self.scheduler.run_soon(Job::GitLab, now);
         }
         if !seen.limits {
             self.sessions = None;
@@ -718,6 +756,39 @@ impl Worker {
         }
     }
 
+    fn ask_gitlab(&mut self) {
+        if self.queries.is_running(Job::GitLab) {
+            return;
+        }
+        self.gitlab_waits_for_bar = false;
+        let client = self.gitlab.take();
+        self.queries.start(Job::GitLab, move || {
+            Answer::GitLab(ask_gitlab(client, SystemClock.now()))
+        });
+    }
+
+    /// What GitLab says about a company stays in memory, so none of it goes to the cache.
+    fn gitlab_answered(&mut self, answer: GitLabAnswer) {
+        self.gitlab = Some(answer.client);
+        let now = SystemClock.now();
+        match answer.outcome {
+            Ok(snapshot) => {
+                self.scheduler.set_interval(Job::GitLab, GITLAB_EVERY, now);
+                let reading = Reading::new(snapshot, answer.asked_at);
+                self.outbox.send(Update::GitLab(reading));
+            }
+            Err(cause) => {
+                let every = match cause {
+                    Cause::NotInstalled => MISSING_TOOL_EVERY,
+                    Cause::Unreachable => GITLAB_RETRY_OFFLINE,
+                    _ => GITLAB_EVERY,
+                };
+                self.scheduler.reschedule(Job::GitLab, every, now);
+                self.fail(Source::GitLab, cause);
+            }
+        }
+    }
+
     fn refresh_claude(&mut self) {
         if let Some(reading) = claude::read_record(&self.folder.join(claude::RECORD_FILE_NAME)) {
             self.offer_claude_session(reading);
@@ -847,6 +918,18 @@ fn ask_github(
     }
 }
 
+fn ask_gitlab(client: Option<GitLabClient<GlabCli>>, asked_at: Timestamp) -> GitLabAnswer {
+    let mut client = client.unwrap_or_else(|| GitLabClient::new(GlabCli));
+    let outcome = client
+        .fetch(asked_at, calendar_date)
+        .map_err(|error| Cause::from(&error));
+    GitLabAnswer {
+        client,
+        asked_at,
+        outcome,
+    }
+}
+
 fn plan_name(read: &CodexLimits) -> Option<String> {
     read.plan.as_ref().map(|plan| plan.name().to_owned())
 }
@@ -958,6 +1041,32 @@ mod tests {
             )),
             ..Cache::default()
         }
+    }
+
+    #[test]
+    fn gitlab_data_is_never_written_to_disk() {
+        let (mut worker, inbox) = worker("gitlab", &with_github());
+        let before = std::fs::read(worker.cache_path()).expect("seeded");
+        worker.gitlab_answered(GitLabAnswer {
+            client: GitLabClient::new(GlabCli),
+            asked_at: at(NOW),
+            outcome: Ok(crate::gitlab_view::tests::gitlab().value),
+        });
+        worker.save_cache();
+        assert!(matches!(inbox.try_recv(), Ok(Update::GitLab(_))));
+        assert_eq!(std::fs::read(worker.cache_path()).expect("saved"), before);
+        let _removed = std::fs::remove_dir_all(&worker.folder);
+    }
+
+    #[test]
+    fn gitlab_waits_while_the_bar_is_covered() {
+        let (mut worker, _inbox) = worker("gitlab-covered", &Cache::default());
+        worker.demand.set_main_bar_seen(false);
+        worker.demand_changed();
+        worker.run_job(Job::GitLab);
+        assert!(!worker.queries.is_running(Job::GitLab));
+        assert!(worker.gitlab_waits_for_bar);
+        let _removed = std::fs::remove_dir_all(&worker.folder);
     }
 
     #[test]
@@ -1157,7 +1266,7 @@ mod tests {
                 changes,
             });
         assert!(worker.sessions.is_some());
-        worker.demand.set_shown(false, false);
+        worker.demand.set_shown(false, false, false);
         worker.demand_changed();
         assert!(worker.sessions.is_none());
         std::fs::remove_dir_all(&worker.folder).expect("cleanup");
