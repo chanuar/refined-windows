@@ -4,11 +4,12 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use super::{ClaudeError, UsageReport, parse_usage_output};
+use super::usage_report::parse_usage_output;
+use super::{ClaudeError, UsageReport};
 use crate::child::{CaptureError, capture_output};
 
 pub const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
-pub const USAGE_ARGUMENTS: [&str; 14] = [
+pub(super) const USAGE_ARGUMENTS: [&str; 14] = [
     "-p",
     "/usage",
     "--output-format",

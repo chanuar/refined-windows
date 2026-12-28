@@ -42,7 +42,7 @@ impl UsageReport {
     }
 }
 
-pub fn parse_usage_output(json: &[u8]) -> Result<UsageReport, ClaudeError> {
+pub(super) fn parse_usage_output(json: &[u8]) -> Result<UsageReport, ClaudeError> {
     let output: CommandOutput =
         serde_json::from_slice(json).map_err(ClaudeError::MalformedUsageOutput)?;
     if !output.answered_locally() {
@@ -53,7 +53,7 @@ pub fn parse_usage_output(json: &[u8]) -> Result<UsageReport, ClaudeError> {
     ))
 }
 
-pub fn parse_usage_text(text: &str) -> UsageReport {
+pub(super) fn parse_usage_text(text: &str) -> UsageReport {
     let mut report = UsageReport::default();
     for line in text.lines() {
         let Some((label, details)) = line.split_once(':') else {

@@ -1,6 +1,7 @@
 use refined_windows_core::time::Timestamp;
 
-use super::{CodexError, CodexLimits, SessionLimits};
+use super::session::SessionLimits;
+use super::{CodexError, CodexLimits};
 
 #[derive(Debug)]
 pub enum LimitsSource {
@@ -17,9 +18,9 @@ pub struct SourcedLimits {
 
 #[cfg(windows)]
 pub fn read_limits_with_fallback(now: Timestamp) -> Result<SourcedLimits, CodexError> {
-    with_session_fallback(super::read_limits(), now, || {
+    with_session_fallback(super::process::read_limits(), now, || {
         let sessions = super::sessions_folder().ok_or(CodexError::NoSessionFile)?;
-        super::read_newest_session_of_any_day(&sessions)
+        super::session_files::read_newest_session_of_any_day(&sessions)
     })
 }
 

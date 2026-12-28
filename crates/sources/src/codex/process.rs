@@ -6,19 +6,24 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use super::{CodexError, CodexLimits, locate_executable, request_limits};
+use super::locate::locate_executable;
+use super::protocol::request_limits;
+use super::{CodexError, CodexLimits};
 use crate::child::{self, CREATE_NO_WINDOW, RunningChild};
 
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 
-pub fn read_limits() -> Result<CodexLimits, CodexError> {
+pub(super) fn read_limits() -> Result<CodexLimits, CodexError> {
     let executable = locate_executable().ok_or(CodexError::NotInstalled)?;
     read_limits_from(&executable, DEFAULT_TIMEOUT)
 }
 
-pub fn read_limits_from(executable: &Path, timeout: Duration) -> Result<CodexLimits, CodexError> {
+pub(super) fn read_limits_from(
+    executable: &Path,
+    timeout: Duration,
+) -> Result<CodexLimits, CodexError> {
     let child = spawn_app_server(executable)?;
     let outcome = exchange_before_deadline(&child, timeout);
     let grace = match outcome {

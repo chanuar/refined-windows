@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use super::CodexError;
 use super::session::{SessionLimits, parse_session_tail};
 
-pub const SESSION_TAIL_BYTES: u64 = 256 * 1024;
+pub(super) const SESSION_TAIL_BYTES: u64 = 256 * 1024;
 
 const DAY_FOLDERS_TO_COMPARE: usize = 2;
 const SESSIONS_TO_COMPARE: usize = 8;
@@ -38,7 +38,7 @@ pub fn read_newest_session(sessions: &Path) -> Result<SessionLimits, CodexError>
     ))
 }
 
-pub fn read_newest_session_of_any_day(sessions: &Path) -> Result<SessionLimits, CodexError> {
+pub(super) fn read_newest_session_of_any_day(sessions: &Path) -> Result<SessionLimits, CodexError> {
     newest_limits_in(&session_files_newest_first(sessions, usize::MAX))
 }
 
@@ -61,7 +61,7 @@ fn newest_limits_in(newest_first: &[PathBuf]) -> Result<SessionLimits, CodexErro
     newest.ok_or(failure)
 }
 
-pub fn read_session_file(path: &Path) -> Result<SessionLimits, CodexError> {
+pub(super) fn read_session_file(path: &Path) -> Result<SessionLimits, CodexError> {
     let tail = read_tail(path, SESSION_TAIL_BYTES).map_err(CodexError::SessionRead)?;
     parse_session_tail(&tail)
 }
