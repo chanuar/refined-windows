@@ -39,7 +39,7 @@ Click a pill to open its panel.
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/media-dark.webp"><img src="assets/media-light.webp" width="400" alt="Media panel with the cover, the song, its progress and the playback buttons"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tray-dark.webp"><img src="assets/tray-light.webp" width="400" alt="List of the tray icons of the open apps"></picture>
 
 - Usage alerts appear at 80%, and again at 92%, as a glass card above the clock. A copy stays in the Windows notification center.
-- Right click a pill for the settings: start with Windows, usage alerts, the own taskbar, the language, which pills to show, the keyboard shortcut and **Quit Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
+- Right click a pill for the settings: start with Windows, usage alerts, the own taskbar, the language, which pills to show, the keyboard shortcuts and **Quit Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
 
 ### A taskbar of its own
 
@@ -49,7 +49,7 @@ Click a pill to open its panel.
 
 It replaces the Windows taskbar with a centered dock of pinned apps and open windows, on every monitor. It follows light and dark mode and auto-hide. With **Islands when no window touches the bar**, in the settings, the bar splits into separate pills over a free desktop.
 
-- **Dock**: unread counts, and live previews on hover. A click on an app with several windows shows them to choose one. Right click an app to open, pin, unpin or close it, and drag it to reorder: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu, and an empty part of the bar for the Task Manager and the settings.
+- **Dock**: unread counts, and live previews on hover. A click on an app with several windows shows them to choose one. Right click an app to open, pin, unpin or close it, and drag it to reorder: pinned apps keep their new order, open apps keep theirs until they close. Middle click opens a new window. Right click Start for the Windows tools menu, and an empty part of the bar for the clipboard history, the Task Manager and the settings.
 - **Tray icons**: the arrow next to the clock lists them. Click one to open it, right click for its menu.
 - **Sound**: the general volume, the output in use (click it to choose another) and the volume of each app that has sound open. The wheel over the icon changes the volume and a middle click mutes it. Windows has no documented way for an app to change the output, so that part uses an internal one; if a Windows update breaks it, the sound settings of Windows open instead.
 - **Connections**: Wi-Fi and Bluetooth on and off, the networks nearby, the paired devices and the brightness of the monitors that let programs change it. Choose a network to join it, with its password if it needs one, or **Add a device** to pair a Bluetooth one. Paired headphones and speakers connect from the list; company networks and the other Bluetooth devices open in Windows.
@@ -60,6 +60,7 @@ It replaces the Windows taskbar with a centered dock of pinned apps and open win
 
 - **Start**: opens with the Windows key or its button. It has the pinned apps, all the installed ones, recent files and a search of apps and files. Just type to search, and right click an app to pin it, open its folder or uninstall it from Windows. Drag a pinned app to move it. The pinned apps are copied once from the Start menu of Windows and kept apart after that. `Ctrl+Esc` still opens the Start menu of Windows, and a switch in the settings gives it the Windows key back.
 - **Clock**: click it for the notifications and the calendar. The wheel or the arrows change the month, and a click on the date folds the calendar. The moon turns do not disturb of Windows on and off. Turn on **Count notifications next to the clock**, in the settings or in that panel, to read, open or delete your notifications, grouped by app, and to see how many there are. Opening one opens its app: Windows does not tell other programs which conversation it came from, nor its buttons or pictures. `Win+N` still opens the panel of Windows.
+- **Clipboard history**: `Win+Alt+V` shows the texts and images you copied last. Type to search the texts, and press `Enter` or click one to paste it in the app you were using. `Shift+Enter` pastes it without format, and the cross deletes it. The list is the one Windows keeps: up to 25 items, emptied when the PC restarts except for the pinned ones. `Win+V` still opens the one of Windows, which is where you pin. In an app that runs as administrator the item stays copied and you paste it with `Ctrl+V`.
 
 When Windows has an update waiting, the power menu does not offer to update and shut down. Press `Ctrl+Esc` and use the Start menu of Windows for that.
 
@@ -69,11 +70,13 @@ When Windows has an update waiting, the power menu does not offer to update and 
 | --- | --- |
 | `Win` | Opens and closes the Start menu. The shortcuts of Windows, such as `Win+R`, stay the same. |
 | `Ctrl+Alt+B` | Opens the first panel from anywhere. You can change it in the settings. |
+| `Win+Alt+V` | Opens the clipboard history. You can change it in the settings. |
 | `Left` `Right` | Move between panels: the pills, the tray icons, the connections, the sound, the notifications with the calendar and the settings. On a slider, change its value. |
 | `Tab` `Up` `Down` | Move inside a panel |
 | `Enter` `Space` | Press |
 | `Shift+F10` | Opens the menu of a tray icon or of an app in the Start menu |
 | `Alt+Shift+arrows` | Move the selected pinned app of the Start menu |
+| `Shift+Enter` | Pastes the selected item of the clipboard history without format |
 | `Esc` | Closes the panel |
 
 The taskbar and its panels can be read with Narrator and other screen readers. They follow the contrast themes of Windows, and the panels and alerts grow with its text size. The bar itself keeps its height.
@@ -95,6 +98,7 @@ Refined Windows itself only talks to the GitHub API; the GitLab, Codex and Claud
 What the panels show stays on your PC:
 
 - **Notifications** are read from Windows, kept in memory only and never saved.
+- **Clipboard history** is read from Windows while its panel is open and forgotten when it closes. It is never saved. What a password manager marks as private is not in it, but a password copied from a note is, as in the panel of Windows.
 - **Search** asks the index of Windows, so it finds what Windows has indexed. The results come from your PC only, and what you type is not saved. To hide the recent files, turn off **Recent files in the Start menu** in the settings.
 - **Nearby networks** are listed by Windows only to apps with location access. The list is read while it is on screen and is not saved. The password of a network goes to Windows, which saves it only if the network accepts it.
 - **New versions** are looked for in the releases of this repository when the app starts and every 6 hours. The request goes to GitHub without your account and says only which version you have. The app tells you once and never installs anything by itself. To stop it, turn off **Tell me when there is a new version** in the settings; **Check now** still works.

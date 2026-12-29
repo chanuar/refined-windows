@@ -118,6 +118,15 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - While a menu is open, a right click on another app opens that one and anything else outside it only closes it.
 - Its power commands never force apps to close.
 
+## Contracts: clipboard history
+
+- The list is the one Windows keeps. It is read when the panel opens, on its own thread, and forgotten when the panel closes. Nothing copied is written or logged, and a test that uses the real clipboard never prints what is in it.
+- Windows only gives the history to a thread with a single-threaded apartment. That thread lives as long as the panel, or until the chosen item is in the clipboard.
+- `SetHistoryItemAsContent` answers before the clipboard changes and does nothing for the item that Windows put last. `Reader::put_back` deals with both. Do not write with `Clipboard::SetContent`: `Flush` never comes back without a message loop.
+- `Ctrl+V` is only pressed once the program from before has the keyboard again and no modifier is held, within 2 seconds. With an administrator program Windows ignores it and the item stays copied.
+- Pasting without format leaves only the text, marked so that it does not enter the history again.
+- An app cannot pin an item nor tell which ones are pinned. **Delete all** keeps the pinned ones because Windows does.
+
 ## Contracts: notifications
 
 - Notifications from other apps are read only while the user turns the count on. They are kept in memory and never written or logged.
