@@ -1358,6 +1358,9 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             metrics,
         );
         self.clipboard.list = list;
+        if self.clipboard.history.is_some() {
+            self.clipboard.last_height = Some(scene.size.height);
+        }
         Some(scene)
     }
 
