@@ -15,7 +15,6 @@ use windows::core::{Error, Result, w};
 
 const TRIES: u32 = 10;
 const BETWEEN_TRIES: Duration = Duration::from_millis(20);
-const LONGEST_CHANGE: Duration = Duration::from_millis(100);
 const BETWEEN_LOOKS: Duration = Duration::from_millis(4);
 const NO: [u16; 2] = [0, 0];
 
@@ -66,8 +65,21 @@ pub(crate) fn read_text(on_read: impl FnOnce() + Send + 'static) -> Option<Recei
 
 pub fn clipboard_text() -> Option<String> {
     let _opened = OpenedClipboard::open().ok()?;
+    text_as(u32::from(CF_UNICODETEXT.0))
+}
+
+/// The id Windows gives to an item of its history when it is that item what is in the clipboard.
+pub fn history_item_in_clipboard() -> Option<String> {
+    // SAFETY: the name is a static string.
+    let id = unsafe { RegisterClipboardFormatW(w!("ClipboardHistoryItemId")) };
+    let _opened = OpenedClipboard::open_patiently().ok()?;
+    text_as(id)
+}
+
+/// This thread must have the clipboard open.
+fn text_as(format: u32) -> Option<String> {
     // SAFETY: the clipboard is open; the handle stays its own and is only read.
-    let data = unsafe { GetClipboardData(u32::from(CF_UNICODETEXT.0)) }.ok()?;
+    let data = unsafe { GetClipboardData(format) }.ok()?;
     let memory = HGLOBAL(data.0);
     // SAFETY: `memory` is the live global block of the clipboard.
     let size = unsafe { GlobalSize(memory) };
@@ -102,18 +114,24 @@ pub fn write_plain_text(text: &str) -> Result<()> {
 }
 
 /// Runs something that asks Windows to change the clipboard, which it does a little later. Tells
-/// whether it changed.
-pub fn changes_clipboard<T>(ask: impl FnOnce() -> T) -> (T, bool) {
-    let before = version();
-    let asked = ask();
+/// whether it came to hold what was wanted.
+pub fn changes_clipboard(
+    ask: impl FnOnce() -> Result<()>,
+    holds_it: impl Fn() -> bool,
+    longest: Duration,
+) -> Result<bool> {
+    let mut seen = version();
+    ask()?;
     let started = Instant::now();
-    while version() == before {
-        if started.elapsed() > LONGEST_CHANGE {
-            return (asked, false);
+    while started.elapsed() < longest {
+        let current = version();
+        if current != seen && holds_it() {
+            return Ok(true);
         }
+        seen = current;
         thread::sleep(BETWEEN_LOOKS);
     }
-    (asked, OpenedClipboard::open_patiently().is_ok())
+    Ok(false)
 }
 
 fn version() -> u32 {
