@@ -15,16 +15,23 @@ pub(super) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 
+/// With plugins, each start also runs `git` against their repository. `--disable plugins` would
+/// fail in a Codex that does not know them.
+const ARGUMENTS: [&str; 3] = ["app-server", "-c", "features.plugins=false"];
+
 pub(super) fn read_limits() -> Result<CodexLimits, CodexError> {
     let executable = locate_executable().ok_or(CodexError::NotInstalled)?;
-    read_limits_from(&executable, DEFAULT_TIMEOUT)
+    read_limits_from(app_server(&executable), DEFAULT_TIMEOUT)
 }
 
-pub(super) fn read_limits_from(
-    executable: &Path,
-    timeout: Duration,
-) -> Result<CodexLimits, CodexError> {
-    let child = spawn_app_server(executable)?;
+fn app_server(executable: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command.args(ARGUMENTS);
+    command
+}
+
+fn read_limits_from(command: Command, timeout: Duration) -> Result<CodexLimits, CodexError> {
+    let child = spawn(command)?;
     let outcome = exchange_before_deadline(&child, timeout);
     let grace = match outcome {
         Err(CodexError::TimedOut(_)) => Duration::ZERO,
@@ -34,10 +41,8 @@ pub(super) fn read_limits_from(
     outcome
 }
 
-fn spawn_app_server(executable: &Path) -> Result<RunningChild<'static>, CodexError> {
-    let mut command = Command::new(executable);
+fn spawn(mut command: Command) -> Result<RunningChild<'static>, CodexError> {
     command
-        .arg("app-server")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -83,14 +88,15 @@ mod tests {
 
     #[test]
     fn a_missing_executable_is_not_installed() {
-        let missing = Path::new(r"Z:\does-not-exist\codex.exe");
+        let missing = Command::new(r"Z:\does-not-exist\codex.exe");
         let outcome = read_limits_from(missing, Duration::from_secs(1));
         assert!(matches!(outcome, Err(CodexError::NotInstalled)));
     }
 
     #[test]
     fn a_program_that_exits_without_answering_closes_early() {
-        let hostname = Path::new(r"C:\Windows\System32\hostname.exe");
+        let mut hostname = Command::new(r"C:\Windows\System32\hostname.exe");
+        hostname.arg("app-server");
         let started = Instant::now();
         let outcome = read_limits_from(hostname, Duration::from_secs(5));
         assert!(matches!(outcome, Err(CodexError::ClosedEarly)));
@@ -99,7 +105,8 @@ mod tests {
 
     #[test]
     fn a_program_that_never_answers_times_out_and_is_killed() {
-        let findstr = Path::new(r"C:\Windows\System32\findstr.exe");
+        let mut findstr = Command::new(r"C:\Windows\System32\findstr.exe");
+        findstr.arg("app-server");
         let started = Instant::now();
         let outcome = read_limits_from(findstr, Duration::from_millis(300));
         assert!(matches!(outcome, Err(CodexError::TimedOut(_))));
