@@ -49,6 +49,9 @@ impl State {
             })
             .map(PillWindow::hwnd);
         self.icon_drag = icon_drag;
+        if let Some(dock) = self.dock_sent(sender) {
+            self.with_dock(dock, |window, glass| window.press_tile_at(glass, client));
+        }
         if let Some(window) = self.icon_drag.pressed_window {
             // SAFETY: `window` is a live window of this thread; it was just found in the state.
             unsafe { SetCapture(window) };
@@ -76,6 +79,9 @@ impl State {
     }
 
     pub(super) fn button_released(&mut self, sender: WPARAM, lparam: LPARAM) {
+        if let Some(dock) = self.dock_sent(sender) {
+            self.with_dock(dock, PillWindow::release_tile);
+        }
         let dock = self.pressed_dock().filter(|_| self.was_pressed(sender));
         if let Some(dock) = dock {
             self.move_pointer(dock, client_point(lparam));
@@ -102,6 +108,9 @@ impl State {
     pub(super) fn cancel_icon_drag(&mut self) {
         let window = self.icon_drag.pressed_window;
         let was_dragging = self.is_dragging_icon();
+        if let Some(dock) = self.pressed_dock() {
+            self.with_dock(dock, PillWindow::release_tile);
+        }
         self.icon_drag.drag.cancel();
         self.let_go();
         if let Some(window) = window.filter(|_| was_dragging) {
@@ -231,6 +240,11 @@ impl State {
         self.with_dock(dock, |window, glass| {
             window.arrange_tiles(glass, arrangement);
         });
+    }
+
+    /// The app may take a while, and until its window opens nothing else tells it is on its way.
+    pub(super) fn launch_from(&mut self, dock: usize, app: &AppId) {
+        self.with_dock(dock, |window, glass| window.hop_tile(glass, app.as_str()));
     }
 
     fn with_dock(&mut self, dock: usize, action: impl FnOnce(&mut PillWindow, &Glass)) {

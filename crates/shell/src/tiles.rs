@@ -10,23 +10,29 @@ use windows::core::{Interface, Result};
 
 use refined_windows_core::dock_drag::Arrangement;
 use refined_windows_core::scene::{Color as SceneColor, Point, Shape};
-use refined_windows_core::tile::{Mark, Pose, Tile};
+use refined_windows_core::tile::{Mark, Pose, Tile, Touch};
 
 use crate::glass::{Glass, STANDARD_DPI, draw_on, new_surface, round_corners};
-use crate::motion::Glide;
+use crate::motion::{Glide, hops};
 use crate::paint::Painter;
+use crate::panel_visual::animations_enabled;
 use crate::shell::dips_to_whole;
 
+const SINK: Duration = Duration::from_millis(80);
 const ENTER: Duration = Duration::from_millis(160);
 const RETURN: Duration = Duration::from_millis(220);
 const MAKE_ROOM: Duration = Duration::from_millis(180);
 const OVERSAMPLING: f32 = 2.0;
 const SAME_SCALE: f32 = 0.001;
+/// Moving the anchor lifts the icon on top of its pose, so both can change at the same time.
+const LIFT: &str = "AnchorPoint.Y";
+const HOP_HEIGHT: f32 = 0.19;
 
 pub(crate) struct TileLayer {
     visual: ContainerVisual,
     tiles: Vec<TileVisual>,
     hovered: Option<String>,
+    pressed: Option<String>,
     held: Option<String>,
     origin: Point,
     scale: f32,
@@ -47,6 +53,7 @@ struct TileVisual {
     drawn: Option<Vec<Shape>>,
     active: bool,
     pose: Option<Pose>,
+    hopping: bool,
     shown_mark: Option<Mark>,
 }
 
@@ -56,6 +63,7 @@ impl TileLayer {
             visual: glass.compositor.CreateContainerVisual()?,
             tiles: Vec::new(),
             hovered: None,
+            pressed: None,
             held: None,
             origin: Point { x: 0.0, y: 0.0 },
             scale: 1.0,
@@ -78,8 +86,8 @@ impl TileLayer {
         self.remove_missing(tiles)?;
         for tile in tiles {
             let index = self.position_of(glass, tile)?;
-            let hovered = self.hovered.as_ref() == Some(&tile.id);
-            self.tiles[index].update(glass, tile, origin, scale, hovered)?;
+            let touch = self.touch_of(&tile.id);
+            self.tiles[index].update(glass, tile, origin, scale, touch)?;
         }
         Ok(())
     }
@@ -90,9 +98,38 @@ impl TileLayer {
         if id == self.hovered.as_deref() {
             return Ok(());
         }
+        self.pressed.take_if(|pressed| Some(pressed.as_str()) != id);
         self.hovered = id.map(str::to_owned);
-        for tile in &mut self.tiles {
-            tile.pose(glass, id == Some(tile.id.as_str()))?;
+        self.pose_all(glass)
+    }
+
+    pub(crate) fn press(&mut self, glass: &Glass, id: Option<&str>) -> Result<()> {
+        if id == self.pressed.as_deref() {
+            return Ok(());
+        }
+        self.pressed = id.map(str::to_owned);
+        self.pose_all(glass)
+    }
+
+    /// Until the app opens a window, for a few seconds at most.
+    pub(crate) fn hop(&mut self, glass: &Glass, id: &str) -> Result<()> {
+        self.shown(id).map_or(Ok(()), |tile| tile.hop(glass))
+    }
+
+    fn touch_of(&self, id: &str) -> Touch {
+        if self.pressed.as_deref() == Some(id) {
+            Touch::Pressed
+        } else if self.hovered.as_deref() == Some(id) {
+            Touch::Hovered
+        } else {
+            Touch::Away
+        }
+    }
+
+    fn pose_all(&mut self, glass: &Glass) -> Result<()> {
+        for index in 0..self.tiles.len() {
+            let touch = self.touch_of(&self.tiles[index].id);
+            self.tiles[index].pose(glass, touch)?;
         }
         Ok(())
     }
@@ -109,6 +146,7 @@ impl TileLayer {
         if self.held.as_ref() != Some(&held.id) {
             self.held = Some(held.id.clone());
             self.bring_to_front(&held.id)?;
+            self.press(glass, None)?;
             self.hover(glass, None)?;
         }
         let (origin, scale) = (self.origin, self.scale);
@@ -154,6 +192,7 @@ impl TileLayer {
     }
 
     pub(crate) fn rest(&mut self) -> Result<()> {
+        self.pressed = None;
         let hovered = self.hovered.take();
         let Some(tile) = self
             .tiles
@@ -162,7 +201,7 @@ impl TileLayer {
         else {
             return Ok(());
         };
-        tile.place(Pose::of(tile.active, false))
+        tile.place(Pose::of(tile.active, Touch::Away))
     }
 
     fn remove_missing(&mut self, tiles: &[Tile]) -> Result<()> {
@@ -220,6 +259,7 @@ impl TileVisual {
             drawn: None,
             active: false,
             pose: None,
+            hopping: false,
             shown_mark: None,
         })
     }
@@ -230,7 +270,7 @@ impl TileVisual {
         tile: &Tile,
         origin: Point,
         scale: f32,
-        hovered: bool,
+        touch: Touch,
     ) -> Result<()> {
         let left = self.detour.unwrap_or(tile.area.left);
         self.put(slot_offset(left, tile.area.top, origin, scale))?;
@@ -241,7 +281,10 @@ impl TileVisual {
         }
         self.center_icon(tile);
         self.draw(glass, tile)?;
-        self.pose(glass, hovered)?;
+        self.pose(glass, touch)?;
+        if tile.mark.is_some() {
+            self.land(glass)?;
+        }
         self.show_mark(glass, tile, resized)
     }
 
@@ -309,15 +352,36 @@ impl TileVisual {
         Ok(())
     }
 
-    fn pose(&mut self, glass: &Glass, hovered: bool) -> Result<()> {
-        let pose = Pose::of(self.active, hovered);
+    fn hop(&mut self, glass: &Glass) -> Result<()> {
+        if self.shown_mark.is_some() || !animations_enabled() {
+            return Ok(());
+        }
+        self.hopping = true;
+        self.icon
+            .StartAnimation(&LIFT.into(), &hops(&glass.compositor, HOP_HEIGHT)?)
+    }
+
+    fn land(&mut self, glass: &Glass) -> Result<()> {
+        if !std::mem::take(&mut self.hopping) {
+            return Ok(());
+        }
+        Glide::over(&glass.compositor, RETURN)?.number(&self.icon.cast()?, LIFT, 0.0)
+    }
+
+    fn pose(&mut self, glass: &Glass, touch: Touch) -> Result<()> {
+        let pose = Pose::of(self.active, touch);
         if self.pose == Some(pose) {
             return Ok(());
         }
         if self.pose.is_none() {
             return self.place(pose);
         }
-        let glide = Glide::over(&glass.compositor, if hovered { ENTER } else { RETURN })?;
+        let duration = match touch {
+            Touch::Pressed => SINK,
+            Touch::Hovered => ENTER,
+            Touch::Away => RETURN,
+        };
+        let glide = Glide::over(&glass.compositor, duration)?;
         let icon = self.icon.cast()?;
         glide.vector(&icon, "Scale", Vector3::new(pose.scale, pose.scale, 1.0))?;
         glide.vector(&icon, "Offset", self.offset_for(pose))?;

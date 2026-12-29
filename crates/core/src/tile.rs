@@ -30,24 +30,35 @@ pub struct Pose {
     pub raise: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Touch {
+    Away,
+    Hovered,
+    Pressed,
+}
+
 impl Pose {
-    pub const fn of(active: bool, hovered: bool) -> Self {
-        match (active, hovered) {
-            (false, false) => Self {
+    pub const fn of(active: bool, touch: Touch) -> Self {
+        match (active, touch) {
+            (false, Touch::Away) => Self {
                 scale: 1.0,
                 raise: 0.0,
             },
-            (true, false) => Self {
+            (true, Touch::Away) => Self {
                 scale: 1.06,
                 raise: 1.5,
             },
-            (false, true) => Self {
+            (false, Touch::Hovered) => Self {
                 scale: 1.07,
                 raise: 2.0,
             },
-            (true, true) => Self {
+            (true, Touch::Hovered) => Self {
                 scale: 1.09,
                 raise: 2.0,
+            },
+            (_, Touch::Pressed) => Self {
+                scale: 0.9,
+                raise: 0.0,
             },
         }
     }
@@ -60,7 +71,7 @@ mod tests {
     #[test]
     fn an_idle_tile_keeps_its_size_and_place() {
         assert_eq!(
-            Pose::of(false, false),
+            Pose::of(false, Touch::Away),
             Pose {
                 scale: 1.0,
                 raise: 0.0
@@ -70,11 +81,21 @@ mod tests {
 
     #[test]
     fn hovering_the_active_tile_does_not_add_both_poses() {
-        let active = Pose::of(true, false);
-        let hovered = Pose::of(false, true);
-        let both = Pose::of(true, true);
+        let active = Pose::of(true, Touch::Away);
+        let hovered = Pose::of(false, Touch::Hovered);
+        let both = Pose::of(true, Touch::Hovered);
         assert!(both.scale > active.scale && both.scale > hovered.scale);
         assert!(both.scale < active.scale * hovered.scale);
         assert!(both.raise < active.raise + hovered.raise);
+    }
+
+    #[test]
+    fn a_pressed_tile_sinks_below_its_place() {
+        for active in [false, true] {
+            let pressed = Pose::of(active, Touch::Pressed);
+            let away = Pose::of(active, Touch::Away);
+            assert!(pressed.scale < away.scale.min(1.0));
+            assert!(pressed.raise <= away.raise);
+        }
     }
 }
