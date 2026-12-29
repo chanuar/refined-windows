@@ -3,17 +3,21 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 
+use refined_windows_core::clipboard::ClipboardCommand;
 use refined_windows_core::focus::{Direction, FocusStep};
 use refined_windows_core::hotkey::Modifiers;
-use refined_windows_core::layout::Rect;
-use refined_windows_core::scene::{Action, Scene};
+use refined_windows_core::layout::{Dpi, Rect};
+use refined_windows_core::scene::{Action, Scene, TextMetrics};
 use refined_windows_core::start::StartCommand;
 
+use super::clipboard_panel::is_item;
 use super::{State, schedule_dock_refresh, whole_pixels};
 use crate::panel_visual::scale_of;
 use crate::panel_window::{Anchor, PanelContent, fitting_dpi, room_for_panels};
+use crate::presenter::Presenter;
 
 const EDIT_SEARCH: Action = Action::Start(StartCommand::EditSearch);
+const EDIT_CLIPBOARD_SEARCH: Action = Action::Clipboard(ClipboardCommand::EditSearch);
 
 #[derive(Default)]
 pub(super) struct StartState {
@@ -33,13 +37,25 @@ impl State {
 
     pub(super) fn start_parts(&mut self) -> Option<(Anchor, Scene)> {
         let placed = self.dock_spot(self.start.dock)?;
+        let (band, dpi) = (placed.band, placed.dpi);
+        self.parts_in_the_middle(band, dpi, |presenter, metrics, room| {
+            presenter.start_menu(metrics, room)
+        })
+    }
+
+    pub(super) fn parts_in_the_middle(
+        &mut self,
+        band: Rect,
+        dpi: Dpi,
+        draw: impl FnOnce(&mut dyn Presenter, &dyn TextMetrics, f32) -> Option<Scene>,
+    ) -> Option<(Anchor, Scene)> {
         let mut anchor = Anchor {
-            pill: placed.band,
-            band: placed.band,
-            dpi: placed.dpi.value(),
+            pill: band,
+            band,
+            dpi: dpi.value(),
         };
         let room = room_for_panels(&self.glass, &anchor);
-        let scene = self.presenter.start_menu(self.glass.text(), room)?;
+        let scene = draw(self.presenter.as_mut(), self.glass.text(), room)?;
         let dpi = fitting_dpi(&self.glass, scene.size, &anchor);
         let width = whole_pixels(scene.size.width * scale_of(dpi));
         let left = placed_in_the_middle(anchor.band, width);
@@ -104,29 +120,32 @@ impl State {
     }
 
     pub(super) fn focus_search(&mut self) {
-        if self.panel_shows(PanelContent::Start) {
+        if self.panel_searches() {
             self.start.follows_search = true;
             self.follow_search();
         }
     }
 
-    /// Return opens the best result while the user has not moved to another one.
+    /// Return opens the best result while the user has not moved to another one. The last thing
+    /// copied is one before the user writes anything.
     pub(super) fn follow_search(&mut self) {
-        if !self.start.follows_search || !self.panel_shows(PanelContent::Start) {
+        if !self.start.follows_search || !self.panel_searches() {
             return;
         }
+        let in_clipboard = self.panel_shows(PanelContent::Clipboard);
         let Some(panel) = self.panel.as_mut() else {
             return;
         };
-        if !panel.typed().trim().is_empty() {
+        let has_result = in_clipboard || !panel.typed().trim().is_empty();
+        if has_result {
             panel.focus_first(&self.glass, is_result);
         }
-        if panel.typed().trim().is_empty() || panel.focused_action().is_none() {
-            panel.focus_first(&self.glass, |action| *action == EDIT_SEARCH);
+        if !has_result || panel.focused_action().is_none() {
+            panel.focus_first(&self.glass, is_search_field);
         }
     }
 
-    pub(super) fn start_key(&mut self, key: VIRTUAL_KEY, modifiers: Modifiers) {
+    pub(super) fn search_key(&mut self, key: VIRTUAL_KEY, modifiers: Modifiers) {
         let shift = modifiers.contains(Modifiers::SHIFT);
         let moves_app = shift && modifiers.contains(Modifiers::ALT);
         if let Some(direction) = direction_of(key).filter(|_| moves_app) {
@@ -139,7 +158,8 @@ impl State {
             return;
         }
         match key {
-            VK_ESCAPE => self.step_back_in_start(),
+            VK_ESCAPE => self.step_back_in_search(),
+            VK_RETURN if shift => self.press_focused_without_format(),
             VK_RETURN => self.press_focused(),
             VK_SPACE if !writing => self.press_focused(),
             VK_APPS => self.open_focused_menu(),
@@ -170,15 +190,28 @@ impl State {
 
     pub(super) fn is_writing(&self) -> bool {
         self.panel.as_ref().is_some_and(|panel| {
-            !panel.typed().is_empty()
-                || panel
-                    .focused_action()
-                    .is_none_or(|action| *action == EDIT_SEARCH)
+            !panel.typed().is_empty() || panel.focused_action().is_none_or(is_search_field)
         })
     }
 
-    fn step_back_in_start(&mut self) {
-        if !self.presenter.step_back_in_start() {
+    fn press_focused_without_format(&mut self) {
+        let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
+        match focused {
+            Some(Action::Clipboard(command)) => {
+                let action = Action::Clipboard(command.without_format());
+                self.perform(&action);
+            }
+            _ => self.press_focused(),
+        }
+    }
+
+    fn step_back_in_search(&mut self) {
+        let stepped_back = if self.panel_shows(PanelContent::Clipboard) {
+            self.presenter.step_back_in_clipboard()
+        } else {
+            self.presenter.step_back_in_start()
+        };
+        if !stepped_back {
             self.dismiss_panel();
             return;
         }
@@ -221,10 +254,16 @@ fn direction_of(key: VIRTUAL_KEY) -> Option<Direction> {
 }
 
 const fn is_result(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::Start(StartCommand::OpenApp(_) | StartCommand::OpenFile(_))
-    )
+    is_item(action)
+        || matches!(
+            action,
+            Action::Start(StartCommand::OpenApp(_) | StartCommand::OpenFile(_))
+                | Action::Clipboard(ClipboardCommand::OpenWindowsSettings)
+        )
+}
+
+fn is_search_field(action: &Action) -> bool {
+    *action == EDIT_SEARCH || *action == EDIT_CLIPBOARD_SEARCH
 }
 
 const fn placed_in_the_middle(band: Rect, width: i32) -> i32 {

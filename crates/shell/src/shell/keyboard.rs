@@ -5,7 +5,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use refined_windows_core::focus::FocusStep;
-use refined_windows_core::hotkey::{Hotkey, Modifiers};
+use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::scene::Action;
 use refined_windows_core::slider::{LARGE_STEP, SMALL_STEP};
 
@@ -33,12 +33,17 @@ impl State {
             }
             return;
         }
-        if self.recording_hotkey {
-            self.record_key(modifiers, key);
+        if self.shortcuts.is_recording() {
+            if key == VK_ESCAPE.0 {
+                self.stop_recording();
+                self.refresh_panel();
+            } else {
+                self.record_key(modifiers, key);
+            }
             return;
         }
-        if self.panel_shows(PanelContent::Start) {
-            self.start_key(VIRTUAL_KEY(key), modifiers);
+        if self.panel_searches() {
+            self.search_key(VIRTUAL_KEY(key), modifiers);
             return;
         }
         if self.field_key(VIRTUAL_KEY(key), modifiers) {
@@ -67,20 +72,6 @@ impl State {
         }
     }
 
-    fn record_key(&mut self, modifiers: Modifiers, key: u16) {
-        if key == VK_ESCAPE.0 {
-            self.stop_recording();
-            self.refresh_panel();
-            return;
-        }
-        let Ok(hotkey) = Hotkey::from_virtual_key(modifiers, key) else {
-            return;
-        };
-        self.recording_hotkey = false;
-        self.use_hotkey(hotkey);
-        self.refresh_panel();
-    }
-
     pub(super) fn move_focus(&mut self, step: FocusStep) {
         if let Some(panel) = self.panel.as_mut() {
             panel.move_focus(&self.glass, step);
@@ -91,7 +82,7 @@ impl State {
     pub(super) fn reveal_focused(&mut self) {
         let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
         if let Some(action) = focused.cloned()
-            && (self.panel_shows(PanelContent::Clock) || self.panel_shows(PanelContent::Start))
+            && (self.panel_shows(PanelContent::Clock) || self.panel_searches())
         {
             self.presenter.focused(&action);
             self.refresh_panel();
@@ -102,6 +93,11 @@ impl State {
         self.panel
             .as_ref()
             .is_some_and(|panel| panel.content == content)
+    }
+
+    /// Whether what the user writes looks for something in the panel.
+    pub(super) fn panel_searches(&self) -> bool {
+        self.panel_shows(PanelContent::Start) || self.panel_shows(PanelContent::Clipboard)
     }
 
     fn step_slider(&mut self, step: i8) -> bool {

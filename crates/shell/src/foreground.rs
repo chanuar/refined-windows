@@ -3,8 +3,8 @@ use std::mem::size_of;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN,
-    VK_SHIFT,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN,
+    VK_RWIN, VK_SHIFT, VK_SPACE, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
@@ -90,8 +90,28 @@ fn press_escape() -> bool {
     send_key(VK_ESCAPE, KEYBD_EVENT_FLAGS(0)) && send_key(VK_ESCAPE, KEYEVENTF_KEYUP)
 }
 
+/// Whether nothing the user still holds would change what `press_paste` does.
+pub(crate) fn can_press_keys() -> bool {
+    !modifier_held() && !is_held(VK_RETURN) && !is_held(VK_SPACE)
+}
+
+/// Windows leaves it out when the program in front runs as administrator.
+pub(crate) fn press_paste() -> bool {
+    let down = KEYBD_EVENT_FLAGS(0);
+    send_keys(&[
+        key_input(VK_CONTROL, down),
+        key_input(VK_V, down),
+        key_input(VK_V, KEYEVENTF_KEYUP),
+        key_input(VK_CONTROL, KEYEVENTF_KEYUP),
+    ])
+}
+
 fn send_key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> bool {
-    let input = INPUT {
+    send_keys(&[key_input(key, flags)])
+}
+
+fn key_input(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -100,8 +120,11 @@ fn send_key(key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> bool {
                 ..KEYBDINPUT::default()
             },
         },
-    };
+    }
+}
+
+fn send_keys(inputs: &[INPUT]) -> bool {
     let size = i32::try_from(size_of::<INPUT>()).unwrap_or_default();
-    // SAFETY: `input` is a fully initialised keyboard input and `size` is its size.
-    unsafe { SendInput(&[input], size) != 0 }
+    // SAFETY: every input is a fully initialised keyboard input and `size` is the size of one.
+    unsafe { SendInput(inputs, size) != 0 }
 }

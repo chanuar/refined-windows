@@ -41,7 +41,7 @@ const ICON_GAP: f32 = 8.0;
 const APP_HEIGHT: f32 = 24.0;
 const ROW_PADDING: f32 = 6.0;
 const MORE_HEIGHT: f32 = 26.0;
-const CLOSE_AREA: f32 = 24.0;
+pub(crate) const CLOSE_AREA: f32 = 24.0;
 const CLOSE_ARM: f32 = 3.5;
 const CLOSE_STROKE: f32 = 1.5;
 
@@ -480,7 +480,7 @@ fn body_lines(column: &Column<'_>, body: &str, quiet: TextStyle, room: f32) -> V
     lines
 }
 
-fn draw_cross(column: &mut Column<'_>, area: Area) {
+pub(crate) fn draw_cross(column: &mut Column<'_>, area: Area) {
     let (x, y) = (area.left + area.width / 2.0, area.top + area.height / 2.0);
     for rise in [CLOSE_ARM, -CLOSE_ARM] {
         column.shapes.push(Shape::Line {

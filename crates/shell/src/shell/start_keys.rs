@@ -176,7 +176,7 @@ mod tests {
     fn the_other_shortcuts_of_the_app_are_not_the_windows_key() {
         assert_eq!(windows_key(3), Some(VK_LWIN));
         assert_eq!(windows_key(4), Some(VK_RWIN));
-        assert_eq!(windows_key(super::super::HOTKEY_ID), None);
+        assert_eq!(windows_key(1), None);
         assert_eq!(windows_key(super::super::dragging::ESCAPE_HOTKEY), None);
     }
 }

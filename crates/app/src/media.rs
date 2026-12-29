@@ -17,6 +17,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     GlobalSystemMediaTransportControlsSessionTimelineProperties as TimelineProperties,
 };
+use windows::Storage::Streams::IRandomAccessStreamWithContentType;
 use windows::Win32::UI::Shell::{
     FOLDERID_AppsFolder, IShellItem, KF_FLAG_DEFAULT, SHCreateItemInKnownFolder,
     SIGDN_NORMALDISPLAY,
@@ -480,8 +481,15 @@ fn now_in_ticks() -> Option<i64> {
 
 fn decode_artwork(properties: &MediaProperties) -> Result<Option<Artwork>> {
     let stream = properties.Thumbnail()?.OpenReadAsync()?.join()?;
-    let decoder = BitmapDecoder::CreateAsync(&stream)?.join()?;
-    let (width, height) = fit_within(decoder.PixelWidth()?, decoder.PixelHeight()?, ARTWORK_SIDE);
+    decode_within(&stream, ARTWORK_SIDE)
+}
+
+pub(crate) fn decode_within(
+    stream: &IRandomAccessStreamWithContentType,
+    side: u32,
+) -> Result<Option<Artwork>> {
+    let decoder = BitmapDecoder::CreateAsync(stream)?.join()?;
+    let (width, height) = fit_within(decoder.PixelWidth()?, decoder.PixelHeight()?, side);
     let transform = BitmapTransform::new()?;
     transform.SetScaledWidth(width)?;
     transform.SetScaledHeight(height)?;

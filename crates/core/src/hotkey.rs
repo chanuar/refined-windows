@@ -1,5 +1,26 @@
 use std::fmt;
 
+/// What a shortcut of the app opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    FirstPanel,
+    Clipboard,
+}
+
+impl Shortcut {
+    pub const ALL: [Self; 2] = [Self::FirstPanel, Self::Clipboard];
+
+    pub const fn default_hotkey(self) -> Hotkey {
+        match self {
+            Self::FirstPanel => Hotkey::DEFAULT,
+            Self::Clipboard => Hotkey {
+                modifiers: Modifiers::WINDOWS.with(Modifiers::ALT),
+                key: Key::Letter('V'),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hotkey {
     pub modifiers: Modifiers,
@@ -138,10 +159,10 @@ fn parse_key(part: &str) -> Option<Key> {
 impl fmt::Display for Hotkey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let names = [
+            (Modifiers::WINDOWS, "Win"),
             (Modifiers::CONTROL, "Ctrl"),
             (Modifiers::ALT, "Alt"),
             (Modifiers::SHIFT, "Shift"),
-            (Modifiers::WINDOWS, "Win"),
         ];
         for (_, name) in names
             .iter()
@@ -181,6 +202,13 @@ mod tests {
             Hotkey::parse("Alt+7").expect("valid").virtual_key(),
             u16::from(b'7')
         );
+    }
+
+    #[test]
+    fn the_windows_key_goes_first() {
+        let clipboard = Shortcut::Clipboard.default_hotkey();
+        assert_eq!(clipboard.to_string(), "Win+Alt+V");
+        assert_eq!(Hotkey::parse("Win+Alt+V"), Ok(clipboard));
     }
 
     #[test]

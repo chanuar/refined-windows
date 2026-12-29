@@ -80,7 +80,7 @@ impl State {
     pub(super) fn panel_character(&mut self, sender: WPARAM, unit: LPARAM) {
         let takes_text = self.panel.as_ref().is_some_and(|panel| panel.sent(sender))
             && !self.is_dragging_tile()
-            && (self.panel_shows(PanelContent::Start) || self.has_focused_field());
+            && (self.panel_searches() || self.has_focused_field());
         let Ok(unit) = u16::try_from(unit.0) else {
             return;
         };
@@ -110,16 +110,15 @@ impl State {
     }
 
     fn write(&mut self, edit: &TextEdit) {
-        let in_start = self.panel_shows(PanelContent::Start);
-        if in_start {
+        if self.panel_shows(PanelContent::Start) {
             self.presenter.typed_in_start(edit);
+        } else if self.panel_shows(PanelContent::Clipboard) {
+            self.presenter.typed_in_clipboard(edit);
         } else {
             self.presenter.typed_in_connections(edit);
         }
         self.refresh_panel();
-        if in_start {
-            self.focus_search();
-        }
+        self.focus_search();
     }
 
     fn paste(&mut self) {
@@ -143,7 +142,7 @@ impl State {
         };
         let takes_text = paste.asked_at.elapsed() < LONGEST_PASTE
             && self.panel_shows(paste.into)
-            && (paste.into == PanelContent::Start || self.has_focused_field());
+            && (self.panel_searches() || self.has_focused_field());
         match paste.text.try_recv() {
             Ok(text) if takes_text => self.write(&TextEdit::Insert(text)),
             Ok(_) => {}

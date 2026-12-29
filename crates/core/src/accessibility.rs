@@ -168,6 +168,7 @@ fn in_reading_order(first: Area, second: Area) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hotkey::Shortcut;
     use crate::scene::{Color, HitArea, Point, Size, TextStyle, Weight};
 
     fn text(content: &str, x: f32, y: f32, font: Font) -> Shape {
@@ -248,7 +249,10 @@ mod tests {
     fn a_label_names_the_area_and_tells_whether_it_is_on() {
         let mut scene = scene(
             vec![text("Avisar", 10.0, 5.0, Font::Interface)],
-            vec![row(0.0, Action::RecordHotkey), row(40.0, Action::Quit)],
+            vec![
+                row(0.0, Action::RecordHotkey(Shortcut::FirstPanel)),
+                row(40.0, Action::Quit),
+            ],
         );
         scene.labels.push(Label {
             area: Area::new(0.0, 0.0, 200.0, 30.0),

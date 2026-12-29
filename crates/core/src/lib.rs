@@ -4,6 +4,7 @@ pub mod accessibility;
 pub mod alerts;
 pub mod autohide;
 pub mod cards;
+pub mod clipboard;
 pub mod clock_panel;
 pub mod connections;
 pub mod debounce;
