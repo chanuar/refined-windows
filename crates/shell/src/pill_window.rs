@@ -157,6 +157,21 @@ impl PillWindow {
         self.visual.scene().map_or(&[], |scene| &scene.tiles)
     }
 
+    pub(crate) fn press_tile_at(&mut self, glass: &Glass, client: (i32, i32)) {
+        let pressed = self
+            .scene_point(client)
+            .and_then(|point| Some(self.visual.scene()?.tile_at(point)?.id.clone()));
+        self.visual.press_tile(glass, pressed.as_deref());
+    }
+
+    pub(crate) fn release_tile(&mut self, glass: &Glass) {
+        self.visual.press_tile(glass, None);
+    }
+
+    pub(crate) fn hop_tile(&mut self, glass: &Glass, id: &str) {
+        self.visual.hop_tile(glass, id);
+    }
+
     pub(crate) fn arrange_tiles(&mut self, glass: &Glass, arrangement: &Arrangement) {
         self.visual.arrange_tiles(glass, arrangement);
     }

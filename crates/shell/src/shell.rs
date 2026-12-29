@@ -980,6 +980,9 @@ impl State {
             {
                 self.toggle_start(dock);
             } else if let Some(action) = action {
+                if let Action::Dock(DockCommand::Launch(app)) = &action {
+                    self.launch_from(dock, app);
+                }
                 self.perform(&action);
             }
             return;

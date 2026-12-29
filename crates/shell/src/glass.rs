@@ -380,6 +380,18 @@ impl PillVisual {
         }
     }
 
+    pub(crate) fn press_tile(&mut self, glass: &Glass, id: Option<&str>) {
+        if let Some(tiles) = self.tiles.as_mut() {
+            let _pressed = tiles.press(glass, id);
+        }
+    }
+
+    pub(crate) fn hop_tile(&mut self, glass: &Glass, id: &str) {
+        if let Some(tiles) = self.tiles.as_mut() {
+            let _hopping = tiles.hop(glass, id);
+        }
+    }
+
     pub(crate) fn arrange_tiles(&mut self, glass: &Glass, arrangement: &Arrangement) {
         if let (Some(scene), Some(layer)) = (&self.scene, self.tiles.as_mut()) {
             let _arranged = layer.arrange(glass, &scene.tiles, arrangement);
