@@ -1,10 +1,14 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use refined_windows_core::media::Artwork;
 use refined_windows_core::time::Timestamp;
-use refined_windows_shell::{changes_clipboard, start_com_thread, write_plain_text};
+use refined_windows_shell::{
+    changes_clipboard, clipboard_text, history_item_in_clipboard, start_com_thread,
+    write_plain_text,
+};
 use windows::ApplicationModel::DataTransfer::{
     Clipboard, ClipboardHistoryItem, ClipboardHistoryItemsResultStatus, DataPackageView,
     SetHistoryItemAsContentStatus, StandardDataFormats,
@@ -22,6 +26,9 @@ const LOG_NAME: &str = "Clipboard history";
 const PICTURE_SIDE: u32 = 360;
 const LONGEST_PREVIEW: usize = 400;
 const LONGEST_SEARCHED: usize = 100_000;
+/// Windows takes some milliseconds, or never does it.
+const FIRST_TRY: Duration = Duration::from_millis(100);
+const SECOND_TRY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CopiedContent {
@@ -214,16 +221,17 @@ impl Reader {
         if plain && let Ok(text) = &text {
             return write_plain_text(text);
         }
-        if set_as_content(item)? {
+        let is_there = history_item_in_clipboard().is_some_and(|there| there == id);
+        if is_there || set_as_content(id, item, FIRST_TRY)? {
             return Ok(());
         }
         // Windows does nothing with the last item it put, also when another program has copied
         // something since that the history leaves out.
-        if let Some((_, other)) = self.items.iter().find(|(known, _)| known != id) {
-            set_as_content(other)?;
-            return set_as_content(item).and_then(done);
+        let mut others = self.items.iter().filter(|(known, _)| known != id);
+        if others.any(|(id, item)| set_as_content(id, item, SECOND_TRY).is_ok()) {
+            return set_as_content(id, item, SECOND_TRY).and_then(done);
         }
-        text.map_or(Ok(()), |text| write_plain_text(&text))
+        write_plain_text(&text?)
     }
 
     fn item(&self, id: &str) -> Result<&ClipboardHistoryItem> {
@@ -305,23 +313,29 @@ fn picture_in(item: &ClipboardHistoryItem) -> Result<Option<Artwork>> {
     decode_within(&picture.OpenReadAsync()?.join()?, PICTURE_SIDE)
 }
 
-/// Tells whether the clipboard changed.
-fn set_as_content(item: &ClipboardHistoryItem) -> Result<bool> {
-    let (asked, changed) = changes_clipboard(|| Clipboard::SetHistoryItemAsContent(item));
-    match asked? {
-        SetHistoryItemAsContentStatus::Success => Ok(changed),
+/// Tells whether it is that item what the clipboard holds now.
+fn set_as_content(id: &str, item: &ClipboardHistoryItem, longest: Duration) -> Result<bool> {
+    let ask = || match Clipboard::SetHistoryItemAsContent(item)? {
+        SetHistoryItemAsContentStatus::Success => Ok(()),
         SetHistoryItemAsContentStatus::AccessDenied => Err(E_ACCESSDENIED.into()),
         _ => Err(Error::from(E_FAIL)),
-    }
+    };
+    changes_clipboard(ask, || holds(id, item), longest)
+}
+
+/// The mark of Windows is not documented, so without it the text has to be the same.
+fn holds(id: &str, item: &ClipboardHistoryItem) -> bool {
+    history_item_in_clipboard().map_or_else(
+        || clipboard_text() == item.Content().and_then(|content| text_in(&content)).ok(),
+        |there| there == id,
+    )
 }
 
 #[cfg(test)]
 mod on_this_computer {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    use refined_windows_shell::clipboard_text;
+    use std::time::Instant;
 
     use super::*;
 
@@ -373,6 +387,8 @@ mod on_this_computer {
             println!("plain {plain}: {} ms", started.elapsed().as_millis());
             assert_eq!(answer, Some(ClipboardAnswer::ReadyToPaste(true)));
             assert_eq!(clipboard_text().as_deref(), Some(SAMPLE));
+            let put_by_windows = (!plain).then(|| ours.clone());
+            assert_eq!(history_item_in_clipboard(), put_by_windows);
         }
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(read(reader).len(), items.len());
