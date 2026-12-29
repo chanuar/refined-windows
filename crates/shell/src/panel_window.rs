@@ -35,6 +35,7 @@ use crate::control::{
     self, WM_PANEL_CAPTURE_LOST, WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE,
     WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL,
 };
+use crate::foreground::is_held;
 use crate::glass::{Glass, to_f32};
 use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, animations_enabled, scale_of};
 use crate::pill_window::set_window_attribute;
@@ -783,8 +784,13 @@ fn is_held_press(key: WPARAM, details: LPARAM) -> bool {
     presses.contains(&key.0) && details.0 & KEY_WAS_DOWN != 0
 }
 
+/// The presses of the Windows key go to its shortcut and never reach the queue that `GetKeyState`
+/// follows, so that key is asked for directly.
 fn pressed_modifiers() -> Modifiers {
     let is_down = |key: VIRTUAL_KEY| {
+        if matches!(key, VK_LWIN | VK_RWIN) {
+            return is_held(key);
+        }
         // SAFETY: GetKeyState only reads this thread's keyboard state.
         unsafe { GetKeyState(i32::from(key.0)) < 0 }
     };
