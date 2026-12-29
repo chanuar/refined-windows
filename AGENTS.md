@@ -53,7 +53,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
   - `statusLine` stdin JSON: `rate_limits.five_hour` and `rate_limits.seven_day`.
   - The text of `claude -p /usage --output-format json`: lines `Current session:` and `Current week (all models):`, with reset times in local time.
 - `/usage` runs directly, without a shell, with `--tools "" --model haiku` as a second guard and `--strict-mcp-config` so it starts no MCP servers. If its JSON reports `num_turns` or `total_cost_usd` other than 0, the app stops polling `/usage` until restart.
-- `/usage` starts a program of about 150 MB, so while the status line keeps the reading fresh it runs every 15 minutes instead of every 5. `codex app-server` waits the same way while the session files do.
+- `/usage` starts a program of about 150 MB, so while the status line keeps the reading fresh it runs every 15 minutes instead of every 5. `codex app-server` waits the same way while the session files do. It starts with `-c features.plugins=false`, because with plugins every start runs `git` against their repository.
 - When running `/usage` by hand in Git Bash, set `MSYS_NO_PATHCONV=1`. Otherwise it turns into a path and reaches the model as a prompt.
 - Never read `credential_expires_at`.
 - `statusline install` keeps one previous status line per folder of Claude Code. The previous command runs with `REFINED_WINDOWS_STATUSLINE` set so ours can never call itself.
