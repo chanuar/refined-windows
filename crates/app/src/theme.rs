@@ -36,6 +36,16 @@ pub(crate) struct Palette {
     pub(crate) on_accent: Color,
     /// Behind a menu that opens over other content.
     pub(crate) menu: Color,
+    pub(crate) tag: Tag,
+}
+
+/// The small label that floats over the desktop with the name of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tag {
+    pub(crate) fill: Color,
+    pub(crate) hovered: Color,
+    pub(crate) outline: Color,
+    pub(crate) shine: Color,
 }
 
 impl Default for Palette {
@@ -57,6 +67,12 @@ impl Palette {
             link: LINK,
             on_accent: Color::black(255),
             menu: Color::rgb(0x24, 0x22, 0x2A),
+            tag: Tag {
+                fill: Color::rgb(0x1E, 0x1E, 0x23).with_alpha(222),
+                hovered: Color::rgb(0x36, 0x36, 0x3D),
+                outline: Color::black(102),
+                shine: Color::white(31),
+            },
         }
     }
 
@@ -72,6 +88,12 @@ impl Palette {
             link: LINK_ON_LIGHT,
             on_accent: Color::white(255),
             menu: Color::rgb(0xFF, 0xFF, 0xFF),
+            tag: Tag {
+                fill: Color::rgb(0xFA, 0xFA, 0xFB).with_alpha(235),
+                hovered: Color::rgb(0xE9, 0xE9, 0xEC),
+                outline: Color::black(31),
+                shine: Color::white(0),
+            },
         }
     }
 
@@ -95,6 +117,12 @@ impl Palette {
             link: colors.link,
             on_accent: colors.on_accent,
             menu: colors.background,
+            tag: Tag {
+                fill: colors.background,
+                hovered: colors.background,
+                outline: colors.text,
+                shine: TRANSPARENT,
+            },
         }
     }
 

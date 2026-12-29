@@ -3,7 +3,8 @@ use refined_windows_core::layout::BandSpacing;
 use refined_windows_core::media::Artwork;
 use refined_windows_core::notifications::count_label;
 use refined_windows_core::scene::{
-    Action, Area, Color, HitArea, Point, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
+    Action, Area, Color, HitArea, HoverLayer, Point, Scene, Shape, Size, TextMetrics, TextStyle,
+    Weight,
 };
 use refined_windows_core::tile::{Lane, Mark, Tile};
 
@@ -30,19 +31,24 @@ const RUNNING_WIDTH: f32 = 6.0;
 const ACTIVE_WIDTH: f32 = 18.0;
 const START_TILE_ID: &str = "start";
 const RUNNING_ALPHA: u8 = 150;
-const CARD_WIDTH: f32 = 208.0;
-const THUMBNAIL_HEIGHT: f32 = 117.0;
-const TITLE_HEIGHT: f32 = 24.0;
+const PICTURE_HEIGHT: f32 = 132.0;
+const NARROWEST_PICTURE: f32 = 92.0;
+const WIDEST_PICTURE: f32 = 236.0;
+const TAG_HEIGHT: f32 = 28.0;
+const TAG_RADIUS: f32 = 9.0;
+const TAG_PADDING: f32 = 8.0;
+const TAG_OUTLINE: f32 = 1.0;
+const TAG_TO_PICTURE: f32 = 6.0;
+const NAME_PADDING: f32 = 12.0;
+const LONGEST_NAME: f32 = 260.0;
+const ROOM_FOR_ROUNDING: f32 = 1.0;
 const PREVIEW_PADDING: f32 = 12.0;
-const CARD_GAP: f32 = 12.0;
-const LEFT_OUT_HEIGHT: f32 = 24.0;
-const CARD_HIGHLIGHT_MARGIN: f32 = 6.0;
+const CARD_GAP: f32 = 20.0;
+const ROW_GAP: f32 = 16.0;
 const CLOSE_DIAMETER: f32 = 20.0;
-const CLOSE_RAISE: f32 = 2.0;
-const CLOSE_TITLE_GAP: f32 = 6.0;
 const PREVIEWS_PER_ROW: usize = 6;
 pub(crate) const MAX_PREVIEWS: usize = PREVIEWS_PER_ROW * 3;
-const PREVIEW_ROW: f32 = TITLE_HEIGHT + THUMBNAIL_HEIGHT;
+const CARD_HEIGHT: f32 = TAG_HEIGHT + TAG_TO_PICTURE + PICTURE_HEIGHT;
 pub(crate) const START_SLOTS: usize = 1;
 const START_TILE: f32 = 8.0;
 const START_TILE_GAP: f32 = 2.0;
@@ -315,109 +321,209 @@ fn rows_scene(rows: Vec<(&str, Action)>, width: f32, palette: &Palette) -> Scene
 pub(crate) struct PreviewWindow {
     pub(crate) id: WindowId,
     pub(crate) title: String,
+    /// Its width for each unit of height.
+    pub(crate) proportion: f32,
+}
+
+impl PreviewWindow {
+    fn picture_width(&self) -> f32 {
+        (PICTURE_HEIGHT * self.proportion)
+            .round()
+            .clamp(NARROWEST_PICTURE, WIDEST_PICTURE)
+    }
 }
 
 pub(crate) fn preview_scene(
     windows: &[PreviewWindow],
     left_out: usize,
     palette: &Palette,
+    metrics: &dyn TextMetrics,
     locale: Locale,
 ) -> Option<(Scene, Vec<Thumbnail>)> {
-    if windows.is_empty() {
-        return None;
-    }
-    let columns = slots_to_f32(windows.len().min(PREVIEWS_PER_ROW));
-    let rows = slots_to_f32(windows.len().div_ceil(PREVIEWS_PER_ROW));
+    let rows: Vec<&[PreviewWindow]> = windows.chunks(PREVIEWS_PER_ROW).collect();
+    let widest = rows.iter().map(|row| row_width(row)).reduce(f32::max)?;
     let mut scene = Scene::new(Size {
-        width: PREVIEW_PADDING * 2.0 + CARD_WIDTH * columns + CARD_GAP * (columns - 1.0),
-        height: PREVIEW_PADDING * 2.0 + PREVIEW_ROW * rows + CARD_GAP * (rows - 1.0),
+        width: widest + PREVIEW_PADDING * 2.0,
+        height: (CARD_HEIGHT + ROW_GAP) * slots_to_f32(rows.len()) - ROW_GAP
+            + PREVIEW_PADDING * 2.0,
     });
-    add_left_out(&mut scene, left_out, palette, locale);
     let mut thumbnails = Vec::with_capacity(windows.len());
-    for (index, window) in windows.iter().enumerate() {
-        let left =
-            PREVIEW_PADDING + (CARD_WIDTH + CARD_GAP) * slots_to_f32(index % PREVIEWS_PER_ROW);
-        let top =
-            PREVIEW_PADDING + (PREVIEW_ROW + CARD_GAP) * slots_to_f32(index / PREVIEWS_PER_ROW);
-        scene.shapes.push(Shape::Text {
-            origin: Point {
-                x: left + 2.0,
-                y: top,
-            },
-            text: window.title.clone(),
-            style: style(12.0, Weight::Regular, palette.text()),
-            max_width: Some(CARD_WIDTH - CLOSE_DIAMETER - CLOSE_TITLE_GAP - 2.0),
-        });
-        let card = Area::new(
-            left - CARD_HIGHLIGHT_MARGIN,
-            top - CARD_HIGHLIGHT_MARGIN,
-            CARD_WIDTH + CARD_HIGHLIGHT_MARGIN * 2.0,
-            PREVIEW_ROW + CARD_HIGHLIGHT_MARGIN * 2.0,
-        );
-        add_close_button(
-            &mut scene,
-            card,
-            close_button_area(left, top),
-            window.id,
-            palette,
-            locale,
-        );
-        let area = Area::new(left, top + TITLE_HEIGHT, CARD_WIDTH, THUMBNAIL_HEIGHT);
-        thumbnails.push(Thumbnail {
-            window: window.id,
-            area,
-        });
-        scene.hits.push(HitArea {
-            area: card,
-            action: Action::Dock(DockCommand::Activate(window.id)),
-        });
+    let mut top = PREVIEW_PADDING;
+    for row in rows {
+        let mut left = ((scene.size.width - row_width(row)) / 2.0).round();
+        for window in row {
+            let card = Area::new(left, top, window.picture_width(), CARD_HEIGHT);
+            thumbnails.push(add_card(&mut scene, window, card, palette, locale));
+            left += card.width + CARD_GAP;
+        }
+        top += CARD_HEIGHT + ROW_GAP;
     }
+    add_left_out(&mut scene, left_out, palette, metrics, locale);
     Some((scene, thumbnails))
 }
 
-fn add_left_out(scene: &mut Scene, count: usize, palette: &Palette, locale: Locale) {
-    let text = match count {
-        0 => return,
-        1 => locale.pick("1 ventana más", "1 more window").to_owned(),
-        count => format!("{count} {}", locale.pick("ventanas más", "more windows")),
-    };
-    scene.shapes.push(Shape::Text {
-        origin: Point {
-            x: PREVIEW_PADDING + 2.0,
-            y: scene.size.height,
-        },
-        text,
-        style: style(12.0, Weight::Regular, palette.secondary()),
-        max_width: Some(CARD_WIDTH),
-    });
-    scene.size.height += LEFT_OUT_HEIGHT;
+fn row_width(row: &[PreviewWindow]) -> f32 {
+    let pictures: f32 = row.iter().map(PreviewWindow::picture_width).sum();
+    pictures + CARD_GAP * slots_to_f32(row.len().saturating_sub(1))
 }
 
-fn close_button_area(card_left: f32, card_top: f32) -> Area {
+fn add_card(
+    scene: &mut Scene,
+    window: &PreviewWindow,
+    card: Area,
+    palette: &Palette,
+    locale: Locale,
+) -> Thumbnail {
+    let tag = Area::new(card.left, card.top, card.width, TAG_HEIGHT);
+    let button = close_button_area(card);
+    scene
+        .shapes
+        .extend(tag_shapes(tag, palette.tag.fill, palette));
+    let title = |end: f32| {
+        let left = tag.left + TAG_PADDING;
+        let room = Area::new(left, tag.top, end - TAG_PADDING - left, tag.height);
+        tag_text(&window.title, room, palette)
+    };
+    scene.shapes.push(title(card.left + card.width));
+    let mut lit = tag_shapes(tag, palette.tag.hovered, palette);
+    lit.push(title(button.left + TAG_PADDING / 2.0));
+    scene.hover_layers.push(HoverLayer {
+        area: card,
+        shapes: lit,
+    });
+    close_button::add(
+        scene,
+        card,
+        button,
+        Action::Dock(DockCommand::CloseWindow(window.id)),
+        palette,
+        locale,
+    );
+    scene.hits.push(HitArea {
+        area: card,
+        action: Action::Dock(DockCommand::Activate(window.id)),
+    });
+    Thumbnail {
+        window: window.id,
+        area: Area::new(
+            card.left,
+            tag.top + TAG_HEIGHT + TAG_TO_PICTURE,
+            card.width,
+            PICTURE_HEIGHT,
+        ),
+    }
+}
+
+fn close_button_area(card: Area) -> Area {
+    let inset = (TAG_HEIGHT - CLOSE_DIAMETER) / 2.0;
     Area::new(
-        card_left + CARD_WIDTH - CLOSE_DIAMETER,
-        card_top - CLOSE_RAISE,
+        card.left + card.width - inset - CLOSE_DIAMETER,
+        card.top + inset,
         CLOSE_DIAMETER,
         CLOSE_DIAMETER,
     )
 }
 
-fn add_close_button(
+fn tag_shapes(area: Area, fill: Color, palette: &Palette) -> Vec<Shape> {
+    let outline = Area::new(
+        area.left - TAG_OUTLINE,
+        area.top - TAG_OUTLINE,
+        area.width + TAG_OUTLINE * 2.0,
+        area.height + TAG_OUTLINE * 2.0,
+    );
+    let shine = |x: f32| Point {
+        x,
+        y: area.top + TAG_OUTLINE / 2.0,
+    };
+    vec![
+        Shape::Box {
+            area: outline,
+            radius: TAG_RADIUS + TAG_OUTLINE,
+            fill: palette.tag.outline,
+        },
+        Shape::Box {
+            area,
+            radius: TAG_RADIUS,
+            fill,
+        },
+        Shape::Line {
+            from: shine(area.left + TAG_RADIUS),
+            to: shine(area.left + area.width - TAG_RADIUS),
+            stroke: TAG_OUTLINE,
+            color: palette.tag.shine,
+        },
+    ]
+}
+
+fn tag_style(palette: &Palette) -> TextStyle {
+    style(12.0, Weight::Regular, palette.text())
+}
+
+fn tag_text(text: &str, room: Area, palette: &Palette) -> Shape {
+    let style = tag_style(palette);
+    Shape::Text {
+        origin: Point {
+            x: room.left,
+            y: room.top + (room.height - style.size * 1.3) / 2.0,
+        },
+        text: text.to_owned(),
+        style,
+        max_width: Some(room.width),
+    }
+}
+
+/// The name of an app without open windows.
+pub(crate) fn name_scene(name: &str, palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
+    let width = tag_width(name, palette, metrics);
+    let mut scene = Scene::new(Size {
+        width: width + PREVIEW_PADDING * 2.0,
+        height: PREVIEW_PADDING,
+    });
+    add_centered_tag(&mut scene, name, width, palette);
+    scene.size.height += PREVIEW_PADDING;
+    scene
+}
+
+fn tag_width(text: &str, palette: &Palette, metrics: &dyn TextMetrics) -> f32 {
+    let text = metrics.measure(text, tag_style(palette)).width.ceil();
+    (text + ROOM_FOR_ROUNDING).min(LONGEST_NAME) + NAME_PADDING * 2.0
+}
+
+fn add_centered_tag(scene: &mut Scene, text: &str, width: f32, palette: &Palette) {
+    let tag = Area::new(
+        ((scene.size.width - width) / 2.0).round(),
+        scene.size.height,
+        width,
+        TAG_HEIGHT,
+    );
+    scene
+        .shapes
+        .extend(tag_shapes(tag, palette.tag.fill, palette));
+    let room = Area::new(
+        tag.left + NAME_PADDING,
+        tag.top,
+        tag.width - NAME_PADDING * 2.0,
+        tag.height,
+    );
+    scene.shapes.push(tag_text(text, room, palette));
+    scene.size.height += TAG_HEIGHT;
+}
+
+fn add_left_out(
     scene: &mut Scene,
-    card: Area,
-    button: Area,
-    window: WindowId,
+    count: usize,
     palette: &Palette,
+    metrics: &dyn TextMetrics,
     locale: Locale,
 ) {
-    close_button::add(
-        scene,
-        card,
-        button,
-        Action::Dock(DockCommand::CloseWindow(window)),
-        palette,
-        locale,
-    );
+    let text = match count {
+        0 => return,
+        1 => locale.pick("1 ventana más", "1 more window").to_owned(),
+        count => format!("{count} {}", locale.pick("ventanas más", "more windows")),
+    };
+    let width = tag_width(&text, palette, metrics);
+    add_centered_tag(scene, &text, width, palette);
+    scene.size.height += PREVIEW_PADDING;
 }
 
 fn app_tile(slot: &DockSlot<'_>, area: Area, palette: &Palette, metrics: &dyn TextMetrics) -> Tile {
@@ -651,93 +757,38 @@ mod tests {
         }
     }
 
-    #[test]
-    fn many_windows_fill_several_rows() {
-        let windows: Vec<PreviewWindow> = (0..8)
-            .map(|id| PreviewWindow {
-                id: WindowId(id),
-                title: "Notes".to_owned(),
-            })
-            .collect();
-        let (scene, thumbnails) =
-            preview_scene(&windows, 0, &Palette::dark(), SPANISH).expect("a preview");
-        let (first, last) = (thumbnails[0].area, thumbnails[7].area);
-        assert!((thumbnails[1].area.left - last.left).abs() < 0.01);
-        assert!((last.top - first.top - PREVIEW_ROW - CARD_GAP).abs() < 0.01);
-        assert!((scene.size.height - last.top - last.height - PREVIEW_PADDING).abs() < 0.01);
-        assert!(scene.size.width > thumbnails[5].area.left + CARD_WIDTH);
+    fn open_window(id: u64, proportion: f32) -> PreviewWindow {
+        PreviewWindow {
+            id: WindowId(id),
+            title: "Documento".to_owned(),
+            proportion,
+        }
     }
 
-    #[test]
-    fn previews_place_one_card_per_window_and_activate_it() {
-        let windows = [
-            PreviewWindow {
-                id: WindowId(7),
-                title: "Documento".to_owned(),
-            },
-            PreviewWindow {
-                id: WindowId(9),
-                title: "Otro".to_owned(),
-            },
-        ];
-        let (scene, thumbnails) =
-            preview_scene(&windows, 0, &Palette::dark(), SPANISH).expect("two windows");
-        assert_eq!(
-            scene.size.width,
-            PREVIEW_PADDING * 2.0 + CARD_WIDTH * 2.0 + CARD_GAP
-        );
-        assert_eq!(thumbnails.len(), 2);
-        assert_eq!(
-            thumbnails[1].area.left,
-            PREVIEW_PADDING + CARD_WIDTH + CARD_GAP
-        );
-        let hit = scene
-            .hit(Point {
-                x: thumbnails[1].area.left + 5.0,
-                y: thumbnails[1].area.top + 5.0,
-            })
-            .expect("a card");
-        assert_eq!(hit.action, Action::Dock(DockCommand::Activate(WindowId(9))));
-        assert!(preview_scene(&[], 0, &Palette::dark(), SPANISH).is_none());
+    fn preview_of(windows: &[PreviewWindow], left_out: usize) -> (Scene, Vec<Thumbnail>) {
+        preview_scene(
+            windows,
+            left_out,
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        )
+        .expect("a preview")
     }
 
     fn two_window_preview() -> (Scene, Vec<Thumbnail>) {
-        let windows = [
-            PreviewWindow {
-                id: WindowId(7),
-                title: "Documento".to_owned(),
-            },
-            PreviewWindow {
-                id: WindowId(9),
-                title: "Otro".to_owned(),
-            },
-        ];
-        preview_scene(&windows, 0, &Palette::dark(), SPANISH).expect("two windows")
+        preview_of(&[open_window(7, 1.5), open_window(9, 1.5)], 0)
     }
 
-    #[test]
-    fn windows_without_a_card_are_counted_under_the_cards() {
-        let window = [PreviewWindow {
-            id: WindowId(7),
-            title: "Documento".to_owned(),
-        }];
-        let scene = |left_out| {
-            preview_scene(&window, left_out, &Palette::dark(), SPANISH)
-                .expect("a window")
-                .0
-        };
-        let last_line = |scene: &Scene| {
-            scene.shapes.iter().find_map(|shape| match shape {
-                Shape::Text { origin, text, .. } if origin.y > THUMBNAIL_HEIGHT => {
-                    Some(text.clone())
-                }
-                _ => None,
-            })
-        };
-        assert_eq!(last_line(&scene(0)), None);
-        assert_eq!(last_line(&scene(1)).as_deref(), Some("1 ventana más"));
-        assert_eq!(last_line(&scene(3)).as_deref(), Some("3 ventanas más"));
-        assert!(scene(1).size.height > scene(0).size.height);
+    fn card_of(thumbnail: &Thumbnail) -> Area {
+        let picture = thumbnail.area;
+        let above = TAG_HEIGHT + TAG_TO_PICTURE;
+        Area::new(
+            picture.left,
+            picture.top - above,
+            picture.width,
+            CARD_HEIGHT,
+        )
     }
 
     fn center_of(area: Area) -> Point {
@@ -748,93 +799,168 @@ mod tests {
     }
 
     #[test]
-    fn the_close_button_closes_its_window_and_the_rest_of_the_card_activates_it() {
-        let (scene, thumbnails) = two_window_preview();
-        let button = close_button_area(thumbnails[1].area.left, PREVIEW_PADDING);
-        let action_at = |point: Point| scene.hit(point).map(|hit| hit.action.clone());
-        assert_eq!(
-            action_at(center_of(button)),
-            Some(Action::Dock(DockCommand::CloseWindow(WindowId(9))))
-        );
-        assert_eq!(
-            action_at(Point {
-                x: button.left - 4.0,
-                y: center_of(button).y,
-            }),
-            Some(Action::Dock(DockCommand::Activate(WindowId(9))))
-        );
-        assert_eq!(
-            action_at(center_of(close_button_area(
-                thumbnails[0].area.left,
-                PREVIEW_PADDING
-            ))),
-            Some(Action::Dock(DockCommand::CloseWindow(WindowId(7))))
-        );
-        assert_eq!(
-            scene
-                .outermost_hit(center_of(button))
-                .map(|hit| hit.action.clone()),
-            Some(Action::Dock(DockCommand::Activate(WindowId(9))))
-        );
-    }
-
-    #[test]
-    fn the_close_button_sits_in_the_title_row_inside_its_card() {
-        let (scene, thumbnails) = two_window_preview();
-        for thumbnail in &thumbnails {
-            let button = close_button_area(thumbnail.area.left, PREVIEW_PADDING);
-            assert!(button.top + button.height <= thumbnail.area.top);
-            assert!(
-                (button.left + button.width - (thumbnail.area.left + thumbnail.area.width)).abs()
-                    < 0.01
-            );
-            let card = scene.outermost_hit(center_of(button)).expect("a card").area;
-            assert!(card.contains(Point {
-                x: button.left,
-                y: button.top,
-            }));
-            assert!(card.contains(Point {
-                x: button.left + button.width - 0.1,
-                y: button.top + button.height - 0.1,
-            }));
+    fn each_picture_has_the_shape_of_its_window_within_limits() {
+        let shapes = [1.5, 0.75, 0.2, 21.0 / 9.0];
+        let windows: Vec<PreviewWindow> = (1..)
+            .zip(shapes)
+            .map(|(id, shape)| open_window(id, shape))
+            .collect();
+        let widths: Vec<f32> = preview_of(&windows, 0)
+            .1
+            .iter()
+            .map(|thumbnail| thumbnail.area.width)
+            .collect();
+        let expected = [198.0, 99.0, NARROWEST_PICTURE, WIDEST_PICTURE];
+        for (width, expected) in widths.iter().zip(expected) {
+            assert!((width - expected).abs() < 0.01);
         }
     }
 
     #[test]
-    fn the_close_button_shows_while_its_card_is_hovered_and_turns_red_under_the_pointer() {
+    fn many_windows_fill_several_rows_and_a_short_row_is_centered() {
+        let windows: Vec<PreviewWindow> = (0..8).map(|id| open_window(id, 1.5)).collect();
+        let (scene, thumbnails) = preview_of(&windows, 0);
+        let (first, last) = (thumbnails[0].area, thumbnails[7].area);
+        assert!((last.top - first.top - CARD_HEIGHT - ROW_GAP).abs() < 0.01);
+        assert!((scene.size.height - last.top - last.height - PREVIEW_PADDING).abs() < 0.01);
+        assert!((first.left - PREVIEW_PADDING).abs() < 0.01);
+        let left_margin = thumbnails[6].area.left;
+        let right_margin = scene.size.width - last.left - last.width;
+        assert!((left_margin - right_margin).abs() <= 1.0);
+    }
+
+    #[test]
+    fn previews_place_one_card_per_window_and_activate_it() {
         let (scene, thumbnails) = two_window_preview();
-        let button = close_button_area(thumbnails[1].area.left, PREVIEW_PADDING);
+        assert_eq!(thumbnails.len(), 2);
+        let (first, second) = (thumbnails[0].area, thumbnails[1].area);
+        assert!((second.left - first.left - first.width - CARD_GAP).abs() < 0.01);
+        let action_at = |point: Point| scene.hit(point).map(|hit| hit.action.clone());
+        assert_eq!(
+            action_at(center_of(second)),
+            Some(Action::Dock(DockCommand::Activate(WindowId(9))))
+        );
+        let between = Point {
+            x: second.left - CARD_GAP / 2.0,
+            y: center_of(second).y,
+        };
+        assert_eq!(action_at(between), None);
+        assert!(preview_scene(&[], 0, &Palette::dark(), &FixedWidthText, SPANISH).is_none());
+    }
+
+    #[test]
+    fn windows_without_a_card_are_counted_under_the_cards() {
+        let below = |left_out| {
+            let (scene, thumbnails) = preview_of(&[open_window(7, 1.5)], left_out);
+            let picture = thumbnails[0].area;
+            scene.shapes.iter().find_map(|shape| match shape {
+                Shape::Text { origin, text, .. } if origin.y > picture.top + picture.height => {
+                    assert!(origin.y < scene.size.height - TAG_HEIGHT / 2.0);
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(below(0), None);
+        assert_eq!(below(1).as_deref(), Some("1 ventana más"));
+        assert_eq!(below(3).as_deref(), Some("3 ventanas más"));
+    }
+
+    #[test]
+    fn an_app_without_windows_shows_only_its_name() {
+        let scene = name_scene("Calculadora", &Palette::dark(), &FixedWidthText);
+        let texts: Vec<&str> = scene
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["Calculadora"]);
+        assert!(scene.hits.is_empty() && scene.hover_layers.is_empty());
+        assert!((scene.size.height - TAG_HEIGHT - PREVIEW_PADDING * 2.0).abs() < 0.01);
+        let endless = name_scene(&"n".repeat(400), &Palette::dark(), &FixedWidthText);
+        assert!(endless.size.width <= LONGEST_NAME + (NAME_PADDING + PREVIEW_PADDING) * 2.0);
+    }
+
+    #[test]
+    fn the_close_button_closes_its_window_and_the_rest_of_the_card_activates_it() {
+        let (scene, thumbnails) = two_window_preview();
+        let action_at = |point: Point| scene.hit(point).map(|hit| hit.action.clone());
+        for (thumbnail, id) in thumbnails.iter().zip([7, 9]) {
+            let button = close_button_area(card_of(thumbnail));
+            assert_eq!(
+                action_at(center_of(button)),
+                Some(Action::Dock(DockCommand::CloseWindow(WindowId(id))))
+            );
+            let beside = Point {
+                x: button.left - 4.0,
+                y: center_of(button).y,
+            };
+            let activates = Action::Dock(DockCommand::Activate(WindowId(id)));
+            assert_eq!(action_at(beside), Some(activates.clone()));
+            let card = scene.outermost_hit(center_of(button));
+            assert_eq!(card.map(|hit| hit.action.clone()), Some(activates));
+        }
+    }
+
+    #[test]
+    fn the_close_button_sits_in_the_title_of_its_card_also_when_it_is_narrow() {
+        let (_, thumbnails) = preview_of(&[open_window(1, 0.1), open_window(2, 3.0)], 0);
+        for thumbnail in &thumbnails {
+            let card = card_of(thumbnail);
+            let button = close_button_area(card);
+            assert!(button.left > card.left && button.top > card.top);
+            assert!(button.left + button.width < card.left + card.width);
+            assert!(button.top + button.height < card.top + TAG_HEIGHT);
+        }
+    }
+
+    #[test]
+    fn a_hovered_card_lights_its_title_and_offers_to_close() {
+        let (scene, thumbnails) = two_window_preview();
         let resting = scene.hover_layers_at(center_of(thumbnails[1].area));
-        assert_eq!(resting.len(), 1);
-        let under_pointer = scene.hover_layers_at(center_of(button));
-        assert_eq!(under_pointer.len(), 2);
-        assert_eq!(under_pointer[0], resting[0]);
+        assert_eq!(resting.len(), 2);
         let fills = |layer: usize| -> Vec<Color> {
             scene.hover_layers[layer]
                 .shapes
                 .iter()
                 .filter_map(|shape| match shape {
-                    Shape::Circle { fill, .. } => Some(*fill),
+                    Shape::Circle { fill, .. } | Shape::Box { fill, .. } => Some(*fill),
                     _ => None,
                 })
                 .collect()
         };
+        assert!(fills(resting[0]).contains(&Palette::dark().tag.hovered));
         assert_eq!(
-            fills(resting[0]),
+            fills(resting[1]),
             vec![Palette::dark().ink(CLOSE_FILL_ALPHA)]
         );
-        assert_eq!(fills(under_pointer[1]), vec![CLOSE_HOVER_FILL]);
-        assert_eq!(
-            scene.hover_layers_at(Point {
-                x: center_of(thumbnails[0].area).x,
-                y: 1.0,
-            }),
-            Vec::<usize>::new()
-        );
+        let button = close_button_area(card_of(&thumbnails[1]));
+        let under_pointer = scene.hover_layers_at(center_of(button));
+        assert_eq!(under_pointer[..2], resting[..]);
+        assert_eq!(fills(under_pointer[2]), vec![CLOSE_HOVER_FILL]);
         assert_ne!(
             scene.hover_layers_at(center_of(thumbnails[0].area)),
             resting
         );
+    }
+
+    #[test]
+    fn a_hovered_title_leaves_room_for_the_close_button() {
+        let (scene, thumbnails) = two_window_preview();
+        let button = close_button_area(card_of(&thumbnails[0]));
+        let room = scene.hover_layers[0]
+            .shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text {
+                    origin, max_width, ..
+                } => Some(origin.x + (*max_width)?),
+                _ => None,
+            });
+        assert!(room.is_some_and(|end| end < button.left));
     }
 
     #[test]

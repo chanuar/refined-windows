@@ -37,13 +37,18 @@ pub struct DockMenu {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DockPreview {
+    pub app: AppId,
     pub anchor: Area,
     pub scene: Scene,
     pub thumbnails: Vec<Thumbnail>,
 }
 
 impl DockPreview {
-    pub fn shares_a_window_with(&self, other: &Self) -> bool {
+    /// The same app with some of the same windows, or still without any.
+    pub fn continues(&self, other: &Self) -> bool {
+        if self.thumbnails.is_empty() && other.thumbnails.is_empty() {
+            return self.app == other.app;
+        }
         self.thumbnails.iter().any(|thumbnail| {
             other
                 .thumbnails
@@ -317,6 +322,7 @@ mod tests {
 
     fn preview_of(windows: &[u64]) -> DockPreview {
         DockPreview {
+            app: AppId::new("notes"),
             anchor: Area::new(0.0, 0.0, 44.0, 36.0),
             scene: Scene::new(Size {
                 width: 100.0,
@@ -333,10 +339,16 @@ mod tests {
     }
 
     #[test]
-    fn previews_share_a_window_only_when_a_card_is_in_both() {
-        assert!(preview_of(&[1, 2]).shares_a_window_with(&preview_of(&[2])));
-        assert!(!preview_of(&[1, 2]).shares_a_window_with(&preview_of(&[3])));
-        assert!(!preview_of(&[]).shares_a_window_with(&preview_of(&[1])));
+    fn a_preview_continues_while_a_card_stays_or_the_app_has_none() {
+        assert!(preview_of(&[1, 2]).continues(&preview_of(&[2])));
+        assert!(!preview_of(&[1, 2]).continues(&preview_of(&[3])));
+        assert!(!preview_of(&[]).continues(&preview_of(&[1])));
+        assert!(preview_of(&[]).continues(&preview_of(&[])));
+        let another_app = DockPreview {
+            app: AppId::new("mail"),
+            ..preview_of(&[])
+        };
+        assert!(!preview_of(&[]).continues(&another_app));
     }
 
     #[test]

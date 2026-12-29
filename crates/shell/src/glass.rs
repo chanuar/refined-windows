@@ -131,6 +131,8 @@ pub(crate) enum PillShape {
     Round,
     Flat,
     Card,
+    /// Only what its scene draws, without glass behind.
+    Loose,
 }
 
 const CARD_RADIUS_DIPS: f32 = 12.0;
@@ -140,17 +142,21 @@ const HIGHLIGHT_FADE: Duration = Duration::from_millis(160);
 impl PillShape {
     pub(crate) const fn glass(self) -> highlight::Glass {
         match self {
-            Self::Round | Self::Flat => highlight::Glass::Capsule,
+            Self::Round | Self::Flat | Self::Loose => highlight::Glass::Capsule,
             Self::Card => highlight::Glass::Card {
                 radius: CARD_RADIUS_DIPS,
             },
         }
     }
 
+    const fn has_glass(self) -> bool {
+        matches!(self, Self::Round | Self::Card)
+    }
+
     pub(crate) fn corner_dips(self, height_dips: f32) -> f32 {
         match self {
             Self::Round => height_dips / 2.0,
-            Self::Flat => 0.0,
+            Self::Flat | Self::Loose => 0.0,
             Self::Card => CARD_RADIUS_DIPS,
         }
     }
@@ -223,9 +229,8 @@ impl PillVisual {
 
     pub(crate) fn set_shape(&mut self, shape: PillShape) -> Result<()> {
         self.shape = shape;
-        let flat = shape == PillShape::Flat;
-        self.backdrop.SetIsVisible(!flat)?;
-        self.tint.SetIsVisible(!flat)
+        self.backdrop.SetIsVisible(shape.has_glass())?;
+        self.tint.SetIsVisible(shape.has_glass())
     }
 
     pub(crate) fn slide(&self, glass: &Glass, distance: f32, direction: Slide, animate: bool) {
@@ -310,7 +315,7 @@ impl PillVisual {
             Look::Solid => self.backdrop.SetBrush(&glass.solid_fill)?,
         }
         self.tint
-            .SetIsVisible(look == Look::Glass && self.shape != PillShape::Flat)
+            .SetIsVisible(look == Look::Glass && self.shape.has_glass())
     }
 
     pub(crate) fn resize(
@@ -397,7 +402,7 @@ impl PillVisual {
     }
 
     pub(crate) fn aim_light(&mut self, glass: &Glass, target: Option<Vector2>) {
-        let target = target.filter(|_| self.shape != PillShape::Flat);
+        let target = target.filter(|_| self.shape.has_glass());
         if let Some(light) = self.light.as_mut() {
             let _aimed = light.aim(glass, target);
         }
@@ -431,7 +436,7 @@ impl PillVisual {
             radiusX: (self.shape.corner_dips(height) - inset).max(0.0),
             radiusY: (self.shape.corner_dips(height) - inset).max(0.0),
         };
-        if self.shape != PillShape::Flat {
+        if self.shape.has_glass() {
             let border_color = glass.chrome.border;
             // SAFETY: `context` is drawing and the color is a local that outlives the call.
             let border = unsafe { context.CreateSolidColorBrush(&raw const border_color, None) }?;

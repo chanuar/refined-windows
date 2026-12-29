@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 
 use refined_windows_core::dock::{AppId, DockWindow, WindowId, WindowTraits};
 use refined_windows_core::layout::Rect;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
@@ -20,10 +22,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetLastActivePopup, GetWindow, GetWindowLongPtrW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SC_CLOSE, SC_MINIMIZE,
-    SC_RESTORE, SHOW_WINDOW_CMD, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
-    WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetLastActivePopup, GetWindow, GetWindowLongPtrW, GetWindowPlacement,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SC_CLOSE,
+    SC_MINIMIZE, SC_RESTORE, SHOW_WINDOW_CMD, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow,
+    ShowWindowAsync, WINDOWPLACEMENT, WM_CLOSE, WM_SYSCOMMAND, WPF_RESTORETOMAXIMIZED,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -37,6 +40,7 @@ const MAX_PATH_CHARACTERS: usize = 32_768;
 const MAX_USER_MODEL_ID_CHARACTERS: usize = 131;
 const EXPLORER_USER_MODEL_ID: &str = "Microsoft.Windows.Explorer";
 const WINDOW_APP_PREFIX: &str = "window:";
+const USUAL_PROPORTION: f32 = 16.0 / 9.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AppSource {
@@ -165,6 +169,61 @@ pub(crate) fn title(id: WindowId) -> String {
     String::from_utf16_lossy(&title[..usize::try_from(length).unwrap_or_default()])
 }
 
+/// How wide a window is for its height, also while it is minimized.
+pub(crate) fn proportion(id: WindowId) -> f32 {
+    let window = window_of(id);
+    let area = if is_minimized(window) {
+        restored_area(window)
+    } else {
+        frame_of(window)
+    };
+    area.filter(|area| area.width() > 0 && area.height() > 0)
+        .map_or(USUAL_PROPORTION, |area| {
+            pixels(area.width()) / pixels(area.height())
+        })
+}
+
+fn pixels(length: i32) -> f32 {
+    f32::from(i16::try_from(length).unwrap_or(i16::MAX))
+}
+
+fn frame_of(window: HWND) -> Option<Rect> {
+    let mut frame = RECT::default();
+    // SAFETY: `frame` is a RECT, the type DWM writes for this attribute, and its size is passed.
+    unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut frame).cast(),
+            u32::try_from(size_of::<RECT>()).ok()?,
+        )
+    }
+    .ok()?;
+    Some(rect_of(frame))
+}
+
+fn restored_area(window: HWND) -> Option<Rect> {
+    let mut placement = WINDOWPLACEMENT {
+        length: u32::try_from(size_of::<WINDOWPLACEMENT>()).ok()?,
+        ..WINDOWPLACEMENT::default()
+    };
+    // SAFETY: `placement` has its size set and is a valid out pointer.
+    unsafe { GetWindowPlacement(window, &raw mut placement) }.ok()?;
+    if placement.flags.contains(WPF_RESTORETOMAXIMIZED) {
+        return monitor_of(window);
+    }
+    Some(rect_of(placement.rcNormalPosition))
+}
+
+const fn rect_of(area: RECT) -> Rect {
+    Rect {
+        left: area.left,
+        top: area.top,
+        right: area.right,
+        bottom: area.bottom,
+    }
+}
+
 pub(crate) fn close(id: WindowId) {
     let window = window_of(id);
     // SAFETY: WM_CLOSE carries no pointers; a closed window makes the post fail.
@@ -270,13 +329,7 @@ fn monitor_of(window: HWND) -> Option<Rect> {
     unsafe { GetMonitorInfoW(monitor, &raw mut info) }
         .ok()
         .ok()?;
-    let area = info.rcMonitor;
-    Some(Rect {
-        left: area.left,
-        top: area.top,
-        right: area.right,
-        bottom: area.bottom,
-    })
+    Some(rect_of(info.rcMonitor))
 }
 
 fn traits_of(window: HWND) -> WindowTraits {
