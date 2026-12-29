@@ -177,7 +177,7 @@ impl PillWindow {
     fn show_hover(&mut self, glass: &Glass) {
         if self.visual.has_tiles() {
             self.show_tile_hover(glass);
-        } else {
+        } else if self.visual.shape() != PillShape::Loose {
             let highlight = self.pointer.and_then(|client| self.highlight_at(client));
             self.visual.highlight(glass, highlight);
         }

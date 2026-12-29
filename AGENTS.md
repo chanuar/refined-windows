@@ -91,6 +91,8 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - In a panel, the light of the pointer is painted over the boxes behind a row and under its text (`Scene::highlight`), so a menu or a button with its own background lights up too.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
 - While the main bar is out of sight (a fullscreen window, autohide or the display off), what starts a program or asks another process waits longer: the limits, GitHub, GitLab, the tray icons and the unread counts. They catch up as soon as the bar is back.
+- The previews of the dock are loose windows: one draws the titles and takes the pointer, and each picture has its own (`PictureWindow`), because Windows only rounds the corners of a thumbnail and gives it a shadow when it fills a window. They move in one `DeferWindowPos` for each frame of the screen, only while something moves.
+- The preview is moved by springs (`core/src/spring.rs`), so it turns around from where it is when the pointer changes its mind. Do not replace them with animations of a fixed length.
 - A few seconds after a panel closes, `SpareMemory` gives back what drawing it left behind. The drawing device runs on the processor, so its caches are memory of the app.
 - An open panel never jumps. When its height changes or `Action::turn` gives a turn, what both scenes share at the top and at the bottom stays whole and the rest fades. Its window keeps the taller size until the panel has shrunk. Without the animations of Windows it changes at once.
 - A long list glides: its rows are drawn once, with one view more on each side, and the compositor moves them (`PanelScroll`). Nothing is drawn per frame, so keep it that way.

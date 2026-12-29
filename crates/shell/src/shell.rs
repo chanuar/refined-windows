@@ -54,7 +54,7 @@ use crate::band_window::BandWindow;
 use crate::card_windows::CardWindows;
 use crate::control::{
     self, WM_ACCESSIBLE_FOCUS, WM_ACCESSIBLE_PRESS, WM_BAND_CLICK, WM_BAND_MENU, WM_CLOCK_CHANGED,
-    WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_OPEN_SETTINGS,
+    WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_FRAME, WM_OPEN_SETTINGS,
     WM_PANEL_CAPTURE_LOST, WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER,
     WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL, WM_PASTED, WM_PILL_CAPTURE_LOST,
     WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_PILL_PRESS, WM_PILL_WHEEL,
@@ -63,12 +63,14 @@ use crate::control::{
 use crate::deferred;
 use crate::event_hook::EventHook;
 use crate::foreground::{give_keyboard_to, program_in_front};
+use crate::frames::Frames;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
 use crate::glass::{Glass, PillShape};
 use crate::launch::launch_in_browser;
 use crate::notifier::{Notifier, WM_WAKE};
 use crate::panel_visual::animations_enabled;
 use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow, room_for_panels};
+use crate::picture_window::PictureWindow;
 use crate::pill_window::{PillWindow, scale_of};
 use crate::power_events;
 use crate::presenter::{PillView, Pills, Presenter};
@@ -105,7 +107,6 @@ const AUTOHIDE_TIMER: usize = 7;
 const SLIDE_TIMER: usize = 8;
 const DISPLAY_SETTLE_TIMER: usize = 9;
 const DISPLAY_SETTLE_MS: u32 = 2000;
-const PREVIEW_FADE_TIMER: usize = 10;
 const PANEL_CLOSE_TIMER: usize = 11;
 const PANEL_CLOSE_MS: u32 = 120;
 const CARD_TIMER: usize = 12;
@@ -202,6 +203,7 @@ struct State {
     dock: Option<PillWindow>,
     dock_view: Option<PillView>,
     preview: Option<PreviewWindow>,
+    frames: Frames,
     hover_point: Option<Point>,
     preview_source: Option<(usize, Point)>,
     /// Where a click opened the preview.
@@ -944,7 +946,7 @@ impl State {
             let closes_a_window = matches!(action, Some(Action::Dock(DockCommand::CloseWindow(_))));
             if !closes_a_window {
                 self.hover_point = None;
-                self.hide_preview();
+                self.fade_away_preview();
             }
             if let Some(action) = action {
                 self.perform(&action);
@@ -969,6 +971,10 @@ impl State {
                 return;
             }
             self.hide_preview();
+            self.dismissed_from = self
+                .dock_window(dock)
+                .and_then(|window| window.slot_at(window.scene_point(client)?))
+                .map(|slot| (dock, slot));
             if action == Some(Action::Dock(DockCommand::OpenStart))
                 && self.presenter.has_start_menu()
             {
@@ -1031,6 +1037,14 @@ impl State {
         self.hide_preview();
         self.close_panel();
         self.open_panel(PanelContent::BandMenu);
+    }
+
+    fn thread_answered(&mut self, message: u32) {
+        if message == WM_FRAME {
+            self.step_preview();
+        } else {
+            self.text_pasted();
+        }
     }
 
     fn display_changed(&mut self) {
@@ -1506,9 +1520,6 @@ impl State {
         if let Some(panel) = &self.panel {
             let _applied = panel.apply_look(&self.glass, look);
         }
-        if let Some(preview) = &self.preview {
-            let _applied = preview.apply_look(&self.glass, look);
-        }
         self.cards.apply_look(&self.glass, look);
         let secondaries_applied = self
             .secondaries
@@ -1597,9 +1608,6 @@ impl State {
             self.status = Some(status);
         }
         self.preview = PreviewWindow::create(self.instance, pill_owner, &self.glass).ok();
-        if let Some(preview) = &self.preview {
-            let _applied = preview.apply_look(&self.glass, self.material.current_look());
-        }
         self.watch_windows();
         self.refresh_dock();
         self.refresh_status();
@@ -1656,6 +1664,7 @@ impl Shell {
             HBRUSH::default(),
         )?;
         PillWindow::register(instance)?;
+        PictureWindow::register(instance)?;
         PanelWindow::register(instance)?;
         BandWindow::register(instance)?;
         register_edge_trigger(instance)?;
@@ -1694,6 +1703,7 @@ impl Shell {
             dock: None,
             dock_view: None,
             preview: None,
+            frames: Frames::for_window(control),
             hover_point: None,
             preview_source: None,
             chosen_from: None,
@@ -1908,7 +1918,6 @@ fn timer_fired(control: HWND, timer: usize) {
             with_state(|state| state.preview_timer_fired(timer));
         }
         ISLANDS_TIMER => with_state(State::refresh_merge),
-        PREVIEW_FADE_TIMER => with_state(State::step_preview_fade),
         PANEL_CLOSE_TIMER => with_state(|state| state.closing_panel = None),
         PANEL_TURN_TIMER => with_state(State::settle_panel),
         SPARE_MEMORY_TIMER => with_state(|state| {
@@ -2093,8 +2102,8 @@ extern "system" fn control_proc(
             schedule_relayout(hwnd);
             LRESULT(0)
         }
-        WM_PASTED => {
-            with_state(State::text_pasted);
+        WM_FRAME | WM_PASTED => {
+            with_state(|state| state.thread_answered(message));
             LRESULT(0)
         }
         WM_TIMECHANGE | WM_CLOCK_CHANGED => {

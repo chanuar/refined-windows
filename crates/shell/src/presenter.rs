@@ -122,7 +122,12 @@ pub trait Presenter {
         spaces: &[DockSpace],
     ) -> Vec<PillView>;
 
-    fn dock_preview(&mut self, dock: usize, point: Point) -> Option<DockPreview>;
+    fn dock_preview(
+        &mut self,
+        dock: usize,
+        point: Point,
+        metrics: &dyn TextMetrics,
+    ) -> Option<DockPreview>;
 
     fn dock_menu(&mut self, dock: usize, point: Point) -> Option<DockMenu>;
 

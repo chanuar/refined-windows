@@ -1122,11 +1122,18 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.dock.new_window_at(dock, point).map(Action::Dock)
     }
 
-    fn dock_preview(&mut self, dock: usize, point: Point) -> Option<DockPreview> {
+    fn dock_preview(
+        &mut self,
+        dock: usize,
+        point: Point,
+        metrics: &dyn TextMetrics,
+    ) -> Option<DockPreview> {
         if !self.settings.own_taskbar {
             return None;
         }
-        self.dock.preview(dock, point, &self.palette, self.locale())
+        let locale = self.locale();
+        self.dock
+            .preview(dock, point, &self.palette, metrics, locale)
     }
 
     fn settings(&mut self, metrics: &dyn TextMetrics) -> Option<Scene> {

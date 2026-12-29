@@ -5,18 +5,16 @@ use refined_windows_core::layout::{above_band, popup_dpi};
 use refined_windows_core::scene::Area;
 
 use super::{
-    MAIN_DOCK, PREVIEW_FADE_TIMER, PREVIEW_HIDE_TIMER, PREVIEW_SHOW_TIMER, State, dips_to_whole,
-    whole_pixels,
+    MAIN_DOCK, PREVIEW_HIDE_TIMER, PREVIEW_SHOW_TIMER, State, dips_to_whole, whole_pixels,
 };
 use crate::panel_visual::animations_enabled;
 use crate::pill_window::scale_of;
-use crate::preview_window::{FadeStep, PreviewWindow};
+use crate::preview_window::{PreviewPlace, PreviewStep, PreviewWindow};
 use crate::win32::client_point;
 
-const PREVIEW_SHOW_MS: u32 = 450;
-const PREVIEW_SWITCH_MS: u32 = 60;
-const PREVIEW_HIDE_MS: u32 = 300;
-const PREVIEW_FADE_FRAME_MS: u32 = 15;
+const PREVIEW_SHOW_MS: u32 = 280;
+const PREVIEW_SWITCH_MS: u32 = 30;
+const PREVIEW_HIDE_MS: u32 = 180;
 
 impl State {
     pub(super) fn refresh_open_preview(&mut self) {
@@ -24,11 +22,11 @@ impl State {
             self.fade_away_preview();
             return;
         };
-        let refreshed = self.presenter.dock_preview(dock, point);
+        let refreshed = self.presenter.dock_preview(dock, point, self.glass.text());
         let same_app = refreshed.as_ref().is_some_and(|refreshed| {
             self.preview
                 .as_ref()
-                .is_some_and(|window| window.shows_a_window_of(refreshed))
+                .is_some_and(|window| window.continues(refreshed))
         });
         if same_app {
             self.place_preview(dock, refreshed);
@@ -53,6 +51,7 @@ impl State {
                 if let Some(preview) = self.preview.as_mut() {
                     preview.keep();
                 }
+                self.move_preview();
             }
             return;
         }
@@ -116,7 +115,8 @@ impl State {
         self.chosen_from = None;
         let dock = self.hover_dock;
         let source = self.hover_point.map(|point| (dock, point));
-        let preview = source.and_then(|(dock, point)| self.presenter.dock_preview(dock, point));
+        let preview = source
+            .and_then(|(dock, point)| self.presenter.dock_preview(dock, point, self.glass.text()));
         if preview.is_none() {
             self.fade_away_preview();
             return;
@@ -177,43 +177,47 @@ impl State {
             return;
         };
         let name = self.presenter.window_names().preview;
-        window.show(&self.glass, preview, name, (rect, dpi), animate);
-        if window.is_fading() {
-            self.schedule(PREVIEW_FADE_TIMER, PREVIEW_FADE_FRAME_MS);
-        }
+        let place = PreviewPlace { dock, rect, dpi };
+        window.show(&self.glass, preview, name, place, animate);
+        self.move_preview();
     }
 
     pub(super) fn fade_out_preview(&mut self) {
-        self.end_preview(PreviewWindow::fade_out);
+        self.end_preview(PreviewWindow::leave);
     }
 
     pub(super) fn fade_away_preview(&mut self) {
-        self.end_preview(PreviewWindow::fade_away);
+        self.end_preview(PreviewWindow::leave_for_good);
     }
 
-    pub(super) fn end_preview(&mut self, start_fade: fn(&mut PreviewWindow) -> bool) {
+    pub(super) fn end_preview(&mut self, leave: fn(&mut PreviewWindow) -> bool) {
         self.chosen_from = None;
         self.cancel(PREVIEW_SHOW_TIMER);
         self.cancel(PREVIEW_HIDE_TIMER);
-        let fading = animations_enabled() && self.preview.as_mut().is_some_and(start_fade);
-        if fading {
-            self.schedule(PREVIEW_FADE_TIMER, PREVIEW_FADE_FRAME_MS);
+        let leaving = animations_enabled() && self.preview.as_mut().is_some_and(leave);
+        if leaving {
+            self.move_preview();
         } else {
             self.hide_preview();
         }
     }
 
-    pub(super) fn step_preview_fade(&mut self) {
+    fn move_preview(&self) {
+        if self.preview.as_ref().is_some_and(PreviewWindow::is_moving) {
+            self.frames.request();
+        }
+    }
+
+    pub(super) fn step_preview(&mut self) {
+        self.frames.arrived();
         let step = self
             .preview
             .as_mut()
-            .map_or(FadeStep::Shown, PreviewWindow::step_fade);
-        if step == FadeStep::Running {
-            self.schedule(PREVIEW_FADE_TIMER, PREVIEW_FADE_FRAME_MS);
-            return;
-        }
-        if step == FadeStep::Hidden {
-            self.arm_hide_check();
+            .map_or(PreviewStep::Still, PreviewWindow::step);
+        match step {
+            PreviewStep::Moving => self.frames.request(),
+            PreviewStep::Hidden => self.arm_hide_check(),
+            PreviewStep::Still => {}
         }
     }
 
@@ -229,7 +233,6 @@ impl State {
     pub(super) fn hide_preview(&mut self) {
         self.cancel(PREVIEW_SHOW_TIMER);
         self.cancel(PREVIEW_HIDE_TIMER);
-        self.cancel(PREVIEW_FADE_TIMER);
         self.preview_source = None;
         self.chosen_from = None;
         let was_open = self.preview.as_ref().is_some_and(PreviewWindow::is_shown);

@@ -14,7 +14,7 @@ use crate::app_names::AppNames;
 use crate::dock_loader::{self, DockLoader, Loaded, Request};
 use crate::dock_scenes::{
     DockSlot, MAX_PREVIEWS, PreviewWindow, START_SLOTS, SlotRow, dock_scene, menu_scene,
-    preview_scene,
+    name_scene, preview_scene,
 };
 use crate::language::Locale;
 use crate::open_windows::{self, AppSource, KnownPrograms, OpenWindow, WindowState};
@@ -320,13 +320,15 @@ impl TaskbarDock {
     }
 
     pub(crate) fn preview(
-        &self,
+        &mut self,
         dock: usize,
         point: Point,
         palette: &Palette,
+        metrics: &dyn TextMetrics,
         locale: Locale,
     ) -> Option<DockPreview> {
         let (anchor, item) = self.item_at(dock, point)?;
+        let item = item.clone();
         let windows: Vec<PreviewWindow> = item
             .windows
             .iter()
@@ -334,15 +336,27 @@ impl TaskbarDock {
             .map(|&id| PreviewWindow {
                 id,
                 title: open_windows::title(id),
+                proportion: open_windows::proportion(id),
             })
             .collect();
         let left_out = item.windows.len() - windows.len();
-        let (scene, thumbnails) = preview_scene(&windows, left_out, palette, locale)?;
+        let (scene, thumbnails) = preview_scene(&windows, left_out, palette, metrics, locale)
+            .unwrap_or_else(|| {
+                let name = self.name_of(&item.app, locale);
+                (name_scene(&name, palette, metrics), Vec::new())
+            });
         Some(DockPreview {
+            app: item.app,
             anchor,
             scene,
             thumbnails,
         })
+    }
+
+    fn name_of(&mut self, app: &AppId, locale: Locale) -> String {
+        let source = self.source_of(app).cloned();
+        self.names
+            .name(app, source.as_ref(), self.loader.as_ref(), locale)
     }
 
     pub(crate) fn run(&self, command: &DockCommand) {
