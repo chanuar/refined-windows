@@ -122,8 +122,8 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 
 - The list is the one Windows keeps. It is read when the panel opens, on its own thread, and forgotten when the panel closes. Nothing copied is written or logged, and a test that uses the real clipboard never prints what is in it.
 - Windows only gives the history to a thread with a single-threaded apartment. That thread lives as long as the panel, or until the chosen item is in the clipboard.
-- `SetHistoryItemAsContent` answers before the clipboard changes and does nothing for the item that Windows put last. `Reader::put_back` deals with both. Do not write with `Clipboard::SetContent`: `Flush` never comes back without a message loop.
-- `Ctrl+V` is only pressed once the program from before has the keyboard again and no modifier is held, within 2 seconds. With an administrator program Windows ignores it and the item stays copied.
+- `SetHistoryItemAsContent` answers before the clipboard changes and does nothing for the item that Windows put last. `Reader::put_back` deals with both, and pastes only when the clipboard holds the chosen item, which Windows marks with its id (`ClipboardHistoryItemId`). Do not write with `Clipboard::SetContent`: `Flush` never comes back without a message loop.
+- `Ctrl+V` is only pressed once the program from before has the keyboard again and no modifier is held, within 2 seconds. With an administrator program Windows ignores it and the item stays copied. The program from before is only remembered from one panel to the next that takes its place, and opening a panel forgets a paste that still waits.
 - Pasting without format leaves only the text, marked so that it does not enter the history again.
 - An app cannot pin an item nor tell which ones are pinned. **Delete all** keeps the pinned ones because Windows does.
 
