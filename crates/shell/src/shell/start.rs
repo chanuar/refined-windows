@@ -35,6 +35,10 @@ impl State {
         self.toggle(PanelContent::Start);
     }
 
+    pub(super) const fn start_dock(&self) -> usize {
+        self.start.dock
+    }
+
     pub(super) fn start_parts(&mut self) -> Option<(Anchor, Scene)> {
         let placed = self.dock_spot(self.start.dock)?;
         let (band, dpi) = (placed.band, placed.dpi);

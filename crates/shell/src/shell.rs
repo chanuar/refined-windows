@@ -108,7 +108,7 @@ const SLIDE_TIMER: usize = 8;
 const DISPLAY_SETTLE_TIMER: usize = 9;
 const DISPLAY_SETTLE_MS: u32 = 2000;
 const PANEL_CLOSE_TIMER: usize = 11;
-const PANEL_CLOSE_MS: u32 = 120;
+const PANEL_CLOSE_MS: u32 = 150;
 const CARD_TIMER: usize = 12;
 const BAND_FADE_TIMER: usize = 13;
 const BAND_FADE_FRAME_MS: u32 = 15;
@@ -1274,9 +1274,46 @@ impl State {
         })
     }
 
+    fn source_of(&self, content: PanelContent, anchor: &Anchor) -> i32 {
+        self.button_of(content).unwrap_or_else(|| anchor.middle())
+    }
+
+    /// The middle of the button that opens this panel, when it is one of many in its window.
+    fn button_of(&self, content: PanelContent) -> Option<i32> {
+        let (window, openers): (_, &[Action]) = match content {
+            PanelContent::Tray => (self.clicked_status_window()?, &[Action::ShowTray]),
+            PanelContent::Sound => (self.clicked_status_window()?, &[Action::ShowSound]),
+            PanelContent::Connections => {
+                (self.clicked_status_window()?, &[Action::ShowConnections])
+            }
+            PanelContent::Clock => (
+                self.clicked_status_window()?,
+                &[Action::ShowCalendar, Action::ShowNotifications],
+            ),
+            PanelContent::Start => (
+                self.dock_window(self.start_dock())?,
+                &[Action::Dock(DockCommand::OpenStart)],
+            ),
+            PanelContent::Pill(_)
+            | PanelContent::Settings { .. }
+            | PanelContent::DockMenu
+            | PanelContent::BandMenu
+            | PanelContent::Clipboard => return None,
+        };
+        let (middle, _) = openers.iter().find_map(|opener| window.center_of(opener))?;
+        Some(window.shown_rect()?.left + middle)
+    }
+
+    fn clicked_status_window(&self) -> Option<&PillWindow> {
+        let clicked = self.clicked_status?;
+        self.status
+            .iter()
+            .chain(self.secondaries.iter().map(SecondaryBand::status))
+            .find(|status| status.hwnd() == clicked)
+    }
+
     fn open_panel(&mut self, content: PanelContent) {
         let started = Instant::now();
-        self.closing_panel = None;
         let Some(taskbar) = self.owner else {
             return;
         };
@@ -1284,6 +1321,7 @@ impl State {
         let Some((anchor, scene)) = self.panel_parts(content) else {
             return;
         };
+        let source = self.source_of(content, &anchor);
         let look = self.material.current_look();
         self.program_before =
             program_in_front().or(self.program_before.filter(|_| self.just_closed_a_panel()));
@@ -1295,7 +1333,7 @@ impl State {
             look,
             content,
             scene,
-            &anchor,
+            (&anchor, source),
         ) {
             let opened = match content {
                 PanelContent::Pill(pill) => Some(pill),

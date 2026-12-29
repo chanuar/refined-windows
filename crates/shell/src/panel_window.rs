@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
@@ -62,6 +63,12 @@ pub(crate) struct Anchor {
     pub(crate) pill: Rect,
     pub(crate) band: Rect,
     pub(crate) dpi: u32,
+}
+
+impl Anchor {
+    pub(crate) const fn middle(&self) -> i32 {
+        i32::midpoint(self.pill.left, self.pill.right)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +137,8 @@ pub(crate) struct PanelWindow {
     pointer: Option<(i32, i32)>,
     held: Option<Held>,
     pub(crate) anchor: Anchor,
+    /// Where the button that opened it is on the screen, from left to right.
+    source: i32,
     dpi: u32,
     window_height: i32,
     turn: Option<Turn>,
@@ -148,7 +157,7 @@ impl PanelWindow {
         look: Look,
         content: PanelContent,
         scene: Scene,
-        anchor: &Anchor,
+        (anchor, source): (&Anchor, i32),
     ) -> Result<Self> {
         // SAFETY: the class is registered by `register`, every pointer argument is null or static,
         // and owning the window by the taskbar keeps it above the taskbar in z-order.
@@ -168,7 +177,7 @@ impl PanelWindow {
                 None,
             )
         }?;
-        let opened = Self::prepare(hwnd, glass, look, content, scene, anchor);
+        let opened = Self::prepare(hwnd, glass, look, content, scene, (anchor, source));
         if opened.is_err() {
             // SAFETY: the window was just created by this thread and nothing else refers to it.
             let _destroyed = unsafe { DestroyWindow(hwnd) };
@@ -182,7 +191,7 @@ impl PanelWindow {
         look: Look,
         content: PanelContent,
         scene: Scene,
-        anchor: &Anchor,
+        (anchor, source): (&Anchor, i32),
     ) -> Result<Self> {
         set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
         set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
@@ -203,6 +212,7 @@ impl PanelWindow {
             pointer: None,
             held: None,
             anchor: *anchor,
+            source,
             dpi,
             window_height: 0,
             turn: None,
@@ -210,7 +220,7 @@ impl PanelWindow {
         };
         panel.place(anchor)?;
         panel.come_to_front();
-        panel.visual.animate_open(glass, dpi)?;
+        panel.visual.animate_open(glass, panel.source_in_window())?;
         Ok(panel)
     }
 
@@ -325,7 +335,18 @@ impl PanelWindow {
     }
 
     pub(crate) fn fade_away(&self, glass: &Glass) -> Result<()> {
-        self.visual.animate_close(glass, self.dpi)
+        self.visual.animate_close(glass, self.source_in_window())
+    }
+
+    /// On the edge of the band, below which nothing of the panel is seen.
+    fn source_in_window(&self) -> Vector2 {
+        let Size { width, height } = self.scene.size;
+        let rect = window_rect(width, height, &self.anchor, self.dpi);
+        let below = self.anchor.band.top - rect.bottom;
+        Vector2::new(
+            to_f32(self.source - rect.left),
+            to_f32(self.window_height + below),
+        )
     }
 
     pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
