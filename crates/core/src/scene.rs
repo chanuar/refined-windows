@@ -1,8 +1,10 @@
 use crate::accessibility::Label;
+use crate::clipboard::ClipboardCommand;
 use crate::clock_panel::ClockPanelCommand;
 use crate::connections::ConnectionsCommand;
 use crate::dock::DockCommand;
 use crate::grid_drag::TileGrid;
+use crate::hotkey::Shortcut;
 use crate::media::{Artwork, MediaCommand};
 use crate::notifications::NotificationCommand;
 use crate::preferences::Preference;
@@ -212,7 +214,7 @@ const CLOSE_MENU: Action = Action::Start(StartCommand::CloseMenu);
 pub enum Action {
     OpenUrl(String),
     Toggle(Preference),
-    RecordHotkey,
+    RecordHotkey(Shortcut),
     OpenSettings,
     ShowPill(usize),
     DismissCard,
@@ -223,6 +225,8 @@ pub enum Action {
     ShowTray,
     ShowSound,
     ShowConnections,
+    ShowClipboard,
+    Clipboard(ClipboardCommand),
     Connections(ConnectionsCommand),
     Slide(Level),
     SetLevel(Level, u8),
@@ -287,7 +291,9 @@ impl Action {
     pub const fn is_field(&self) -> bool {
         matches!(
             self,
-            Self::Start(StartCommand::EditSearch) | Self::Connections(ConnectionsCommand::EditText)
+            Self::Start(StartCommand::EditSearch)
+                | Self::Clipboard(ClipboardCommand::EditSearch)
+                | Self::Connections(ConnectionsCommand::EditText)
         )
     }
 
@@ -306,6 +312,9 @@ impl Action {
             Self::Start(StartCommand::EditSearch) => {
                 Some(Self::Start(StartCommand::SetSearch(text)))
             }
+            Self::Clipboard(ClipboardCommand::EditSearch) => {
+                Some(Self::Clipboard(ClipboardCommand::SetSearch(text)))
+            }
             Self::Connections(ConnectionsCommand::EditText) => {
                 Some(Self::Connections(ConnectionsCommand::SetText(text)))
             }
@@ -318,6 +327,9 @@ impl Action {
     pub fn control(&self) -> Self {
         match self {
             Self::Start(StartCommand::SetSearch(_)) => Self::Start(StartCommand::EditSearch),
+            Self::Clipboard(ClipboardCommand::SetSearch(_)) => {
+                Self::Clipboard(ClipboardCommand::EditSearch)
+            }
             Self::Connections(ConnectionsCommand::SetText(_)) => {
                 Self::Connections(ConnectionsCommand::EditText)
             }

@@ -23,6 +23,7 @@ pub struct CommonEnds {
 impl Action {
     /// `None` leaves the panel to follow its new height, if it changes.
     pub const fn turn(&self) -> Option<Turn> {
+        use crate::clipboard::ClipboardCommand;
         use crate::clock_panel::ClockPanelCommand;
         use crate::connections::ConnectionsCommand;
         use crate::sound::SoundCommand;
@@ -52,6 +53,7 @@ impl Action {
                 | ClockPanelCommand::ToggleDoNotDisturb,
             )
             | Self::Notifications(_)
+            | Self::Clipboard(ClipboardCommand::Delete(_) | ClipboardCommand::DeleteAll)
             | Self::Connections(
                 ConnectionsCommand::Toggle(_) | ConnectionsCommand::AnswerPairing { .. },
             )

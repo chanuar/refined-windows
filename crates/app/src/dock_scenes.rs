@@ -245,6 +245,10 @@ pub(crate) fn menu_scene(item: &DockItem, palette: &Palette, locale: Locale) -> 
 pub(crate) fn band_menu_rows(locale: Locale) -> Vec<(&'static str, Action)> {
     vec![
         (
+            locale.pick("Historial del portapapeles", "Clipboard history"),
+            Action::ShowClipboard,
+        ),
+        (
             locale.pick("Administrador de tareas", "Task Manager"),
             Action::Dock(DockCommand::OpenTaskManager),
         ),
@@ -966,11 +970,12 @@ mod tests {
     }
 
     #[test]
-    fn the_band_menu_offers_task_manager_taskbar_settings_and_own_settings() {
+    fn the_band_menu_offers_the_clipboard_task_manager_and_both_settings() {
         let scene = band_menu_scene(&Palette::dark(), &FixedWidthText, SPANISH);
         assert_eq!(
             texts(&scene),
             vec![
+                "Historial del portapapeles",
                 "Administrador de tareas",
                 "Configuración de la barra de tareas",
                 "Ajustes de Refined Windows",
@@ -980,6 +985,7 @@ mod tests {
         assert_eq!(
             actions,
             vec![
+                Action::ShowClipboard,
                 Action::Dock(DockCommand::OpenTaskManager),
                 Action::Dock(DockCommand::OpenTaskbarSettings),
                 Action::OpenSettings,

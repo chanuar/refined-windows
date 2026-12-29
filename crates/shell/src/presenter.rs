@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use refined_windows_core::dock::{DockMenu, DockPreview, DockSpace};
-use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::hotkey::{Hotkey, Shortcut};
 use refined_windows_core::scene::{Action, ColorMode, Point, Scene, TextMetrics};
 use refined_windows_core::text_field::TextEdit;
 
@@ -19,6 +19,7 @@ pub struct WindowNames {
     pub sound: &'static str,
     pub connections: &'static str,
     pub start: &'static str,
+    pub clipboard: &'static str,
     pub dock_menu: &'static str,
     pub band_menu: &'static str,
     pub preview: &'static str,
@@ -67,6 +68,19 @@ pub trait Presenter {
     /// Whether there was a step to undo before leaving the Start menu.
     fn step_back_in_start(&mut self) -> bool;
 
+    /// `room` is the height there is above the bar.
+    fn clipboard_panel(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<Scene>;
+
+    fn clipboard_panel_shown(&mut self, shown: bool);
+
+    fn typed_in_clipboard(&mut self, edit: &TextEdit);
+
+    /// Whether there was a step to undo before leaving the clipboard panel.
+    fn step_back_in_clipboard(&mut self) -> bool;
+
+    /// Whether the chosen item is in the clipboard already, told once.
+    fn take_ready_to_paste(&mut self) -> Option<bool>;
+
     fn shown_changed(&mut self, shown: bool);
 
     /// A pill without anything to show yet counts as in sight when its bar is.
@@ -85,13 +99,13 @@ pub trait Presenter {
 
     fn color_mode_changed(&mut self, mode: ColorMode);
 
-    fn hotkey_recording(&mut self, recording: bool);
+    fn hotkey_recording(&mut self, recording: Option<Shortcut>);
 
     fn panel_opened(&mut self, pill: Option<usize>, elapsed: Duration);
 
     fn panel_closed(&mut self);
 
-    fn hotkey_changed(&mut self, hotkey: Hotkey, registered: bool);
+    fn hotkey_changed(&mut self, shortcut: Shortcut, hotkey: Hotkey, registered: bool);
 
     fn space_action(&self, pill: usize) -> Option<Action>;
 

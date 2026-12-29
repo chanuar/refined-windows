@@ -46,6 +46,7 @@ mod win32;
 mod window_contact;
 
 pub use appearance::Material;
+pub use clipboard::{changes_clipboard, clipboard_text, write_plain_text};
 pub use com_thread::start_com_thread;
 pub use hidden_icons::{hidden_icons_window, veil_hidden_icons};
 pub use launch::launch;

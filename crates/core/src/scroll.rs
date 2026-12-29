@@ -18,6 +18,7 @@ const EASE_STEPS: u8 = 16;
 pub enum ListName {
     Start,
     Notifications,
+    Clipboard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

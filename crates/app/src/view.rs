@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
+use refined_windows_core::clipboard::ClipboardCommand;
 use refined_windows_core::clock_panel::ClockPanelCommand;
 use refined_windows_core::dock::{AppId, DockCommand, DockMenu, DockPreview, DockSpace};
 use refined_windows_core::dock_drag::DropSpot;
@@ -13,7 +14,7 @@ use refined_windows_core::slider::Level;
 use refined_windows_core::system::SystemUsage;
 
 use refined_windows_core::freshness::Source;
-use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::hotkey::{Hotkey, Shortcut};
 use refined_windows_core::notifications::NotificationCommand;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{Action, ColorMode, Point, Scene, TextMetrics};
@@ -26,6 +27,9 @@ use refined_windows_shell::{PillView, Pills, Presenter, WindowNames};
 use crate::account_view::{AccountView, long_label, short_label};
 use crate::app_updates::{self, AppUpdates};
 use crate::card_scenes::{accessible_name, card_scene};
+use crate::clipboard_history::ClipboardHistory;
+use crate::clipboard_panel::ClipboardPanelState;
+use crate::clipboard_scenes::{ClipboardPanel, clipboard_panel};
 use crate::clock_panel::ClockPanelState;
 use crate::clock_scenes::{ClockPanel, Notices, clock_panel};
 use crate::connection_scenes::connections_panel;
@@ -44,7 +48,9 @@ use crate::notifications::{self, NotificationWatcher};
 use crate::on_demand::OnDemand;
 use crate::power;
 use crate::settings::Settings;
-use crate::settings_panel::{HotkeyState, PillSwitch, SettingsPanel, VersionRows, settings_panel};
+use crate::settings_panel::{
+    HotkeyRow, HotkeyState, PillSwitch, SettingsPanel, VersionRows, settings_panel,
+};
 use crate::settings_store::SaveReport;
 use crate::sound::SoundMixer;
 use crate::sound_scenes::sound_panel;
@@ -128,6 +134,21 @@ struct OwnTaskbar {
     main_bar_unseen: bool,
 }
 
+#[derive(Default)]
+struct HotkeyStates {
+    first_panel: HotkeyState,
+    clipboard: HotkeyState,
+}
+
+impl HotkeyStates {
+    const fn of(&mut self, shortcut: Shortcut) -> &mut HotkeyState {
+        match shortcut {
+            Shortcut::FirstPanel => &mut self.first_panel,
+            Shortcut::Clipboard => &mut self.clipboard,
+        }
+    }
+}
+
 pub(crate) struct AppPresenter<C> {
     inbox: Receiver<Update>,
     view: AccountView,
@@ -135,7 +156,7 @@ pub(crate) struct AppPresenter<C> {
     clock: C,
     settings: Settings,
     saver: Sender<Settings>,
-    hotkey_state: HotkeyState,
+    hotkey_states: HotkeyStates,
     system: SystemMonitor,
     usage: Option<SystemUsage>,
     sampled_at: Option<Instant>,
@@ -149,6 +170,7 @@ pub(crate) struct AppPresenter<C> {
     connections: OnDemand<Connections>,
     start_menu: StartMenuState,
     start_start_loader: Option<StartStartLoader>,
+    clipboard: ClipboardPanelState,
     own_taskbar: OwnTaskbar,
     flashing: Vec<u64>,
     alerts: AlertMemory,
@@ -185,7 +207,7 @@ impl<C: Clock> AppPresenter<C> {
             clock,
             settings,
             saver,
-            hotkey_state: HotkeyState::Idle,
+            hotkey_states: HotkeyStates::default(),
             system: SystemMonitor::new(),
             usage: None,
             sampled_at: None,
@@ -199,6 +221,7 @@ impl<C: Clock> AppPresenter<C> {
             connections: OnDemand::default(),
             start_menu: StartMenuState::default(),
             start_start_loader: None,
+            clipboard: ClipboardPanelState::default(),
             own_taskbar: OwnTaskbar::default(),
             flashing: Vec::new(),
             alerts: AlertMemory::default(),
@@ -373,6 +396,14 @@ impl<C: Clock> AppPresenter<C> {
     ) -> Self {
         self.start_start_loader = Some(Box::new(start));
         self.load_start_if_replaced();
+        self
+    }
+
+    pub(crate) fn with_clipboard(
+        mut self,
+        start: impl Fn() -> Option<ClipboardHistory> + 'static,
+    ) -> Self {
+        self.clipboard = ClipboardPanelState::started_by(start);
         self
     }
 
@@ -906,8 +937,17 @@ impl<C: Clock> AppPresenter<C> {
                 })
                 .collect(),
             language: self.settings.language,
-            hotkey: format::hotkey(self.settings.hotkey(), self.locale()),
-            hotkey_state: self.hotkey_state.clone(),
+            hotkeys: [
+                (Shortcut::FirstPanel, &self.hotkey_states.first_panel),
+                (Shortcut::Clipboard, &self.hotkey_states.clipboard),
+            ]
+            .into_iter()
+            .map(|(shortcut, state)| HotkeyRow {
+                shortcut,
+                hotkey: format::hotkey(self.settings.hotkey(shortcut), locale),
+                state: state.clone(),
+            })
+            .collect(),
             problems: problems(
                 self.save_report,
                 self.settings.own_taskbar && self.guard.has_given_up(),
@@ -1107,6 +1147,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             sound: locale.pick("Sonido", "Sound"),
             connections: locale.pick("Conexiones", "Connections"),
             start: locale.pick("Menú de inicio", "Start menu"),
+            clipboard: locale.pick("Historial del portapapeles", "Clipboard history"),
             dock_menu: locale.pick("Opciones de la app", "App options"),
             band_menu: locale.pick("Opciones de la barra de tareas", "Taskbar options"),
             preview: locale.pick("Vista previa", "Preview"),
@@ -1299,6 +1340,45 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     fn focused(&mut self, action: &Action) {
         self.start_menu.reveal(action);
         self.clock_panel.reveal(action);
+        self.clipboard.list.reveal(action);
+    }
+
+    fn clipboard_panel(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<Scene> {
+        self.clipboard.take_answers();
+        let today = to_local(self.clock.now())?;
+        let locale = self.locale();
+        let (scene, list) = clipboard_panel(
+            &ClipboardPanel {
+                state: &self.clipboard,
+                room,
+                locale,
+            },
+            |at| to_local(at).map_or_default(|at| format::moment(today, at, locale)),
+            &self.palette,
+            metrics,
+        );
+        self.clipboard.list = list;
+        Some(scene)
+    }
+
+    fn clipboard_panel_shown(&mut self, shown: bool) {
+        if shown {
+            self.clipboard.open();
+        } else {
+            self.clipboard.close();
+        }
+    }
+
+    fn typed_in_clipboard(&mut self, edit: &TextEdit) {
+        self.clipboard.typed(edit);
+    }
+
+    fn step_back_in_clipboard(&mut self) -> bool {
+        self.clipboard.step_back()
+    }
+
+    fn take_ready_to_paste(&mut self) -> Option<bool> {
+        self.clipboard.take_ready_to_paste()
     }
 
     fn clock_changed(&mut self) {
@@ -1334,6 +1414,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             Action::Notifications(command) => self.act_on_notifications(command),
             Action::Start(command) => self.act_on_start(command),
             Action::ClockPanel(command) => self.act_on_clock_panel(command),
+            Action::Clipboard(ClipboardCommand::OpenWindowsSettings) => {
+                launch("ms-settings:clipboard".to_owned());
+            }
+            Action::Clipboard(command) => self.clipboard.run(command),
+            Action::Scroll(ListName::Clipboard, step) => self.clipboard.list.scroll(*step),
             Action::Scroll(ListName::Start, step) => self.start_menu.list.scroll(*step),
             Action::Scroll(ListName::Notifications, step) => self.clock_panel.list.scroll(*step),
             Action::SetLevel(level, percent) => self.set_level(level, *percent),
@@ -1358,11 +1443,14 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.palette = Palette::for_mode(mode);
     }
 
-    fn hotkey_recording(&mut self, recording: bool) {
-        if recording {
-            self.hotkey_state = HotkeyState::Recording;
-        } else if self.hotkey_state == HotkeyState::Recording {
-            self.hotkey_state = HotkeyState::Idle;
+    fn hotkey_recording(&mut self, recording: Option<Shortcut>) {
+        for shortcut in Shortcut::ALL {
+            let state = self.hotkey_states.of(shortcut);
+            if recording == Some(shortcut) {
+                *state = HotkeyState::Recording;
+            } else if *state == HotkeyState::Recording {
+                *state = HotkeyState::Idle;
+            }
         }
     }
 
@@ -1402,18 +1490,18 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             });
     }
 
-    fn hotkey_changed(&mut self, hotkey: Hotkey, registered: bool) {
+    fn hotkey_changed(&mut self, shortcut: Shortcut, hotkey: Hotkey, registered: bool) {
+        let state = if registered {
+            HotkeyState::Idle
+        } else {
+            HotkeyState::Failed(format::hotkey(hotkey, self.locale()))
+        };
+        let before = std::mem::replace(self.hotkey_states.of(shortcut), state);
         if !registered {
-            if self.hotkey_state != HotkeyState::Recording {
+            if before != HotkeyState::Recording {
                 self.warn_about_hotkey(hotkey);
             }
-            self.hotkey_state = HotkeyState::Failed(format::hotkey(hotkey, self.locale()));
-            return;
-        }
-        self.hotkey_state = HotkeyState::Idle;
-        let text = hotkey.to_string();
-        if self.settings.hotkey != text {
-            self.settings.hotkey = text;
+        } else if self.settings.set_hotkey(shortcut, hotkey) {
             self.save_settings();
         }
     }
@@ -1700,31 +1788,61 @@ mod tests {
     }
 
     #[test]
+    fn each_shortcut_keeps_its_own_keys_and_state() {
+        let (mut presenter, saved) = presenter();
+        let wanted = Hotkey::parse("Ctrl+Alt+K").expect("valid");
+        presenter.hotkey_recording(Some(Shortcut::Clipboard));
+        let states = |presenter: &AppPresenter<FixedClock>| {
+            presenter
+                .settings_panel()
+                .hotkeys
+                .into_iter()
+                .map(|row| row.state)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            states(&presenter),
+            [HotkeyState::Idle, HotkeyState::Recording]
+        );
+        presenter.hotkey_changed(Shortcut::Clipboard, wanted, true);
+        assert_eq!(states(&presenter), [HotkeyState::Idle, HotkeyState::Idle]);
+        let saved = saved.try_iter().last().expect("saved");
+        assert_eq!(saved.clipboard_hotkey, "Ctrl+Alt+K");
+        assert_eq!(saved.hotkey, Hotkey::DEFAULT.to_string());
+    }
+
+    #[test]
     fn a_new_hotkey_is_saved_only_once_registered() {
         let (mut presenter, saved) = presenter();
         let wanted = Hotkey::parse("Ctrl+Alt+K").expect("valid");
-        presenter.hotkey_recording(true);
+        presenter.hotkey_recording(Some(Shortcut::FirstPanel));
         assert_eq!(
-            presenter.settings_panel().hotkey_state,
+            presenter.settings_panel().hotkeys[0].state,
             HotkeyState::Recording
         );
-        presenter.hotkey_changed(wanted, false);
+        presenter.hotkey_changed(Shortcut::FirstPanel, wanted, false);
         assert_eq!(
-            presenter.settings_panel().hotkey_state,
+            presenter.settings_panel().hotkeys[0].state,
             HotkeyState::Failed("Ctrl+Alt+K".to_owned())
         );
         assert!(saved.try_iter().next().is_none());
-        presenter.hotkey_changed(wanted, true);
-        assert_eq!(presenter.settings_panel().hotkey_state, HotkeyState::Idle);
+        presenter.hotkey_changed(Shortcut::FirstPanel, wanted, true);
+        assert_eq!(
+            presenter.settings_panel().hotkeys[0].state,
+            HotkeyState::Idle
+        );
         assert_eq!(saved.try_iter().last().expect("saved").hotkey, "Ctrl+Alt+K");
     }
 
     #[test]
     fn cancelling_a_recording_keeps_an_earlier_failure_out() {
         let (mut presenter, _saved) = presenter();
-        presenter.hotkey_recording(true);
-        presenter.hotkey_recording(false);
-        assert_eq!(presenter.settings_panel().hotkey_state, HotkeyState::Idle);
+        presenter.hotkey_recording(Some(Shortcut::FirstPanel));
+        presenter.hotkey_recording(None);
+        assert_eq!(
+            presenter.settings_panel().hotkeys[0].state,
+            HotkeyState::Idle
+        );
     }
 
     fn title_color(scene: &Scene) -> Option<Color> {

@@ -1,4 +1,5 @@
 use refined_windows_core::accessibility::Label;
+use refined_windows_core::hotkey::Shortcut;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Point, Scene, Shape, TextMetrics, Weight,
@@ -60,8 +61,7 @@ pub(crate) struct SettingsPanel {
     pub(crate) version: VersionRows,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) language: LanguageChoice,
-    pub(crate) hotkey: String,
-    pub(crate) hotkey_state: HotkeyState,
+    pub(crate) hotkeys: Vec<HotkeyRow>,
     pub(crate) problems: Vec<&'static str>,
 }
 
@@ -81,7 +81,15 @@ pub(crate) struct PillSwitch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HotkeyRow {
+    pub(crate) shortcut: Shortcut,
+    pub(crate) hotkey: String,
+    pub(crate) state: HotkeyState,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum HotkeyState {
+    #[default]
     Idle,
     Recording,
     Failed(String),
@@ -183,7 +191,9 @@ pub(crate) fn settings_panel(
         taskbar_rows(&mut column, panel, palette, locale);
     }
     language_row(&mut column, panel.language, locale);
-    hotkey_row(&mut column, &panel.hotkey, &panel.hotkey_state, locale);
+    for row in &panel.hotkeys {
+        hotkey_row(&mut column, row, locale);
+    }
     column.gap(SECTION_GAP);
     column.divider();
     column.gap(SECTION_GAP);
@@ -236,33 +246,37 @@ fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Prefer
     finish_row(column, top, Action::Toggle(preference));
 }
 
-fn hotkey_row(column: &mut Column<'_>, hotkey: &str, state: &HotkeyState, locale: Locale) {
+fn hotkey_row(column: &mut Column<'_>, row: &HotkeyRow, locale: Locale) {
     let palette = column.palette;
     let top = column.y;
-    row_label(
-        column,
-        locale.pick("Atajo de teclado", "Keyboard shortcut"),
-        top,
-    );
-    let (chip_text, chip_color) = match state {
+    let (label, note) = match row.shortcut {
+        Shortcut::FirstPanel => (
+            locale.pick("Atajo de teclado", "Keyboard shortcut"),
+            locale.pick(
+                "Abre el primer panel. Pulsa aquí para cambiarlo.",
+                "Opens the first panel. Click here to change it.",
+            ),
+        ),
+        Shortcut::Clipboard => (
+            locale.pick("Atajo del portapapeles", "Clipboard shortcut"),
+            locale.pick(
+                "Abre lo último que has copiado.",
+                "Opens what you copied last.",
+            ),
+        ),
+    };
+    row_label(column, label, top);
+    let (chip_text, chip_color) = match &row.state {
         HotkeyState::Recording => (
             locale.pick("Pulsa la combinación", "Press the keys"),
             palette.amber_text,
         ),
-        HotkeyState::Idle | HotkeyState::Failed(_) => (hotkey, palette.text()),
+        HotkeyState::Idle | HotkeyState::Failed(_) => (row.hotkey.as_str(), palette.text()),
     };
     chip(column, chip_text, chip_color, top);
-    finish_row(column, top, Action::RecordHotkey);
-    let (note, color) = match state {
-        HotkeyState::Idle => (
-            locale
-                .pick(
-                    "Abre el primer panel. Pulsa aquí para cambiarlo.",
-                    "Opens the first panel. Click here to change it.",
-                )
-                .to_owned(),
-            palette.secondary(),
-        ),
+    finish_row(column, top, Action::RecordHotkey(row.shortcut));
+    let (note, color) = match &row.state {
+        HotkeyState::Idle => (note.to_owned(), palette.secondary()),
         HotkeyState::Recording => (
             locale
                 .pick("Esc para cancelar.", "Esc to cancel.")
@@ -451,8 +465,18 @@ mod tests {
                 },
             ],
             language: LanguageChoice::Automatic,
-            hotkey: "Ctrl+Alt+B".to_owned(),
-            hotkey_state: state,
+            hotkeys: vec![
+                HotkeyRow {
+                    shortcut: Shortcut::FirstPanel,
+                    hotkey: "Ctrl+Alt+B".to_owned(),
+                    state,
+                },
+                HotkeyRow {
+                    shortcut: Shortcut::Clipboard,
+                    hotkey: "Win+Alt+V".to_owned(),
+                    state: HotkeyState::Idle,
+                },
+            ],
             problems: vec!["No se han podido guardar los ajustes"],
         }
     }
@@ -484,7 +508,8 @@ mod tests {
                 &Action::Toggle(Preference::UsageAlerts),
                 &Action::Toggle(Preference::OwnTaskbar),
                 &Action::Toggle(Preference::Language),
-                &Action::RecordHotkey,
+                &Action::RecordHotkey(Shortcut::FirstPanel),
+                &Action::RecordHotkey(Shortcut::Clipboard),
                 &Action::Toggle(Preference::ShowPill(0)),
                 &Action::Toggle(Preference::ShowPill(1)),
                 &Action::Toggle(Preference::CheckForUpdates),

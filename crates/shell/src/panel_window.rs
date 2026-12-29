@@ -74,6 +74,7 @@ pub(crate) enum PanelContent {
     Sound,
     Connections,
     Start,
+    Clipboard,
 }
 
 impl PanelContent {
@@ -85,7 +86,8 @@ impl PanelContent {
             | Self::Tray
             | Self::Sound
             | Self::Connections
-            | Self::Start => PANEL_CORNER_DIPS,
+            | Self::Start
+            | Self::Clipboard => PANEL_CORNER_DIPS,
             Self::DockMenu | Self::BandMenu => MENU_CORNER_DIPS,
         }
     }
@@ -565,6 +567,10 @@ impl PanelWindow {
 
     fn position_of(&self, action: &Action) -> Option<usize> {
         self.scene.hits.iter().position(|hit| hit.action == *action)
+    }
+
+    pub(crate) fn actions(&self) -> impl Iterator<Item = &Action> {
+        self.scene.hits.iter().map(|hit| &hit.action)
     }
 
     pub(crate) fn focused_action(&self) -> Option<&Action> {

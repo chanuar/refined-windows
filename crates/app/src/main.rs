@@ -15,6 +15,9 @@ mod calendar;
 mod card_scenes;
 mod claude_setup;
 mod claude_usage;
+mod clipboard_history;
+mod clipboard_panel;
+mod clipboard_scenes;
 mod clock_panel;
 mod clock_scenes;
 mod close_button;
@@ -94,14 +97,16 @@ mod wifi_profile;
 
 use std::error::Error;
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use refined_windows_shell::{Material, Notifier, Shell};
 
+use refined_windows_core::hotkey::Shortcut;
 use refined_windows_core::time::SystemClock;
 
+use crate::clipboard_history::ClipboardHistory;
 use crate::connections::Connections;
 use crate::data_thread::{DataThread, Demand};
 use crate::do_not_disturb::DoNotDisturb;
@@ -193,6 +198,14 @@ fn warn_about_start(reason: &str) {
     .join();
 }
 
+fn starts_clipboard(
+    log: ErrorLog,
+    wake: impl Fn() + Clone + Send + 'static,
+) -> impl Fn() -> Option<ClipboardHistory> {
+    let incidents = Arc::new(Mutex::new(Incidents::new(log)));
+    move || ClipboardHistory::start(Arc::clone(&incidents), wake.clone())
+}
+
 fn wakes(notifier: &Arc<OnceLock<Notifier>>) -> impl Fn() + Clone + Send + Sync + 'static {
     let notifier = Arc::clone(notifier);
     move || {
@@ -258,7 +271,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         }
     })?;
     let saver = store.sender().ok_or("the settings store has no sender")?;
-    let hotkey = settings.hotkey();
+    let hotkeys = Shortcut::ALL.map(|shortcut| (shortcut, settings.hotkey(shortcut)));
     let alerts_path = folder.join(usage_alerts::FILE_NAME);
     let timings_path = std::env::var_os(TIMINGS_VARIABLE).map(|_| folder.join(TIMINGS_FILE));
     let start_media = starts_media(log.clone(), wakes(&wake_when_ready));
@@ -285,6 +298,7 @@ fn start() -> Result<(), Box<dyn Error>> {
         let log = log.clone();
         move || StartLoader::start(&log, wake.clone())
     };
+    let start_clipboard = starts_clipboard(log.clone(), wakes(&wake_when_ready));
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);
     let shell = Shell::create(
@@ -300,6 +314,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_sound(start_sound)
                 .with_connections(start_connections)
                 .with_start_menu(start_loader)
+                .with_clipboard(start_clipboard)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),
                     AlertSender::start(alerts_path, wakes(&wake_when_ready)).ok(),
@@ -315,7 +330,9 @@ fn start() -> Result<(), Box<dyn Error>> {
     let _set = wake_when_ready.set(shell.notifier());
     shell.notifier().dock_changed();
     shell.notifier().notify();
-    let _hotkey_registered = shell.use_hotkey(hotkey);
+    for (shortcut, hotkey) in hotkeys {
+        let _registered = shell.use_hotkey(shortcut, hotkey);
+    }
     refined_windows_sources::end_children_with(process_tree::tree_of);
     let data = DataThread::spawn(folder, shell.notifier(), updates, demand)?;
     let result = shell.run();

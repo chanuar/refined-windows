@@ -336,7 +336,7 @@ fn title_and_body(texts: &[String]) -> Option<(String, String)> {
     Some((title, lines.collect::<Vec<_>>().join(" ")))
 }
 
-const fn timestamp_of(time: DateTime) -> Timestamp {
+pub(crate) const fn timestamp_of(time: DateTime) -> Timestamp {
     Timestamp::from_unix_seconds(time.universal_time / TICKS_PER_SECOND - SECONDS_FROM_1601_TO_1970)
 }
 

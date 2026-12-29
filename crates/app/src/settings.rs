@@ -1,7 +1,7 @@
 use std::io;
 use std::path::Path;
 
-use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::hotkey::{Hotkey, Shortcut};
 use toml::{Table, Value};
 
 use crate::durable_file;
@@ -22,7 +22,10 @@ const FLAGS: [&str; 11] = [
     "start_pins_pending",
 ];
 const LISTS: [&str; 3] = ["hidden_pills", "pinned_apps", "start_pins"];
-const HOTKEY: &str = "hotkey";
+const HOTKEYS: [(&str, Shortcut); 2] = [
+    ("hotkey", Shortcut::FirstPanel),
+    ("clipboard_hotkey", Shortcut::Clipboard),
+];
 const LANGUAGE: &str = "language";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +45,7 @@ pub(crate) struct Settings {
     pub(crate) check_for_updates: bool,
     pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
+    pub(crate) clipboard_hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
     pub(crate) pinned_apps: Option<Vec<String>>,
     pub(crate) windows_pins_pending: bool,
@@ -66,6 +70,7 @@ impl Default for Settings {
             check_for_updates: true,
             language: LanguageChoice::default(),
             hotkey: Hotkey::DEFAULT.to_string(),
+            clipboard_hotkey: Shortcut::Clipboard.default_hotkey().to_string(),
             hidden_pills: Vec::new(),
             pinned_apps: None,
             windows_pins_pending: true,
@@ -108,8 +113,26 @@ impl Settings {
         durable_file::replace(path, self.to_toml().as_bytes())
     }
 
-    pub(crate) fn hotkey(&self) -> Hotkey {
-        Hotkey::parse(&self.hotkey).unwrap_or(Hotkey::DEFAULT)
+    pub(crate) fn hotkey(&self, shortcut: Shortcut) -> Hotkey {
+        let text = match shortcut {
+            Shortcut::FirstPanel => &self.hotkey,
+            Shortcut::Clipboard => &self.clipboard_hotkey,
+        };
+        Hotkey::parse(text).unwrap_or(shortcut.default_hotkey())
+    }
+
+    /// Tells whether it was another one.
+    pub(crate) fn set_hotkey(&mut self, shortcut: Shortcut, hotkey: Hotkey) -> bool {
+        let text = hotkey.to_string();
+        let before = std::mem::replace(self.hotkey_text(shortcut), text);
+        before != *self.hotkey_text(shortcut)
+    }
+
+    const fn hotkey_text(&mut self, shortcut: Shortcut) -> &mut String {
+        match shortcut {
+            Shortcut::FirstPanel => &mut self.hotkey,
+            Shortcut::Clipboard => &mut self.clipboard_hotkey,
+        }
     }
 
     pub(crate) fn shows_pill(&self, id: &str) -> bool {
@@ -147,7 +170,7 @@ impl Settings {
             format!("start_pins = [{}]\n{pending}", pins.join(", "))
         });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\ncheck_for_updates = {}\nlanguage = {}\nhotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}{}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\ncheck_for_updates = {}\nlanguage = {}\nhotkey = {}\nclipboard_hotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}{}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
@@ -159,6 +182,7 @@ impl Settings {
             self.check_for_updates,
             quoted(self.language.id()),
             quoted(&self.hotkey),
+            quoted(&self.clipboard_hotkey),
             hidden.join(", "),
             self.unknown_lines
         )
@@ -226,8 +250,10 @@ impl Settings {
         if let Some(language) = table.get(LANGUAGE).and_then(language_choice) {
             settings.language = language;
         }
-        if let Some(hotkey) = table.get(HOTKEY).and_then(Value::as_str) {
-            hotkey.clone_into(&mut settings.hotkey);
+        for (key, shortcut) in HOTKEYS {
+            if let Some(hotkey) = table.get(key).and_then(Value::as_str) {
+                hotkey.clone_into(settings.hotkey_text(shortcut));
+            }
         }
         if let Some(hidden) = text_list(table, "hidden_pills") {
             settings.hidden_pills = hidden;
@@ -288,7 +314,7 @@ fn has_unusable_values(table: &Table) -> bool {
         |key: &str, usable: fn(&Value) -> bool| table.get(key).is_some_and(|value| !usable(value));
     FLAGS.iter().any(|key| unusable(key, Value::is_bool))
         || LISTS.iter().any(|key| unusable(key, is_text_list))
-        || unusable(HOTKEY, is_hotkey)
+        || HOTKEYS.iter().any(|(key, _)| unusable(key, is_hotkey))
         || unusable(LANGUAGE, |value| language_choice(value).is_some())
 }
 
@@ -334,7 +360,10 @@ fn unknown_lines(text: &str) -> String {
 }
 
 fn is_known(key: &str) -> bool {
-    FLAGS.contains(&key) || LISTS.contains(&key) || key == HOTKEY || key == LANGUAGE
+    FLAGS.contains(&key)
+        || LISTS.contains(&key)
+        || HOTKEYS.iter().any(|(known, _)| *known == key)
+        || key == LANGUAGE
 }
 
 fn read_flag(table: &Table, key: &str, flag: &mut bool) {
@@ -405,6 +434,7 @@ mod tests {
             check_for_updates: false,
             language: LanguageChoice::English,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
+            clipboard_hotkey: "Ctrl+Alt+V".to_owned(),
             hidden_pills: Vec::new(),
             pinned_apps: Some(vec![
                 r"C:\Apps\Editor.lnk".to_owned(),
@@ -435,8 +465,12 @@ mod tests {
 
     #[test]
     fn an_unreadable_hotkey_falls_back_to_the_default() {
-        let settings = parsed("hotkey = \"Shift+B\"");
-        assert_eq!(settings.hotkey(), Hotkey::DEFAULT);
+        let settings = parsed("hotkey = \"Shift+B\"\nclipboard_hotkey = \"V\"");
+        assert_eq!(settings.hotkey(Shortcut::FirstPanel), Hotkey::DEFAULT);
+        assert_eq!(
+            settings.hotkey(Shortcut::Clipboard),
+            Shortcut::Clipboard.default_hotkey()
+        );
     }
 
     #[test]
@@ -483,7 +517,7 @@ mod tests {
             ..Settings::default()
         };
         let table: Table = settings.to_toml().parse().expect("valid file");
-        assert_eq!(table.len(), FLAGS.len() + LISTS.len() + 2);
+        assert_eq!(table.len(), FLAGS.len() + LISTS.len() + HOTKEYS.len() + 1);
         assert!(table.keys().all(|key| is_known(key)));
     }
 

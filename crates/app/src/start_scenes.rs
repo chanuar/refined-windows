@@ -7,6 +7,7 @@ use refined_windows_core::scene::{
 };
 use refined_windows_core::scroll::ListName;
 use refined_windows_core::start::{PowerCommand, StartCommand, StartMenu};
+use refined_windows_core::text_field::TextField;
 use refined_windows_core::time::Timestamp;
 
 use crate::app_search::letter_of;
@@ -109,7 +110,14 @@ pub(crate) fn start_panel(
 ) -> DrawnStart {
     let height = PANEL_HEIGHT.min(panel.room).floor();
     let mut column = Column::new(metrics, palette, PANEL_WIDTH, PADDING_X, PADDING_TOP);
-    draw_field(&mut column, panel);
+    draw_search_field(
+        &mut column,
+        &panel.state.field,
+        panel
+            .locale
+            .pick("Buscar apps y archivos", "Search apps and files"),
+        Action::Start(StartCommand::EditSearch),
+    );
     column.gap(FIELD_GAP);
     let view = ListView {
         name: ListName::Start,
@@ -172,12 +180,14 @@ fn pins_grid(hits: &[HitArea], list: &ListLayout, top: f32) -> TileGrid {
     }
 }
 
-fn draw_field(column: &mut Column<'_>, panel: &StartPanel<'_>) {
+/// The field of a panel that searches what it has. Its hint is its name too.
+pub(crate) fn draw_search_field(
+    column: &mut Column<'_>,
+    field: &TextField,
+    hint: &str,
+    edit: Action,
+) {
     let palette = column.palette;
-    let field = &panel.state.field;
-    let hint = panel
-        .locale
-        .pick("Buscar apps y archivos", "Search apps and files");
     let area = Area::new(column.left, column.y, column.width(), FIELD_HEIGHT);
     column.fill(area, FIELD_HEIGHT / 2.0, palette.ink(FIELD_ALPHA));
     let glyph = icon_style(FIELD_GLYPH, palette.secondary());
@@ -193,12 +203,7 @@ fn draw_field(column: &mut Column<'_>, panel: &StartPanel<'_>) {
         area.height,
     );
     draw_text_line(column, field, hint, line);
-    named_hit(
-        column,
-        area,
-        hint.to_owned(),
-        Action::Start(StartCommand::EditSearch),
-    );
+    named_hit(column, area, hint.to_owned(), edit);
     column.y = area.top + FIELD_HEIGHT;
 }
 

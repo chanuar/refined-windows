@@ -1,10 +1,12 @@
 mod autohiding;
 mod cards;
+mod clipboard_panel;
 mod dragging;
 mod flyouts;
 mod keyboard;
 mod previews;
 mod screen_reader;
+mod shortcuts;
 mod sliding;
 mod start;
 mod start_keys;
@@ -36,7 +38,7 @@ use windows::core::{PCWSTR, Result, w};
 
 use refined_windows_core::debounce::Patience;
 use refined_windows_core::dock::{DockCommand, DockSpace, on_right_click};
-use refined_windows_core::hotkey::Hotkey;
+use refined_windows_core::hotkey::{Hotkey, Shortcut};
 use refined_windows_core::layout::{
     BandSpacing, Dpi, PillRequest, Rect, at_band_end, centered_in_band, dividers_between,
     place_pills, room_in_center,
@@ -44,9 +46,6 @@ use refined_windows_core::layout::{
 use refined_windows_core::notifications::NotificationCommand;
 use refined_windows_core::scene::{Action, Area, ColorMode, Point, Scene};
 use refined_windows_core::slider::WheelTurns;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
-};
 
 use crate::accessibility::Kind;
 use crate::appearance::{self, Look, Material};
@@ -118,6 +117,7 @@ const PANEL_TURN_TIMER: usize = 16;
 const SPARE_MEMORY_TIMER: usize = 17;
 const SPARE_MEMORY_MS: u32 = 3_000;
 const START_KEY_TIMER: usize = 18;
+const PASTE_TIMER: usize = 19;
 const PANEL_TURN_MS: u32 = 260;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,8 +176,6 @@ const MIN_TICK_MS: u32 = 250;
 const TICKS_PER_FULL_CHECK: u32 = 5;
 const MAIN_DOCK: usize = 0;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
-const HOTKEY_ID_I32: i32 = 1;
-const HOTKEY_ID: usize = 1;
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
@@ -237,8 +235,8 @@ struct State {
     start_keys: Option<start_keys::StartKeys>,
     start_tap: Option<start_keys::KeyTap>,
     typing: typing::TypingState,
-    hotkey: Option<Hotkey>,
-    recording_hotkey: bool,
+    clipboard: clipboard_panel::ClipboardState,
+    shortcuts: shortcuts::Shortcuts,
     autohide: Option<autohiding::AutoHiding>,
     cards: CardWindows,
     clicked_status: Option<HWND>,
@@ -865,6 +863,7 @@ impl State {
         self.refresh_status();
         self.refresh_panel();
         self.follow_search();
+        self.paste_if_ready();
         self.show_new_cards();
     }
 
@@ -1100,7 +1099,7 @@ impl State {
                 self.refresh_panel();
                 self.name_panel();
             }
-            Action::RecordHotkey => self.start_recording(),
+            Action::RecordHotkey(shortcut) => self.start_recording(*shortcut),
             Action::OpenSettings => self.open_settings_at_band_click(),
             Action::ShowPill(pill) => self.show_pill_panel(*pill),
             Action::DismissCard | Action::Slide(_) => {}
@@ -1108,6 +1107,8 @@ impl State {
             Action::ShowTray => self.toggle(PanelContent::Tray),
             Action::ShowSound => self.toggle(PanelContent::Sound),
             Action::ShowConnections => self.toggle(PanelContent::Connections),
+            Action::ShowClipboard => self.toggle_clipboard(self.band_click),
+            Action::Clipboard(command) => self.act_on_clipboard(command),
             Action::SetLevel(..) | Action::StepLevel(..) | Action::Sound(_) => {
                 self.presenter.act(action);
                 self.turn_panel(action);
@@ -1143,33 +1144,11 @@ impl State {
         }
     }
 
-    fn use_hotkey(&mut self, hotkey: Hotkey) -> bool {
-        let registered = register_hotkey(self.control, hotkey).is_ok();
-        if registered {
-            self.hotkey = Some(hotkey);
-        } else if let Some(previous) = self.hotkey {
-            let _restored = register_hotkey(self.control, previous);
+    fn shortcut_pressed(&mut self, shortcut: Shortcut) {
+        match shortcut {
+            Shortcut::FirstPanel => self.hotkey_pressed(),
+            Shortcut::Clipboard => self.clipboard_hotkey_pressed(),
         }
-        self.presenter.hotkey_changed(hotkey, registered);
-        registered
-    }
-
-    fn start_recording(&mut self) {
-        unregister_hotkey(self.control);
-        self.recording_hotkey = true;
-        self.presenter.hotkey_recording(true);
-        self.refresh_panel();
-    }
-
-    fn stop_recording(&mut self) {
-        if !self.recording_hotkey {
-            return;
-        }
-        self.recording_hotkey = false;
-        if let Some(hotkey) = self.hotkey {
-            let _restored = register_hotkey(self.control, hotkey);
-        }
-        self.presenter.hotkey_recording(false);
     }
 
     fn hotkey_pressed(&mut self) {
@@ -1233,6 +1212,7 @@ impl State {
                 self.presenter.connections(self.glass.text())?,
             )),
             PanelContent::Start => self.start_parts(),
+            PanelContent::Clipboard => self.clipboard_parts(),
             PanelContent::BandMenu => Some((
                 self.band_click?.anchor(),
                 self.presenter.band_menu(self.glass.text())?,
@@ -1301,7 +1281,8 @@ impl State {
                 | PanelContent::Tray
                 | PanelContent::Sound
                 | PanelContent::Connections
-                | PanelContent::Start => None,
+                | PanelContent::Start
+                | PanelContent::Clipboard => None,
             };
             self.presenter.panel_opened(opened, started.elapsed());
             self.presenter
@@ -1310,6 +1291,8 @@ impl State {
                 .connections_panel_shown(content == PanelContent::Connections);
             self.presenter
                 .start_menu_shown(content == PanelContent::Start);
+            self.presenter
+                .clipboard_panel_shown(content == PanelContent::Clipboard);
             self.panel = Some(panel);
             self.schedule_tick();
             self.focus_search();
@@ -1336,6 +1319,7 @@ impl State {
             PanelContent::Sound => names.sound,
             PanelContent::Connections => names.connections,
             PanelContent::Start => names.start,
+            PanelContent::Clipboard => names.clipboard,
         };
         panel.set_switch_name(names.switch);
         panel.set_accessible_name(name);
@@ -1411,6 +1395,7 @@ impl State {
             self.presenter.sound_panel_shown(false);
             self.presenter.connections_panel_shown(false);
             self.presenter.start_menu_shown(false);
+            self.presenter.clipboard_panel_shown(false);
             self.panel_closed = Some((panel.content, Instant::now()));
             self.schedule_tick();
             self.arm_hide_check();
@@ -1732,8 +1717,8 @@ impl Shell {
             start_keys: None,
             start_tap: None,
             typing: typing::TypingState::default(),
-            hotkey: None,
-            recording_hotkey: false,
+            clipboard: clipboard_panel::ClipboardState::default(),
+            shortcuts: shortcuts::Shortcuts::default(),
             autohide: None,
             cards: CardWindows::default(),
             clicked_status: None,
@@ -1744,9 +1729,9 @@ impl Shell {
         Ok(Self { control })
     }
 
-    pub fn use_hotkey(&self, hotkey: Hotkey) -> bool {
+    pub fn use_hotkey(&self, shortcut: Shortcut, hotkey: Hotkey) -> bool {
         let mut registered = false;
-        with_state(|state| registered = state.use_hotkey(hotkey));
+        with_state(|state| registered = state.use_hotkey(shortcut, hotkey));
         registered
     }
 
@@ -1809,25 +1794,6 @@ pub(crate) fn dips_to_whole(dips: f32) -> u32 {
 )]
 pub(crate) fn whole_pixels(pixels: f32) -> i32 {
     pixels.round() as i32
-}
-
-fn register_hotkey(control: HWND, hotkey: Hotkey) -> Result<()> {
-    unregister_hotkey(control);
-    let modifiers = HOT_KEY_MODIFIERS(u32::from(hotkey.modifiers.bits())) | MOD_NOREPEAT;
-    // SAFETY: `control` is this thread's window and the id is private to it.
-    unsafe {
-        RegisterHotKey(
-            Some(control),
-            HOTKEY_ID_I32,
-            modifiers,
-            u32::from(hotkey.virtual_key()),
-        )
-    }
-}
-
-fn unregister_hotkey(control: HWND) {
-    // SAFETY: `control` is this thread's window; unregistering an unused id only fails.
-    let _unregistered = unsafe { UnregisterHotKey(Some(control), HOTKEY_ID_I32) };
 }
 
 fn create_control_window(instance: HINSTANCE) -> Result<HWND> {
@@ -1946,6 +1912,7 @@ fn timer_fired(control: HWND, timer: usize) {
         BAND_FADE_TIMER => with_state(State::step_band_fades),
         TRAY_MENU_TIMER => with_state(State::follow_tray_menu),
         START_KEY_TIMER => with_state(State::follow_start_tap),
+        PASTE_TIMER => with_state(State::follow_paste),
         FLYOUT_TIMER => with_state(State::follow_closing_flyout),
         _ => {}
     }
@@ -2087,8 +2054,8 @@ extern "system" fn control_proc(
             pointer_on_band(message, wparam, lparam);
             LRESULT(0)
         }
-        WM_HOTKEY if wparam.0 == HOTKEY_ID => {
-            with_state(State::hotkey_pressed);
+        WM_HOTKEY if let Some(shortcut) = shortcuts::shortcut_of(wparam.0) => {
+            with_state(|state| state.shortcut_pressed(shortcut));
             LRESULT(0)
         }
         WM_HOTKEY if wparam.0 == dragging::ESCAPE_HOTKEY => {
