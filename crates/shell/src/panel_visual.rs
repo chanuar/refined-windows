@@ -1,5 +1,6 @@
+use std::time::Duration;
+
 use windows::Foundation::Numerics::{Vector2, Vector3};
-use windows::Foundation::TimeSpan;
 use windows::Graphics::SizeInt32;
 use windows::UI::Colors;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -25,7 +26,7 @@ use refined_windows_core::scroll::ScrollList;
 
 use crate::appearance::Look;
 use crate::glass::{Glass, STANDARD_DPI, draw_on, filling_sprite, new_surface, to_f32_dpi};
-use crate::motion::Glide;
+use crate::motion::{Glide, span};
 use crate::paint::Painter;
 use crate::panel_drag::PanelDrag;
 use crate::panel_scroll::PanelScroll;
@@ -37,15 +38,13 @@ const HOVER_RADIUS_DIPS: f32 = 10.0;
 const FOCUS_STROKE_DIPS: f32 = 2.0;
 const SHADOW_BLUR_DIPS: f32 = 40.0;
 const SHADOW_OFFSET_DIPS: f32 = 14.0;
-const RISE_DIPS: f32 = 8.0;
+const OPENS_FROM: f32 = 0.92;
+const CLOSES_TO: f32 = 0.96;
 const BORDER_MIDDLE: f32 = 2.0;
 const HEIGHT: &str = "Size.Y";
-const OPEN_DURATION: TimeSpan = TimeSpan {
-    duration: 2_200_000,
-};
-const CLOSE_DURATION: TimeSpan = TimeSpan {
-    duration: 1_000_000,
-};
+const OPEN: Duration = Duration::from_millis(280);
+const OPAQUE_AT: f32 = 0.45;
+const CLOSE: Duration = Duration::from_millis(130);
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Marked {
@@ -443,46 +442,49 @@ impl PanelVisual {
         }
     }
 
-    pub(crate) fn animate_open(&self, glass: &Glass, dpi: u32) -> Result<()> {
+    /// The panel grows out of `source`, a point of its window.
+    pub(crate) fn animate_open(&self, glass: &Glass, source: Vector2) -> Result<()> {
         if !animations_enabled() {
-            self.root.SetOpacity(1.0)?;
-            return self.moving.SetOffset(Vector3::new(0.0, 0.0, 0.0));
+            return self.root.SetOpacity(1.0);
         }
         let compositor = &glass.compositor;
         let easing = compositor
             .CreateCubicBezierEasingFunction(Vector2::new(0.2, 0.8), Vector2::new(0.2, 1.0))?;
-        let duration = OPEN_DURATION;
         let fade = compositor.CreateScalarKeyFrameAnimation()?;
         fade.InsertKeyFrame(0.0, 0.0)?;
-        fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &easing)?;
-        fade.SetDuration(duration)?;
-        let rise = compositor.CreateVector3KeyFrameAnimation()?;
-        rise.InsertKeyFrame(0.0, Vector3::new(0.0, RISE_DIPS * scale_of(dpi), 0.0))?;
-        rise.InsertKeyFrameWithEasingFunction(1.0, Vector3::new(0.0, 0.0, 0.0), &easing)?;
-        rise.SetDuration(duration)?;
+        fade.InsertKeyFrame(OPAQUE_AT, 1.0)?;
+        fade.InsertKeyFrame(1.0, 1.0)?;
+        fade.SetDuration(span(OPEN))?;
+        let grow = compositor.CreateVector3KeyFrameAnimation()?;
+        grow.InsertKeyFrame(0.0, evenly(OPENS_FROM))?;
+        grow.InsertKeyFrameWithEasingFunction(1.0, evenly(1.0), &easing)?;
+        grow.SetDuration(span(OPEN))?;
+        self.moving
+            .SetCenterPoint(Vector3::new(source.x, source.y, 0.0))?;
         self.root.StartAnimation(&"Opacity".into(), &fade)?;
-        self.moving.StartAnimation(&"Offset".into(), &rise)
+        self.moving.StartAnimation(&"Scale".into(), &grow)
     }
 
-    pub(crate) fn animate_close(&self, glass: &Glass, dpi: u32) -> Result<()> {
+    /// It starts from what is on screen, so a panel can close before it has finished opening.
+    pub(crate) fn animate_close(&self, glass: &Glass, source: Vector2) -> Result<()> {
         let compositor = &glass.compositor;
         let easing = compositor
             .CreateCubicBezierEasingFunction(Vector2::new(0.4, 0.0), Vector2::new(1.0, 1.0))?;
         let fade = compositor.CreateScalarKeyFrameAnimation()?;
-        fade.InsertKeyFrame(0.0, 1.0)?;
         fade.InsertKeyFrameWithEasingFunction(1.0, 0.0, &easing)?;
-        fade.SetDuration(CLOSE_DURATION)?;
-        let sink = compositor.CreateVector3KeyFrameAnimation()?;
-        sink.InsertKeyFrame(0.0, Vector3::new(0.0, 0.0, 0.0))?;
-        sink.InsertKeyFrameWithEasingFunction(
-            1.0,
-            Vector3::new(0.0, RISE_DIPS / 2.0 * scale_of(dpi), 0.0),
-            &easing,
-        )?;
-        sink.SetDuration(CLOSE_DURATION)?;
+        fade.SetDuration(span(CLOSE))?;
+        let shrink = compositor.CreateVector3KeyFrameAnimation()?;
+        shrink.InsertKeyFrameWithEasingFunction(1.0, evenly(CLOSES_TO), &easing)?;
+        shrink.SetDuration(span(CLOSE))?;
+        self.moving
+            .SetCenterPoint(Vector3::new(source.x, source.y, 0.0))?;
         self.root.StartAnimation(&"Opacity".into(), &fade)?;
-        self.moving.StartAnimation(&"Offset".into(), &sink)
+        self.moving.StartAnimation(&"Scale".into(), &shrink)
     }
+}
+
+fn evenly(scale: f32) -> Vector3 {
+    Vector3::new(scale, scale, 1.0)
 }
 
 fn draw_rows(

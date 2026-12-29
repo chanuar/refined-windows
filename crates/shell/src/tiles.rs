@@ -527,6 +527,43 @@ mod tests {
 
     #[test]
     #[ignore = "needs a desktop session with composition"]
+    fn a_pressed_tile_rises_when_let_go_and_when_the_pointer_leaves() {
+        let glass = Glass::new().unwrap();
+        let mut layer = TileLayer::new(&glass).unwrap();
+        layer.update(&glass, &row("ab"), ORIGIN, 1.0).unwrap();
+        layer.hover(&glass, Some("a")).unwrap();
+        layer.press(&glass, Some("a")).unwrap();
+        assert_eq!(layer.touch_of("a"), Touch::Pressed);
+        assert_eq!(layer.touch_of("b"), Touch::Away);
+        layer.press(&glass, None).unwrap();
+        assert_eq!(layer.touch_of("a"), Touch::Hovered);
+        layer.press(&glass, Some("a")).unwrap();
+        layer.hover(&glass, None).unwrap();
+        layer.hover(&glass, Some("a")).unwrap();
+        assert_eq!(layer.touch_of("a"), Touch::Hovered);
+    }
+
+    #[test]
+    #[ignore = "needs a desktop session with composition"]
+    fn a_tile_hops_only_until_its_app_has_a_window() {
+        let glass = Glass::new().unwrap();
+        let mut layer = TileLayer::new(&glass).unwrap();
+        let mut tiles = row("a");
+        layer.update(&glass, &tiles, ORIGIN, 1.0).unwrap();
+        layer.hop(&glass, "a").unwrap();
+        assert_eq!(layer.tiles[0].hopping, animations_enabled());
+        tiles[0].mark = Some(Mark {
+            area: Area::new(10.0, 33.0, 6.0, 3.0),
+            fill: SceneColor::white(255),
+        });
+        layer.update(&glass, &tiles, ORIGIN, 1.0).unwrap();
+        assert!(!layer.tiles[0].hopping);
+        layer.hop(&glass, "a").unwrap();
+        assert!(!layer.tiles[0].hopping);
+    }
+
+    #[test]
+    #[ignore = "needs a desktop session with composition"]
     fn cancelled_tiles_return_to_their_slots() {
         let glass = Glass::new().unwrap();
         let mut layer = TileLayer::new(&glass).unwrap();
