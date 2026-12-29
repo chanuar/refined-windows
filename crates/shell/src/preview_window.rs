@@ -28,10 +28,10 @@ const DISAPPEAR: Duration = Duration::from_millis(130);
 const LONGEST_FRAME: Duration = Duration::from_millis(50);
 const RISES_FROM: f32 = 10.0;
 const SINKS_TO: f32 = 6.0;
-const SWAP_OUT: Duration = Duration::from_millis(80);
-const SWAP_IN_DELAY: Duration = Duration::from_millis(60);
-const SWAP_IN: Duration = Duration::from_millis(180);
-const SWAP: Duration = SWAP_IN_DELAY.saturating_add(SWAP_IN);
+const SWAP_IN: Duration = Duration::from_millis(140);
+const SWAP_OUT_DELAY: Duration = Duration::from_millis(40);
+const SWAP_OUT: Duration = Duration::from_millis(100);
+const SWAP: Duration = SWAP_OUT_DELAY.saturating_add(SWAP_OUT);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Leaving {
@@ -332,11 +332,18 @@ impl Cards {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Swap {
+    elapsed: Duration,
+    /// The old cards may not have been whole yet when they were replaced.
+    outgoing_from: f32,
+}
+
 struct Motion {
     center: Spring,
     lift: Spring,
     visible: Spring,
-    swapping: Option<Duration>,
+    swapping: Option<Swap>,
     stepped: Option<Instant>,
 }
 
@@ -354,7 +361,10 @@ impl Motion {
     fn slide_to(&mut self, center: f32) {
         self.start();
         self.center.aim(center);
-        self.swapping = Some(Duration::ZERO);
+        self.swapping = Some(Swap {
+            elapsed: Duration::ZERO,
+            outgoing_from: self.share_of_incoming(),
+        });
     }
 
     fn recenter(&mut self, center: f32) {
@@ -416,8 +426,11 @@ impl Motion {
     fn advance(&mut self, elapsed: Duration) -> bool {
         self.swapping = self
             .swapping
-            .map(|swapping| swapping + elapsed)
-            .filter(|&swapping| swapping < SWAP);
+            .map(|swap| Swap {
+                elapsed: swap.elapsed + elapsed,
+                ..swap
+            })
+            .filter(|swap| swap.elapsed < SWAP);
         let slides = self.center.step(elapsed);
         let lifts = self.lift.step(elapsed);
         let fades = self.visible.step(elapsed);
@@ -429,16 +442,18 @@ impl Motion {
     }
 
     fn opacity(&self) -> f32 {
-        let swapped = self.swapping.map_or(1.0, |swapping| {
-            let progress = part_of(swapping.saturating_sub(SWAP_IN_DELAY), SWAP_IN);
-            1.0 - (1.0 - progress).powi(3)
-        });
-        self.visible.value() * swapped
+        self.visible.value() * self.share_of_incoming()
+    }
+
+    fn share_of_incoming(&self) -> f32 {
+        self.swapping
+            .map_or(1.0, |swap| part_of(swap.elapsed, SWAP_IN))
     }
 
     fn outgoing_opacity(&self) -> f32 {
-        self.swapping.map_or(0.0, |swapping| {
-            self.visible.value() * (1.0 - part_of(swapping, SWAP_OUT))
+        self.swapping.map_or(0.0, |swap| {
+            let gone = part_of(swap.elapsed.saturating_sub(SWAP_OUT_DELAY), SWAP_OUT);
+            self.visible.value() * swap.outgoing_from * (1.0 - gone)
         })
     }
 }
@@ -511,15 +526,28 @@ mod tests {
     }
 
     #[test]
-    fn a_swap_hides_the_old_cards_before_the_new_ones_are_whole() {
+    fn something_is_always_in_sight_during_a_swap() {
         let mut motion = shown_at(100.0);
         motion.slide_to(400.0);
         assert!(motion.outgoing_opacity() > 0.99 && motion.opacity() < 0.01);
-        motion.advance(SWAP_OUT);
-        assert!(motion.outgoing_opacity() < 0.01 && motion.opacity() < 1.0);
-        while motion.advance(FRAME) {}
+        while motion.advance(FRAME) {
+            let (old, new) = (motion.outgoing_opacity(), motion.opacity());
+            assert!(1.0 - (1.0 - old) * (1.0 - new) > 0.7);
+        }
+        assert!(motion.outgoing_opacity() < 0.01);
         assert!(motion.opacity() > 0.99);
         assert!((motion.center.value() - 400.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn cards_replaced_before_they_are_whole_do_not_light_up_first() {
+        let mut motion = shown_at(100.0);
+        motion.slide_to(400.0);
+        motion.advance(FRAME * 4);
+        let halfway = motion.opacity();
+        assert!(halfway < 0.5);
+        motion.slide_to(700.0);
+        assert!((motion.outgoing_opacity() - halfway).abs() < 0.01);
     }
 
     #[test]
