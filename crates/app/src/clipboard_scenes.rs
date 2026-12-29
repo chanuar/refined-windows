@@ -80,7 +80,9 @@ pub(crate) fn clipboard_panel(
         0.0
     };
     let top = column.y;
-    let most = (PANEL_HEIGHT.min(panel.room).floor() - footer - top).max(0.0);
+    let expected = panel.state.last_height.filter(|_| is_reading);
+    let tallest = expected.unwrap_or(PANEL_HEIGHT).min(panel.room).floor();
+    let most = (tallest - footer - top).max(0.0);
     let view = ListView {
         name: ListName::Clipboard,
         top,
@@ -445,6 +447,21 @@ mod tests {
         let reading = drawn(&state_with(None), 900.0, SPANISH).0;
         let full = drawn(&copied(25), 900.0, SPANISH).0;
         assert_eq!(reading.size, full.size);
+    }
+
+    #[test]
+    fn it_opens_as_it_was_the_last_time() {
+        for history in [
+            copied(1),
+            copied(3),
+            state_with(Some(History::Items(Vec::new()))),
+        ] {
+            let read = drawn(&history, 900.0, SPANISH).0;
+            let mut reading = state_with(None);
+            reading.last_height = Some(read.size.height);
+            let height = drawn(&reading, 900.0, SPANISH).0.size.height;
+            assert!((height - read.size.height).abs() < 2.0, "{height}");
+        }
     }
 
     #[test]

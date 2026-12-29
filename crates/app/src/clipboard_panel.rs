@@ -16,6 +16,8 @@ pub(crate) struct ClipboardPanelState {
     pub(crate) history: Option<History>,
     pub(crate) field: TextField,
     pub(crate) list: ListLayout,
+    /// The height of the panel the last time, so it opens as it is going to stay.
+    pub(crate) last_height: Option<f32>,
     is_open: bool,
     ready_to_paste: Option<bool>,
 }
