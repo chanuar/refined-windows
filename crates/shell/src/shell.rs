@@ -1183,6 +1183,12 @@ impl State {
         self.open_panel(content);
     }
 
+    /// The next panel takes its place, so the program from before is still the same.
+    fn just_closed_a_panel(&self) -> bool {
+        self.panel_closed
+            .is_some_and(|(_, at)| at.elapsed() < REOPEN_GUARD)
+    }
+
     fn panel_parts(&mut self, content: PanelContent) -> Option<(Anchor, Scene)> {
         match content {
             PanelContent::Pill(pill) => Some((
@@ -1262,7 +1268,9 @@ impl State {
             return;
         };
         let look = self.material.current_look();
-        self.program_before = program_in_front().or(self.program_before);
+        self.program_before =
+            program_in_front().or(self.program_before.filter(|_| self.just_closed_a_panel()));
+        self.forget_paste();
         if let Ok(panel) = PanelWindow::open(
             self.instance,
             owner,

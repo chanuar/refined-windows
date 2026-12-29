@@ -35,6 +35,11 @@ impl State {
         self.toggle_clipboard(None);
     }
 
+    /// What waits for the program from before would land there after the new panel closes.
+    pub(super) const fn forget_paste(&mut self) {
+        self.clipboard.pasting = None;
+    }
+
     pub(super) fn toggle_clipboard(&mut self, opened_from: Option<BandClick>) {
         self.clipboard.opened_from = opened_from;
         self.toggle(PanelContent::Clipboard);
