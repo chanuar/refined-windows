@@ -68,7 +68,7 @@ impl Palette {
             on_accent: Color::black(255),
             menu: Color::rgb(0x24, 0x22, 0x2A),
             tag: Tag {
-                fill: Color::rgb(0x1E, 0x1E, 0x23).with_alpha(222),
+                fill: Color::rgb(0x1E, 0x1E, 0x23).with_alpha(250),
                 hovered: Color::rgb(0x36, 0x36, 0x3D),
                 outline: Color::black(102),
                 shine: Color::white(31),
@@ -89,7 +89,7 @@ impl Palette {
             on_accent: Color::white(255),
             menu: Color::rgb(0xFF, 0xFF, 0xFF),
             tag: Tag {
-                fill: Color::rgb(0xFA, 0xFA, 0xFB).with_alpha(235),
+                fill: Color::rgb(0xFA, 0xFA, 0xFB).with_alpha(250),
                 hovered: Color::rgb(0xE9, 0xE9, 0xEC),
                 outline: Color::black(31),
                 shine: Color::white(0),
