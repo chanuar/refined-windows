@@ -69,6 +69,17 @@ impl Area {
             && self.top + self.height >= other.top + other.height
     }
 
+    /// Without that much at each side.
+    #[must_use]
+    pub fn inside(self, edge: f32) -> Self {
+        Self::new(
+            self.left + edge,
+            self.top + edge,
+            self.width - edge * 2.0,
+            self.height - edge * 2.0,
+        )
+    }
+
     pub fn surface(self) -> f32 {
         self.width * self.height
     }
@@ -194,6 +205,13 @@ pub enum Shape {
         radius: f32,
         fill: Color,
     },
+    /// The edge of a box, inside of it.
+    Outline {
+        area: Area,
+        radius: f32,
+        stroke: f32,
+        color: Color,
+    },
     Polygon {
         points: Vec<Point>,
         fill: Color,
@@ -265,7 +283,10 @@ impl Action {
                 StartMenu::App(app.clone()),
             ))),
             Self::Clipboard(
-                ClipboardCommand::Paste { item, .. } | ClipboardCommand::Delete(item),
+                ClipboardCommand::Paste { item, .. }
+                | ClipboardCommand::Delete(item)
+                | ClipboardCommand::TogglePin(item)
+                | ClipboardCommand::Preview(item),
             ) => Some(Self::Clipboard(ClipboardCommand::ShowMenu(item.clone()))),
             _ => None,
         }
@@ -422,6 +443,8 @@ pub struct Scene {
     pub typed: Option<String>,
     /// The field shows dots instead of its text.
     pub hides_text: bool,
+    /// What is under the pointer changes its own look, so it gets no light behind.
+    pub lights_itself: bool,
 }
 
 impl Scene {
@@ -441,6 +464,7 @@ impl Scene {
             covered: Vec::new(),
             typed: None,
             hides_text: false,
+            lights_itself: false,
         }
     }
 
@@ -484,6 +508,27 @@ impl Scene {
         }
         let list = self.list.filter(|list| list.view.contains(point))?;
         Some(Action::Scroll(list.name, ScrollList::turned(delta)))
+    }
+
+    /// Whether it is the preview of an item that was copied.
+    pub fn is_preview(&self) -> bool {
+        self.hits
+            .iter()
+            .any(|hit| hit.action == Action::Clipboard(ClipboardCommand::ClosePreview))
+    }
+
+    /// The row of the item under the pointer, when the pointer chooses rows as the keyboard does.
+    pub fn row_chosen_by(&self, hit: usize) -> Option<usize> {
+        let Action::Clipboard(command) = &self.hits.get(hit)?.action else {
+            return None;
+        };
+        if !self.lights_itself || self.is_preview() {
+            return None;
+        }
+        let wanted = command.item()?;
+        self.hits.iter().position(|hit| {
+            matches!(&hit.action, Action::Clipboard(ClipboardCommand::Paste { item, .. }) if item == wanted)
+        })
     }
 
     pub fn list_with_bar_at(&self, point: Point) -> Option<&ScrollList> {
@@ -539,14 +584,15 @@ impl Scene {
         shapes.iter().filter(|shape| !self.is_list(shape))
     }
 
-    /// Whether what has the keyboard already looks like it, because its row gets a background.
+    /// Whether what has the keyboard already looks like it, because its row gets its own mark.
     pub fn shows_focus(&self, focused: Area) -> bool {
         fn shows(shapes: &[Shape], area: Area) -> bool {
             shapes.iter().any(|shape| match shape {
                 Shape::Clipped { shapes, .. } => shows(shapes, area),
                 Shape::Reacting { row, focused, .. } => {
-                    let has_background = |shape: &Shape| matches!(shape, Shape::Box { .. });
-                    row.holds(area) && area.width >= row.width && focused.iter().any(has_background)
+                    let is_mark =
+                        |shape: &Shape| matches!(shape, Shape::Box { .. } | Shape::Outline { .. });
+                    row.holds(area) && area.width >= row.width && focused.iter().any(is_mark)
                 }
                 _ => false,
             })
@@ -781,6 +827,35 @@ mod tests {
         }])];
         assert!(scene.shows_focus(cut));
         assert!(!scene.shows_focus(Area::new(70.0, 12.0, 24.0, 24.0)));
+    }
+
+    #[test]
+    fn the_pointer_chooses_the_row_of_the_button_it_is_on() {
+        let mut scene = Scene::new(Size {
+            width: 100.0,
+            height: 100.0,
+        });
+        let hit = |left, command| HitArea {
+            area: Area::new(left, 0.0, 100.0 - left, 40.0),
+            action: Action::Clipboard(command),
+        };
+        let paste = ClipboardCommand::Paste {
+            item: "a".to_owned(),
+            plain: false,
+        };
+        scene.hits = vec![
+            hit(80.0, ClipboardCommand::Delete("a".to_owned())),
+            hit(0.0, paste),
+            hit(0.0, ClipboardCommand::EditSearch),
+        ];
+        assert_eq!(scene.row_chosen_by(0), None);
+        scene.lights_itself = true;
+        assert_eq!(scene.row_chosen_by(0), Some(1));
+        assert_eq!(scene.row_chosen_by(1), Some(1));
+        assert_eq!(scene.row_chosen_by(2), None);
+        scene.hits.push(hit(0.0, ClipboardCommand::ClosePreview));
+        assert!(scene.is_preview());
+        assert_eq!(scene.row_chosen_by(0), None);
     }
 
     #[test]

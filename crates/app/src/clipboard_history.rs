@@ -8,10 +8,10 @@ use refined_windows_core::media::Artwork;
 use refined_windows_core::time::Timestamp;
 use refined_windows_shell::{
     changes_clipboard, clipboard_text, history_item_in_clipboard, start_com_thread,
-    write_plain_text,
+    wait_until_clipboard_is_free, write_plain_text,
 };
 use windows::ApplicationModel::DataTransfer::{
-    Clipboard, ClipboardHistoryItem, ClipboardHistoryItemsResultStatus, DataPackageView,
+    Clipboard, ClipboardHistoryItem, ClipboardHistoryItemsResultStatus,
     SetHistoryItemAsContentStatus, StandardDataFormats,
 };
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
@@ -20,11 +20,13 @@ use windows::core::{Error, Result};
 
 use crate::app_search::plain;
 use crate::error_log::Incidents;
+use crate::kept_copy::{KeptCopy, Look, look_in, picture_stream, text_in};
 use crate::media::decode_within;
 use crate::notifications::timestamp_of;
 
 const LOG_NAME: &str = "Clipboard history";
-const PICTURE_SIDE: u32 = 360;
+/// Enough for a thumbnail on a screen at 300 %.
+const PICTURE_SIDE: u32 = 168;
 const LONGEST_PREVIEW: usize = 400;
 const LONGEST_SEARCHED: usize = 100_000;
 /// Windows takes some milliseconds, or never does it.
@@ -77,6 +79,17 @@ pub(crate) enum ClipboardRequest {
         item: String,
         plain: bool,
     },
+    /// Puts in the clipboard an item that the app keeps.
+    UseKept {
+        copy: Arc<KeptCopy>,
+        plain: bool,
+    },
+    Keep(String),
+    Look {
+        item: String,
+        /// The one the app keeps, if it does.
+        copy: Option<Arc<KeptCopy>>,
+    },
     Delete(String),
     DeleteAll,
 }
@@ -85,7 +98,16 @@ pub(crate) enum ClipboardRequest {
 pub(crate) enum ClipboardAnswer {
     History(History),
     Picture(String, Artwork),
+    /// Nothing when it could not be read.
+    Kept(String, Option<Kept>),
+    Look(String, Option<Look>),
     ReadyToPaste(bool),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Kept {
+    pub(crate) copy: Arc<KeptCopy>,
+    pub(crate) thumbnail: Option<Artwork>,
 }
 
 /// The history belongs to Windows. What is read from it is gone with this, when the panel closes.
@@ -179,7 +201,21 @@ impl Reader {
             ClipboardRequest::Read => Some(self.read()),
             ClipboardRequest::Use { item, plain } => {
                 let used = self.put_back(item, *plain);
-                Some(ClipboardAnswer::ReadyToPaste(self.worked(used)))
+                Some(self.ready_to_paste(used))
+            }
+            ClipboardRequest::UseKept { copy, plain } => {
+                let used = copy.put_in_clipboard(*plain);
+                Some(self.ready_to_paste(used))
+            }
+            ClipboardRequest::Keep(item) => {
+                Some(ClipboardAnswer::Kept(item.clone(), self.kept(item).ok()))
+            }
+            ClipboardRequest::Look { item, copy } => {
+                let look = match copy {
+                    Some(copy) => copy.look(),
+                    None => self.item(item).and_then(|item| look_in(&item.Content()?)),
+                };
+                Some(ClipboardAnswer::Look(item.clone(), look.ok()))
             }
             ClipboardRequest::Delete(item) => {
                 let deleted = self
@@ -194,6 +230,14 @@ impl Reader {
                 Some(self.read())
             }
         }
+    }
+
+    fn ready_to_paste(&self, used: Result<()>) -> ClipboardAnswer {
+        let is_ready = self.worked(used);
+        if is_ready {
+            wait_until_clipboard_is_free();
+        }
+        ClipboardAnswer::ReadyToPaste(is_ready)
     }
 
     fn worked(&self, result: Result<()>) -> bool {
@@ -216,6 +260,14 @@ impl Reader {
     fn picture(&self, id: String) -> Option<ClipboardAnswer> {
         let picture = self.item(&id).and_then(picture_in).ok()??;
         Some(ClipboardAnswer::Picture(id, picture))
+    }
+
+    fn kept(&self, id: &str) -> Result<Kept> {
+        let copy = KeptCopy::of(&self.item(id)?.Content()?)?;
+        Ok(Kept {
+            thumbnail: copy.thumbnail(PICTURE_SIDE),
+            copy: Arc::new(copy),
+        })
     }
 
     fn put_back(&self, id: &str, plain: bool) -> Result<()> {
@@ -307,13 +359,8 @@ fn copied_item(item: &ClipboardHistoryItem) -> Result<Option<CopiedItem>> {
     }))
 }
 
-fn text_in(content: &DataPackageView) -> Result<String> {
-    Ok(content.GetTextAsync()?.join()?.to_string_lossy())
-}
-
 fn picture_in(item: &ClipboardHistoryItem) -> Result<Option<Artwork>> {
-    let picture = item.Content()?.GetBitmapAsync()?.join()?;
-    decode_within(&picture.OpenReadAsync()?.join()?, PICTURE_SIDE)
+    decode_within(&picture_stream(&item.Content()?)?, PICTURE_SIDE)
 }
 
 /// Tells whether it is that item what the clipboard holds now.
@@ -395,9 +442,58 @@ mod on_this_computer {
         }
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(read(reader).len(), items.len());
-        let deleted = reader.answer(&ClipboardRequest::Delete(ours.clone()));
+        let copy = keep_and_delete(reader, &ours);
+        write_plain_text("something else").expect("written");
+        assert_eq!(copy.look().ok(), Some(Look::Text(SAMPLE.to_owned())));
+        let used = reader.answer(&ClipboardRequest::UseKept { copy, plain: false });
+        assert_eq!(used, Some(ClipboardAnswer::ReadyToPaste(true)));
+        assert_eq!(clipboard_text().as_deref(), Some(SAMPLE));
+    }
+
+    fn keep_and_delete(reader: &mut Reader, id: &str) -> Arc<KeptCopy> {
+        let kept = reader.answer(&ClipboardRequest::Keep(id.to_owned()));
+        let Some(ClipboardAnswer::Kept(_, Some(kept))) = kept else {
+            panic!("a copy of the item");
+        };
+        let deleted = reader.answer(&ClipboardRequest::Delete(id.to_owned()));
         assert_eq!(deleted, None);
-        assert!(read(reader).iter().all(|item| item.id != ours));
+        assert!(read(reader).iter().all(|item| item.id != id));
+        kept.copy
+    }
+
+    fn copy_a_picture_in_another_program() {
+        let script = "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \
+            [Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap 64, 48))";
+        let copied = Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .status()
+            .expect("powershell.exe");
+        assert!(copied.success());
+        std::thread::sleep(Duration::from_millis(700));
+    }
+
+    fn keep_a_picture(reader: &mut Reader) {
+        let known = read(reader);
+        copy_a_picture_in_another_program();
+        let items = read(reader);
+        let is_new = |item: &&CopiedItem| known.iter().all(|known| known.id != item.id);
+        let ours = items.iter().find(is_new).expect("in the history");
+        assert_eq!(ours.content, CopiedContent::Picture(None));
+        let started = Instant::now();
+        let copy = keep_and_delete(reader, &ours.id);
+        println!("picture kept in {} ms", started.elapsed().as_millis());
+        let look = copy.look().expect("a picture");
+        assert!(matches!(
+            look,
+            Look::Picture {
+                width: 64,
+                height: 48,
+                ..
+            }
+        ));
+        assert!(copy.thumbnail(32).is_some_and(|small| small.width() == 32));
+        let used = reader.answer(&ClipboardRequest::UseKept { copy, plain: false });
+        assert_eq!(used, Some(ClipboardAnswer::ReadyToPaste(true)));
     }
 
     /// Goes on only when what is in the clipboard now can be put back.
@@ -419,7 +515,10 @@ mod on_this_computer {
                 current == Some(newest.content),
                 "the history could not give back what is in the clipboard"
             );
-            let steps = std::panic::AssertUnwindSafe(|| use_and_delete(&mut reader));
+            let steps = std::panic::AssertUnwindSafe(|| {
+                use_and_delete(&mut reader);
+                keep_a_picture(&mut reader);
+            });
             let passed = std::panic::catch_unwind(steps).is_ok();
             read(&mut reader);
             let back = reader.answer(&ClipboardRequest::Use {

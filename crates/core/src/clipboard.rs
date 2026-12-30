@@ -1,7 +1,7 @@
 use crate::scene::Color;
 
 /// How tall the panel of the history gets.
-pub const PANEL_HEIGHT: f32 = 392.0;
+pub const PANEL_HEIGHT: f32 = 470.0;
 
 const LINES_LOOKED_AT: usize = 20;
 const PROGRAMS: [&str; 15] = [
@@ -11,6 +11,38 @@ const PROGRAMS: [&str; 15] = [
 const CODE_STARTS: [&str; 6] = ["$ ", "PS ", "#!", "const ", "def ", "fn "];
 const CODE_ENDS: [char; 3] = [';', '{', '}'];
 const CODE_SIGNS: [&str; 8] = ["=>", "::", "();", "</", "!=", "&&", "||", "\": "];
+
+/// Which part of what was copied the panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClipboardView {
+    #[default]
+    All,
+    Pictures,
+    Links,
+    Pinned,
+}
+
+impl ClipboardView {
+    pub const EVERY: [Self; 4] = [Self::All, Self::Pictures, Self::Links, Self::Pinned];
+
+    /// The next one or the one before, going around.
+    #[must_use]
+    pub fn beside(self, step: Step) -> Self {
+        let count = Self::EVERY.len();
+        let place = Self::EVERY.iter().position(|view| *view == self);
+        let forward = match step {
+            Step::Next => 1,
+            Step::Previous => count - 1,
+        };
+        Self::EVERY[(place.unwrap_or_default() + forward) % count]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Next,
+    Previous,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardCommand {
@@ -22,6 +54,13 @@ pub enum ClipboardCommand {
         plain: bool,
     },
     Delete(String),
+    TogglePin(String),
+    ShowView(ClipboardView),
+    StepView(Step),
+    Preview(String),
+    /// The preview of the item after the one it shows, or before it.
+    StepPreview(Step),
+    ClosePreview,
     AskDeleteAll,
     KeepAll,
     DeleteAll,
@@ -41,6 +80,19 @@ impl ClipboardCommand {
                 plain: true,
             },
             other => other.clone(),
+        }
+    }
+
+    /// The item it does something with.
+    pub fn item(&self) -> Option<&str> {
+        match self {
+            Self::Paste { item, .. }
+            | Self::Delete(item)
+            | Self::TogglePin(item)
+            | Self::Preview(item)
+            | Self::ShowMenu(item)
+            | Self::ShowMenuAt(item, _) => Some(item),
+            _ => None,
         }
     }
 }
@@ -170,6 +222,21 @@ mod tests {
             "",
         ] {
             assert_eq!(TextKind::of(text), TextKind::Plain, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_views_go_around_in_both_directions() {
+        let mut view = ClipboardView::default();
+        for expected in [
+            ClipboardView::Pictures,
+            ClipboardView::Links,
+            ClipboardView::Pinned,
+            ClipboardView::All,
+        ] {
+            assert_eq!(view.beside(Step::Next), expected);
+            assert_eq!(expected.beside(Step::Previous), view);
+            view = expected;
         }
     }
 

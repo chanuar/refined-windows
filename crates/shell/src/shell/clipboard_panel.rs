@@ -2,15 +2,19 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_P, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+};
 
-use refined_windows_core::clipboard::{ClipboardCommand, PANEL_HEIGHT};
+use refined_windows_core::clipboard::{ClipboardCommand, PANEL_HEIGHT, Step};
+use refined_windows_core::hotkey::Modifiers;
 use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Action, Scene};
 
 use super::{BandClick, CARET_TIMER, PASTE_TIMER, State};
 use crate::foreground::{can_press_keys, press_nothing, press_paste, program_in_front};
 use crate::notifier::Notifier;
-use crate::panel_window::{Anchor, PanelContent, room_for_panels};
+use crate::panel_window::{Anchor, PanelContent, PanelWindow, room_for_panels};
 use crate::text_caret;
 use crate::win32::{is_foreground, pointer_place};
 
@@ -121,11 +125,12 @@ impl State {
                 self.close_panel();
                 self.presenter.act(&action);
             }
-            ClipboardCommand::Delete(item) => {
+            ClipboardCommand::Delete(item) | ClipboardCommand::TogglePin(item) => {
                 self.close_item_menu();
                 let next = self.item_after(item);
                 self.show_after(&action);
-                if let (Some(next), Some(panel)) = (next, self.panel.as_mut()) {
+                let is_gone = !self.shows_item(item);
+                if let (Some(next), Some(panel)) = (next.filter(|_| is_gone), self.panel.as_mut()) {
                     panel.focus_first(&self.glass, |action| *action == next);
                     self.reveal_focused();
                 }
@@ -146,14 +151,108 @@ impl State {
                     panel.focus_first(&self.glass, |action| *action == KEEP_ALL);
                 }
             }
+            ClipboardCommand::Preview(_) | ClipboardCommand::StepPreview(_) => {
+                self.show_after(&action);
+            }
+            ClipboardCommand::ClosePreview => self.close_preview(),
             ClipboardCommand::DeleteAll
             | ClipboardCommand::KeepAll
+            | ClipboardCommand::ShowView(_)
+            | ClipboardCommand::StepView(_)
             | ClipboardCommand::EditSearch
             | ClipboardCommand::SetSearch(_) => {
                 self.show_after(&action);
                 self.focus_search();
             }
         }
+    }
+
+    /// Whether the key means something here that it does not mean in the other panels.
+    pub(super) fn clipboard_key(&mut self, key: VIRTUAL_KEY, modifiers: Modifiers) -> bool {
+        if !self.panel_shows(PanelContent::Clipboard) {
+            return false;
+        }
+        if self.shows_preview() {
+            return self.preview_key(key, modifiers);
+        }
+        let control = modifiers.contains(Modifiers::CONTROL);
+        let command = match key {
+            VK_TAB if control => Some(ClipboardCommand::StepView(tab_step(modifiers))),
+            VK_P if control => self.focused_item().map(ClipboardCommand::TogglePin),
+            VK_SPACE if self.typing.pressed_with_space => {
+                self.focused_item().map(ClipboardCommand::Preview)
+            }
+            _ => None,
+        };
+        if let Some(command) = &command {
+            self.act_on_clipboard(command);
+        }
+        command.is_some()
+    }
+
+    /// Return pastes what the preview shows, unless the user moved to one of its buttons.
+    fn preview_key(&mut self, key: VIRTUAL_KEY, modifiers: Modifiers) -> bool {
+        self.typing.pressed_with_space = key == VK_SPACE;
+        let shift = modifiers.contains(Modifiers::SHIFT);
+        let shown = self.panel.as_ref().and_then(|panel| {
+            let mut items = panel.actions().filter(|action| is_item(action));
+            items.next().cloned()
+        });
+        let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
+        let on_button = focused.is_some_and(|action| !is_item(action));
+        let command = match key {
+            VK_RETURN | VK_SPACE if on_button => {
+                self.press_focused();
+                return true;
+            }
+            VK_RETURN => match shown {
+                Some(Action::Clipboard(paste)) if shift => Some(paste.without_format()),
+                Some(Action::Clipboard(paste)) => Some(paste),
+                _ => None,
+            },
+            VK_ESCAPE | VK_SPACE => Some(ClipboardCommand::ClosePreview),
+            VK_UP | VK_LEFT => Some(ClipboardCommand::StepPreview(Step::Previous)),
+            VK_DOWN | VK_RIGHT => Some(ClipboardCommand::StepPreview(Step::Next)),
+            VK_P if modifiers.contains(Modifiers::CONTROL) => shown
+                .as_ref()
+                .and_then(item_of)
+                .map(ClipboardCommand::TogglePin),
+            VK_TAB => return false,
+            _ => None,
+        };
+        if let Some(command) = &command {
+            self.act_on_clipboard(command);
+        }
+        true
+    }
+
+    pub(super) fn shows_preview(&self) -> bool {
+        self.panel.as_ref().is_some_and(PanelWindow::is_preview)
+    }
+
+    fn shows_item(&self, item: &str) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|panel| panel.actions().any(|action| is_about(action, item)))
+    }
+
+    fn focused_item(&self) -> Option<String> {
+        item_of(self.panel.as_ref()?.focused_action()?)
+    }
+
+    /// The keyboard goes back to the item that was shown.
+    fn close_preview(&mut self) {
+        let shown = self
+            .panel
+            .as_ref()
+            .and_then(|panel| panel.actions().find(|action| is_item(action)).cloned());
+        self.show_after(&Action::Clipboard(ClipboardCommand::ClosePreview));
+        self.stop_following_search();
+        if let (Some(shown), Some(panel)) = (shown, self.panel.as_mut()) {
+            panel.focus_first(&self.glass, |action| *action == shown);
+            self.reveal_focused();
+        }
+        self.focus_search_if_nothing_is();
     }
 
     fn show_after(&mut self, action: &Action) {
@@ -180,7 +279,7 @@ impl State {
         let is_focused = self
             .panel
             .as_ref()
-            .is_some_and(|panel| panel.focused_action().is_some());
+            .is_some_and(|panel| panel.is_preview() || panel.focused_action().is_some());
         if !is_focused {
             self.focus_search();
         }
@@ -233,9 +332,21 @@ pub(super) const fn is_item(action: &Action) -> bool {
 }
 
 fn is_about(action: &Action, wanted: &str) -> bool {
-    matches!(
-        action,
-        Action::Clipboard(ClipboardCommand::Paste { item, .. } | ClipboardCommand::Delete(item))
-            if item == wanted
-    )
+    matches!(action, Action::Clipboard(command) if command.item() == Some(wanted))
+}
+
+/// The item of a row, when the action is the one of the row itself.
+fn item_of(action: &Action) -> Option<String> {
+    match action {
+        Action::Clipboard(ClipboardCommand::Paste { item, .. }) => Some(item.clone()),
+        _ => None,
+    }
+}
+
+const fn tab_step(modifiers: Modifiers) -> Step {
+    if modifiers.contains(Modifiers::SHIFT) {
+        Step::Previous
+    } else {
+        Step::Next
+    }
 }

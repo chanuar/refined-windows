@@ -19,6 +19,7 @@ pub enum ListName {
     Start,
     Notifications,
     Clipboard,
+    ClipboardPreview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

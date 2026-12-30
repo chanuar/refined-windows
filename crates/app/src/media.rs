@@ -17,12 +17,12 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     GlobalSystemMediaTransportControlsSessionTimelineProperties as TimelineProperties,
 };
-use windows::Storage::Streams::IRandomAccessStreamWithContentType;
+use windows::Storage::Streams::IRandomAccessStream;
 use windows::Win32::UI::Shell::{
     FOLDERID_AppsFolder, IShellItem, KF_FLAG_DEFAULT, SHCreateItemInKnownFolder,
     SIGDN_NORMALDISPLAY,
 };
-use windows::core::{HSTRING, Result, RuntimeType};
+use windows::core::{HSTRING, Param, Result, RuntimeType};
 
 use refined_windows_core::media::{Artwork, MediaCommand, NowPlaying, played_in};
 
@@ -485,11 +485,20 @@ fn decode_artwork(properties: &MediaProperties) -> Result<Option<Artwork>> {
 }
 
 pub(crate) fn decode_within(
-    stream: &IRandomAccessStreamWithContentType,
+    stream: impl Param<IRandomAccessStream>,
     side: u32,
 ) -> Result<Option<Artwork>> {
+    decode_with_size(stream, side).map(|(picture, _)| picture)
+}
+
+/// The picture no larger than `side`, and how many pixels it has.
+pub(crate) fn decode_with_size(
+    stream: impl Param<IRandomAccessStream>,
+    side: u32,
+) -> Result<(Option<Artwork>, (u32, u32))> {
     let decoder = BitmapDecoder::CreateAsync(stream)?.join()?;
-    let (width, height) = fit_within(decoder.PixelWidth()?, decoder.PixelHeight()?, side);
+    let whole = (decoder.PixelWidth()?, decoder.PixelHeight()?);
+    let (width, height) = fit_within(whole.0, whole.1, side);
     let transform = BitmapTransform::new()?;
     transform.SetScaledWidth(width)?;
     transform.SetScaledHeight(height)?;
@@ -504,11 +513,8 @@ pub(crate) fn decode_within(
         )?
         .join()?
         .DetachPixelData()?;
-    Ok(Artwork::from_premultiplied_bgra(
-        width,
-        height,
-        Arc::from(&pixels[..]),
-    ))
+    let picture = Artwork::from_premultiplied_bgra(width, height, Arc::from(&pixels[..]));
+    Ok((picture, whole))
 }
 
 fn fit_within(width: u32, height: u32, side: u32) -> (u32, u32) {

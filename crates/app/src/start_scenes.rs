@@ -180,7 +180,12 @@ fn pins_grid(hits: &[HitArea], list: &ListLayout, top: f32) -> TileGrid {
 }
 
 /// The field of a panel that searches what it has. Its hint is its name too.
-fn draw_search_field(column: &mut Column<'_>, field: &TextField, hint: &str, edit: Action) {
+pub(crate) fn draw_search_field(
+    column: &mut Column<'_>,
+    field: &TextField,
+    hint: &str,
+    edit: Action,
+) {
     let palette = column.palette;
     let area = Area::new(column.left, column.y, column.width(), FIELD_HEIGHT);
     column.fill(area, FIELD_HEIGHT / 2.0, palette.ink(FIELD_ALPHA));
