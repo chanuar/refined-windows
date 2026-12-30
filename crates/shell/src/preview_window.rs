@@ -26,6 +26,8 @@ const LIFT: Duration = Duration::from_millis(260);
 const APPEAR: Duration = Duration::from_millis(200);
 const DISAPPEAR: Duration = Duration::from_millis(130);
 const LONGEST_FRAME: Duration = Duration::from_millis(50);
+const PIXELS_AT_REST: f32 = 0.25;
+const OPACITY_AT_REST: f32 = 0.004;
 const RISES_FROM: f32 = 10.0;
 const SINKS_TO: f32 = 6.0;
 const SWAP_IN: Duration = Duration::from_millis(140);
@@ -350,9 +352,9 @@ struct Motion {
 impl Motion {
     const fn new() -> Self {
         Self {
-            center: Spring::at(0.0, SLIDE),
-            lift: Spring::at(0.0, LIFT),
-            visible: Spring::at(0.0, APPEAR),
+            center: Spring::at(0.0, SLIDE, PIXELS_AT_REST),
+            lift: Spring::at(0.0, LIFT, PIXELS_AT_REST),
+            visible: Spring::at(0.0, APPEAR, OPACITY_AT_REST),
             swapping: None,
             stepped: None,
         }

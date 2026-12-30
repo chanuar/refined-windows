@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-const AT_REST: f32 = 0.004;
-
 /// Moves to its target without passing it, and can be sent somewhere else at any moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spring {
@@ -9,15 +7,18 @@ pub struct Spring {
     velocity: f32,
     target: f32,
     response: Duration,
+    at_rest: f32,
 }
 
 impl Spring {
-    pub const fn at(value: f32, response: Duration) -> Self {
+    /// It has arrived once it is `at_rest` or less from its target.
+    pub const fn at(value: f32, response: Duration, at_rest: f32) -> Self {
         Self {
             value,
             velocity: 0.0,
             target: value,
             response,
+            at_rest,
         }
     }
 
@@ -53,7 +54,7 @@ impl Spring {
         self.value = self.target + (distance + pull * seconds) * decay;
         self.velocity = (self.velocity - frequency * pull * seconds) * decay;
         let left = (self.value - self.target).abs();
-        if left > AT_REST || self.velocity.abs() / frequency > AT_REST {
+        if left > self.at_rest || self.velocity.abs() / frequency > self.at_rest {
             return true;
         }
         self.jump(self.target);
@@ -74,7 +75,7 @@ mod tests {
 
     #[test]
     fn it_arrives_without_passing_the_target() {
-        let mut spring = Spring::at(0.0, RESPONSE);
+        let mut spring = Spring::at(0.0, RESPONSE, 0.1);
         spring.aim(500.0);
         let mut last = 0.0;
         let mut frames = 0;
@@ -90,7 +91,7 @@ mod tests {
 
     #[test]
     fn turning_back_halfway_keeps_the_speed_instead_of_jumping() {
-        let mut spring = Spring::at(0.0, RESPONSE);
+        let mut spring = Spring::at(0.0, RESPONSE, 0.1);
         spring.aim(500.0);
         for _ in 0..10 {
             spring.step(FRAME);
@@ -109,7 +110,7 @@ mod tests {
 
     #[test]
     fn slow_and_fast_frames_follow_the_same_path() {
-        let mut smooth = Spring::at(0.0, RESPONSE);
+        let mut smooth = Spring::at(0.0, RESPONSE, 0.1);
         let mut slow = smooth;
         smooth.aim(100.0);
         slow.aim(100.0);

@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::Graphics::Gdi::{DKGRAY_BRUSH, GetStockObject, HBRUSH};
@@ -18,6 +20,7 @@ const CLASS_NAME: PCWSTR = w!("RefinedWindows.Picture");
 /// a thumbnail inside another window cannot have. The pointer goes through it.
 pub(crate) struct PictureWindow {
     hwnd: HWND,
+    opacity: Cell<Option<u8>>,
 }
 
 impl PictureWindow {
@@ -55,7 +58,10 @@ impl PictureWindow {
                 None,
             )
         }?;
-        let window = Self { hwnd };
+        let window = Self {
+            hwnd,
+            opacity: Cell::new(None),
+        };
         set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND)?;
         window.set_opacity(0.0);
         Ok(window)
@@ -66,10 +72,13 @@ impl PictureWindow {
     }
 
     pub(crate) fn set_opacity(&self, opacity: f32) {
+        let opacity = opacity_byte(opacity);
+        if self.opacity.replace(Some(opacity)) == Some(opacity) {
+            return;
+        }
         // SAFETY: `hwnd` is a layered window owned by this thread.
-        let _set = unsafe {
-            SetLayeredWindowAttributes(self.hwnd, COLORREF(0), opacity_byte(opacity), LWA_ALPHA)
-        };
+        let _set =
+            unsafe { SetLayeredWindowAttributes(self.hwnd, COLORREF(0), opacity, LWA_ALPHA) };
     }
 }
 
