@@ -92,7 +92,7 @@ impl PointerLight {
         match &self.rim {
             Rim::Edges { top, bottom } => {
                 let line = Vector2::new(size.x, thickness);
-                top.place(compositor, &self.glow, line, 0.0, reach)?;
+                top.place(compositor, &self.glow, line, thickness, reach)?;
                 bottom.place(compositor, &self.glow, line, size.y - thickness, reach)
             }
             Rim::Outline(outline) => outline.resize(glass, &self.glow, size, thickness, reach),
@@ -192,12 +192,12 @@ impl Outline {
         thickness: f32,
         reach: f32,
     ) -> Result<()> {
-        let inset = thickness / 2.0;
+        let inset = thickness * 1.5;
         let corner = (size.y / 2.0 - inset).max(0.0);
         self.visual.SetSize(size)?;
         self.geometry.SetOffset(Vector2::new(inset, inset))?;
         self.geometry
-            .SetSize(Vector2::new(size.x - thickness, size.y - thickness))?;
+            .SetSize(Vector2::new(size.x - inset * 2.0, size.y - inset * 2.0))?;
         self.geometry
             .SetCornerRadius(Vector2::new(corner, corner))?;
         self.shape.SetStrokeThickness(thickness)?;

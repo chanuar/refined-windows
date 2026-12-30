@@ -1,3 +1,4 @@
+use refined_windows_core::corners;
 use refined_windows_core::scene::{Action, Area, HitArea, Point, Size, Weight};
 
 use crate::language::Locale;
@@ -9,7 +10,7 @@ use crate::theme::style;
 const MENU_WIDTH: f32 = 220.0;
 pub(crate) const MENU_PADDING: f32 = 5.0;
 const MENU_ROW: f32 = 33.0;
-const MENU_RADIUS: f32 = 12.0;
+const MENU_RADIUS: f32 = corners::CARD;
 const MENU_TEXT_INSET: f32 = 10.0;
 const MENU_GLYPH: f32 = 16.0;
 const MENU_EDGE: f32 = 12.0;

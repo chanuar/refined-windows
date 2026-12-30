@@ -1,4 +1,5 @@
 use refined_windows_core::accessibility::Label;
+use refined_windows_core::corners;
 use refined_windows_core::dock::DockCommand;
 use refined_windows_core::scene::{Action, Area, HitArea, Scene, Shape, TextMetrics, Weight};
 use refined_windows_core::slider::Level;
@@ -25,7 +26,7 @@ const APP_ICON_SIZE: f32 = 24.0;
 const APP_NAME_HEIGHT: f32 = 20.0;
 const PERCENT_WIDTH: f32 = 64.0;
 const MOST_APPS: usize = 6;
-const LIST_RADIUS: f32 = 6.0;
+const LIST_RADIUS: f32 = corners::ROW;
 const LIST_FILL_ALPHA: u8 = 20;
 const ARROW_SIZE: f32 = 16.0;
 const OPENS_UPWARDS: char = '\u{E70E}';

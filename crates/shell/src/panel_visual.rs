@@ -19,12 +19,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface, Result};
 
+use refined_windows_core::corners;
 use refined_windows_core::grid_drag::{GridDrag, TileGrid};
 use refined_windows_core::scene::{Area, Marks, Point, Scene, Shape, Size, Wave};
 use refined_windows_core::scene_change::{CommonEnds, Turn};
 use refined_windows_core::scroll::ScrollList;
 
 use crate::appearance::Look;
+use crate::border::{draw_border, outline};
 use crate::glass::{Glass, STANDARD_DPI, draw_on, filling_sprite, new_surface, to_f32_dpi};
 use crate::motion::{Glide, span};
 use crate::paint::Painter;
@@ -34,7 +36,6 @@ use crate::panel_turn::{Ends, Picture, TURN, turn_between};
 use crate::panel_wave::wave;
 
 pub(crate) const MARGIN_DIPS: f32 = 56.0;
-const HOVER_RADIUS_DIPS: f32 = 10.0;
 const FOCUS_STROKE_DIPS: f32 = 2.0;
 const SHADOW_BLUR_DIPS: f32 = 40.0;
 const SHADOW_OFFSET_DIPS: f32 = 14.0;
@@ -262,12 +263,12 @@ impl PanelVisual {
         self.border.Resize(pixels_of(Vector2::new(side, side)))?;
         self.border_brush.SetInsets(inset)?;
         draw_on(&self.border, to_f32_dpi(dpi), |context| {
-            outline(
+            draw_border(
                 context,
                 Area::new(0.0, 0.0, side / scale, side / scale),
                 self.corner_dips,
                 scale.round().max(1.0) / scale,
-                glass.chrome().border,
+                &glass.chrome().border,
             )
         })
     }
@@ -441,7 +442,7 @@ impl PanelVisual {
             if let Some(area) = marked.hovered {
                 let lit = scene.highlight(area);
                 paint(lit.below)?;
-                let radius = lit.radius.unwrap_or(HOVER_RADIUS_DIPS);
+                let radius = lit.radius.unwrap_or(corners::ROW);
                 fill_area(context, area, radius, glass.chrome().hover)?;
                 paint(lit.above)?;
             } else {
@@ -552,7 +553,7 @@ fn bar_of(list: &ScrollList, is_wide: bool) -> Shape {
 
 fn outline_focus(context: &ID2D1DeviceContext, glass: &Glass, area: Area) -> Result<()> {
     let color = glass.chrome().focus;
-    outline(context, area, HOVER_RADIUS_DIPS, FOCUS_STROKE_DIPS, color)
+    outline(context, area, corners::ROW, FOCUS_STROKE_DIPS, color)
 }
 
 pub(crate) fn scale_of(dpi: u32) -> f32 {
@@ -646,31 +647,6 @@ fn fill_area(
     let brush = unsafe { context.CreateSolidColorBrush(&raw const color, None) }?;
     // SAFETY: `context` is drawing and `rounded` outlives the call.
     unsafe { context.FillRoundedRectangle(&raw const rounded, &brush) };
-    Ok(())
-}
-
-fn outline(
-    context: &ID2D1DeviceContext,
-    area: Area,
-    radius: f32,
-    stroke: f32,
-    color: D2D1_COLOR_F,
-) -> Result<()> {
-    let inset = stroke / 2.0;
-    let rounded = D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F {
-            left: area.left + inset,
-            top: area.top + inset,
-            right: area.left + area.width - inset,
-            bottom: area.top + area.height - inset,
-        },
-        radiusX: radius - inset,
-        radiusY: radius - inset,
-    };
-    // SAFETY: `context` is drawing and the color is a local that outlives the call.
-    let brush = unsafe { context.CreateSolidColorBrush(&raw const color, None) }?;
-    // SAFETY: `context` is drawing and `rounded` outlives the call.
-    unsafe { context.DrawRoundedRectangle(&raw const rounded, &brush, stroke, None) };
     Ok(())
 }
 

@@ -2,6 +2,7 @@ mod accessibility;
 mod appearance;
 mod autohide;
 mod band_window;
+mod border;
 mod card_windows;
 mod chrome;
 mod clipboard;

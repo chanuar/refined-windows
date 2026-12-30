@@ -1,4 +1,5 @@
 use refined_windows_core::clipboard::{ClipboardCommand, PANEL_HEIGHT, TextKind, without_scheme};
+use refined_windows_core::corners;
 use refined_windows_core::media::Artwork;
 use refined_windows_core::scene::{
     Action, Area, Color, HitArea, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
@@ -31,7 +32,7 @@ const LIST_PADDING: f32 = 6.0;
 const ROW_INSET: f32 = 6.0;
 const ROW_HEIGHT: f32 = 38.0;
 const ROW_PADDING: f32 = 7.0;
-const ROW_RADIUS: f32 = 10.0;
+const ROW_RADIUS: f32 = corners::ROW;
 const ROW_GAP: f32 = 10.0;
 const SELECTED_ALPHA: u8 = 34;
 const KIND_WIDTH: f32 = 22.0;
