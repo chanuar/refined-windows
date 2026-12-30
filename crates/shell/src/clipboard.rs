@@ -10,13 +10,15 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::{CF_DIBV5, CF_UNICODETEXT};
 use windows::core::{Error, Result, w};
 
 const TRIES: u32 = 10;
 const BETWEEN_TRIES: Duration = Duration::from_millis(20);
 const BETWEEN_LOOKS: Duration = Duration::from_millis(4);
-const NO: [u16; 2] = [0, 0];
+const FREE_FOR: Duration = Duration::from_millis(40);
+const LONGEST_BUSY: Duration = Duration::from_millis(600);
+const NO: [u8; 4] = [0; 4];
 
 /// The clipboard while this thread has it. Only one program can at a time.
 struct OpenedClipboard;
@@ -97,10 +99,35 @@ fn text_as(format: u32) -> Option<String> {
     Some(text)
 }
 
-/// Leaves only the text, for the next paste. It does not go to the clipboard history nor to other
-/// devices.
+/// The same thing in every form a program may want.
+#[derive(Clone, Copy, Default)]
+pub struct ClipboardContent<'a> {
+    pub text: Option<&'a str>,
+    /// With the header that Windows gives it.
+    pub html: Option<&'a str>,
+    pub rtf: Option<&'a str>,
+    pub picture: Option<ClipboardPicture<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct ClipboardPicture<'a> {
+    pub png: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+    /// Straight BGRA, from the first line to the last one.
+    pub pixels: &'a [u8],
+}
+
 pub fn write_plain_text(text: &str) -> Result<()> {
-    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    write_to_clipboard(&ClipboardContent {
+        text: Some(text),
+        ..ClipboardContent::default()
+    })
+}
+
+/// Leaves it for the next paste. It does not go to the clipboard history nor to other devices.
+pub fn write_to_clipboard(content: &ClipboardContent<'_>) -> Result<()> {
+    let forms = forms_of(content);
     // SAFETY: the name is a static string.
     let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
     // SAFETY: the name is a static string.
@@ -110,7 +137,75 @@ pub fn write_plain_text(text: &str) -> Result<()> {
     unsafe { EmptyClipboard() }?;
     put(history, &NO)?;
     put(other_devices, &NO)?;
-    put(u32::from(CF_UNICODETEXT.0), &text)
+    forms
+        .iter()
+        .try_for_each(|(format, data)| put(*format, data))
+}
+
+/// Programs take the first one they understand, so the most complete ones go first.
+fn forms_of(content: &ClipboardContent<'_>) -> Vec<(u32, Vec<u8>)> {
+    let ended = |text: &str| text.bytes().chain([0]).collect();
+    let mut forms = Vec::new();
+    if let Some(html) = content.html {
+        // SAFETY: the name is a static string.
+        let format = unsafe { RegisterClipboardFormatW(w!("HTML Format")) };
+        forms.push((format, ended(html)));
+    }
+    if let Some(rtf) = content.rtf {
+        // SAFETY: the name is a static string.
+        let format = unsafe { RegisterClipboardFormatW(w!("Rich Text Format")) };
+        forms.push((format, ended(rtf)));
+    }
+    if let Some(text) = content.text {
+        let units = text.encode_utf16().chain([0]);
+        let data = units.flat_map(u16::to_ne_bytes).collect();
+        forms.push((u32::from(CF_UNICODETEXT.0), data));
+    }
+    if let Some(picture) = &content.picture {
+        // SAFETY: the name is a static string.
+        let format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+        forms.push((format, picture.png.to_vec()));
+        forms.push((u32::from(CF_DIBV5.0), device_independent(picture)));
+    }
+    forms
+}
+
+/// A `BITMAPV5HEADER` and the lines of the picture, from the last one to the first.
+fn device_independent(picture: &ClipboardPicture<'_>) -> Vec<u8> {
+    const HEADER_SIZE: u32 = 124;
+    const ONE_PLANE_OF_32_BITS: u32 = 1 | (32 << 16);
+    const WITH_MASKS: u32 = 3;
+    const MASKS: [u32; 4] = [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000];
+    const SRGB: u32 = 0x7352_4742;
+    const FOR_PICTURES: u32 = 4;
+    let size = u32::try_from(picture.pixels.len()).unwrap_or_default();
+    let start = [
+        HEADER_SIZE,
+        picture.width,
+        picture.height,
+        ONE_PLANE_OF_32_BITS,
+        WITH_MASKS,
+        size,
+        0,
+        0,
+        0,
+        0,
+    ];
+    let ends_and_gamma = [0; 12];
+    let end = [FOR_PICTURES, 0, 0, 0];
+    let header = start
+        .into_iter()
+        .chain(MASKS)
+        .chain([SRGB])
+        .chain(ends_and_gamma)
+        .chain(end);
+    let mut data: Vec<u8> = header.flat_map(u32::to_le_bytes).collect();
+    let line = usize::try_from(picture.width).unwrap_or_default().max(1) * 4;
+    data.reserve(picture.pixels.len());
+    for line in picture.pixels.chunks(line).rev() {
+        data.extend_from_slice(line);
+    }
+    data
 }
 
 /// Runs something that asks Windows to change the clipboard, which it does a little later. Tells
@@ -134,16 +229,38 @@ pub fn changes_clipboard(
     Ok(false)
 }
 
+/// Other programs look at each thing that is copied, and until they are done nobody can paste it.
+/// It takes them longer with a picture.
+pub fn wait_until_clipboard_is_free() {
+    let is_free = || OpenedClipboard::open().is_ok();
+    stays(is_free, FREE_FOR, LONGEST_BUSY);
+}
+
+/// Waits until something has been so for a while. Tells whether it came to be.
+fn stays(is_so: impl Fn() -> bool, long_enough: Duration, longest: Duration) -> bool {
+    let started = Instant::now();
+    let mut since = started;
+    while started.elapsed() < longest {
+        if !is_so() {
+            since = Instant::now();
+        } else if since.elapsed() >= long_enough {
+            return true;
+        }
+        thread::sleep(BETWEEN_LOOKS);
+    }
+    false
+}
+
 fn version() -> u32 {
     // SAFETY: GetClipboardSequenceNumber has no preconditions.
     unsafe { GetClipboardSequenceNumber() }
 }
 
 /// This thread must have the clipboard open.
-fn put(format: u32, units: &[u16]) -> Result<()> {
+fn put(format: u32, data: &[u8]) -> Result<()> {
     // SAFETY: GlobalAlloc only takes a size, in bytes.
-    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, size_of_val(units)) }?;
-    let given = fill(memory, units).and_then(|()| {
+    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, data.len()) }?;
+    let given = fill(memory, data).and_then(|()| {
         // SAFETY: the clipboard is open and `memory` is a movable block, which it owns from now on.
         unsafe { SetClipboardData(format, Some(HANDLE(memory.0))) }
     });
@@ -154,15 +271,64 @@ fn put(format: u32, units: &[u16]) -> Result<()> {
     given.map(drop)
 }
 
-fn fill(memory: HGLOBAL, units: &[u16]) -> Result<()> {
+fn fill(memory: HGLOBAL, data: &[u8]) -> Result<()> {
     // SAFETY: `memory` is a live block that nothing else knows yet; it is unlocked below.
-    let start = unsafe { GlobalLock(memory) }.cast::<u16>();
+    let start = unsafe { GlobalLock(memory) }.cast::<u8>();
     if start.is_null() {
         return Err(Error::from_thread());
     }
-    // SAFETY: the block is locked and was allocated with the size of `units`.
-    unsafe { start.copy_from_nonoverlapping(units.as_ptr(), units.len()) };
+    // SAFETY: the block is locked and was allocated with the size of `data`.
+    unsafe { start.copy_from_nonoverlapping(data.as_ptr(), data.len()) };
     // SAFETY: pairs with the successful GlobalLock above.
     let _unlocked = unsafe { GlobalUnlock(memory) };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn it_waits_until_nobody_has_the_clipboard_for_a_while() {
+        let looks = Cell::new(0);
+        let busy_at_the_third = || {
+            looks.set(looks.get() + 1);
+            looks.get() != 3
+        };
+        let while_long = Duration::from_millis(20);
+        assert!(stays(busy_at_the_third, while_long, LONGEST_BUSY));
+        assert!(looks.get() > 3);
+        assert!(!stays(|| false, while_long, while_long * 2));
+    }
+
+    #[test]
+    fn a_picture_goes_with_its_header_and_its_lines_upside_down() {
+        let pixels = [[1, 2, 3, 255], [4, 5, 6, 128]].concat();
+        let data = device_independent(&ClipboardPicture {
+            png: &[],
+            width: 1,
+            height: 2,
+            pixels: &pixels,
+        });
+        let number = |at: usize| u32::from_le_bytes([0, 1, 2, 3].map(|byte| data[at + byte]));
+        assert_eq!([number(0), number(4), number(8)], [124, 1, 2]);
+        assert_eq!([data[12], data[14]], [1, 32]);
+        assert_eq!([number(16), number(20)], [3, 8]);
+        assert_eq!(number(52), 0xFF00_0000);
+        assert_eq!(data[124..], [4, 5, 6, 128, 1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn the_most_complete_form_goes_first_and_every_text_ends() {
+        let forms = forms_of(&ClipboardContent {
+            text: Some("a"),
+            html: Some("<b>a</b>"),
+            ..ClipboardContent::default()
+        });
+        assert_eq!(forms.len(), 2);
+        assert_eq!(forms[0].1, b"<b>a</b>\0");
+        assert_eq!(forms[1], (u32::from(CF_UNICODETEXT.0), vec![97, 0, 0, 0]));
+    }
 }
