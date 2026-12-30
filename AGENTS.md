@@ -88,7 +88,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 
 - Pills hide while a fullscreen window (exclusive or borderless) covers their monitor, stay visible otherwise, and never take keyboard focus.
 - A pill whose content changes without changing its size is only drawn again where it is. The whole bar is laid out when a size changes, when Windows tells about a change, and every 10 seconds.
-- In a panel, the light of the pointer is painted over the boxes behind a row and under its text (`Scene::highlight`), so a menu or a button with its own background lights up too.
+- In a panel, the light of the pointer is painted over the boxes behind a row and under its text (`Scene::highlight`), so a menu or a button with its own background lights up too. A scene that shows it in its own way (`Scene::lights_itself`), like the clipboard history, gets no light.
 - Hidden pills draw nothing and sample nothing. Report memory and CPU numbers when a change could affect them.
 - While the main bar is out of sight (a fullscreen window, autohide or the display off), what starts a program or asks another process waits longer: the limits, GitHub, GitLab, the tray icons and the unread counts. They catch up as soon as the bar is back.
 - The previews of the dock are loose windows: one draws the titles and takes the pointer, and each picture has its own (`PictureWindow`), because Windows only rounds the corners of a thumbnail and gives it a shadow when it fills a window. They move in one `DeferWindowPos` for each frame of the screen, only while something moves.
@@ -126,15 +126,17 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 
 ## Contracts: clipboard history
 
-- The list is the one Windows keeps. It is read when the panel opens, on its own thread, and forgotten when the panel closes. Nothing copied is written or logged, and a test that uses the real clipboard never prints what is in it.
+- The list is the one Windows keeps. It is read when the panel opens, on its own thread, and forgotten when the panel closes, except for what the user pins. Nothing copied is written or logged, and a test that uses the real clipboard never prints what is in it.
 - Windows only gives the history to a thread with a single-threaded apartment. That thread lives as long as the panel, or until the chosen item is in the clipboard.
-- `SetHistoryItemAsContent` answers before the clipboard changes and does nothing for the item that Windows put last. `Reader::put_back` deals with both, and pastes only when the clipboard holds the chosen item, which Windows marks with its id (`ClipboardHistoryItemId`). Do not write with `Clipboard::SetContent`: `Flush` never comes back without a message loop.
+- `SetHistoryItemAsContent` answers before the clipboard changes and does nothing for the item that Windows put last. `Reader::put_back` deals with both, and pastes only when the clipboard holds the chosen item, which Windows marks with its id (`ClipboardHistoryItemId`). After any copy it waits until no other program has the clipboard open (`wait_until_clipboard_is_free`): Windows looks at a new picture for some milliseconds, and a `Ctrl+V` in that time does nothing. Do not write with `Clipboard::SetContent`: `Flush` never comes back without a message loop.
 - `Ctrl+V` is only pressed once the program from before has the keyboard again and no modifier is held, within 2 seconds. With an administrator program Windows ignores it and the item stays copied. The program from before is only remembered from one panel to the next that takes its place, and opening a panel forgets a paste that still waits.
 - Pasting without format leaves only the text, marked so that it does not enter the history again.
 - With its shortcut it opens next to the text cursor, below the line or above it when it does not fit, and keeps that place until it closes. The program in front is asked on a thread of its own (`text_caret.rs`) and has 150 ms; then the panel opens next to the pointer. Programs made with Chromium are never asked through UI Automation, because that turns on their whole accessibility.
 - What changes in a row under the pointer or the keyboard, like its cross, is a `Shape::Reacting`, so the shell draws it without asking for a new scene.
 - **Delete all** asks first. Deleting one item does not.
-- An app cannot pin an item nor tell which ones are pinned. **Delete all** keeps the pinned ones because Windows does.
+- An app cannot pin an item in Windows nor tell which ones are pinned there. **Delete all** keeps those because Windows does.
+- The pins of the panel are the app's own copies (`KeptCopy`), only in memory and gone when the app ends: 25 at most and 32 MB together, and the oldest ones leave first. While Windows still has the item, it is the one pasted. The copy is only used afterwards, marked so that it does not enter the history.
+- The preview takes the place of the list in a window of its own, one fading under the other. A picture is read at full size only for it, and forgotten when it closes.
 
 ## Contracts: notifications
 

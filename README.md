@@ -60,7 +60,7 @@ It replaces the Windows taskbar with a centered dock of pinned apps and open win
 
 - **Start**: opens with the Windows key or its button. It has the pinned apps, all the installed ones, recent files and a search of apps and files. Just type to search, and right click an app to pin it, open its folder or uninstall it from Windows. Drag a pinned app to move it. The pinned apps are copied once from the Start menu of Windows and kept apart after that. `Ctrl+Esc` still opens the Start menu of Windows, and a switch in the settings gives it the Windows key back.
 - **Clock**: click it for the notifications and the calendar. The wheel or the arrows change the month, and a click on the date folds the calendar. The moon turns do not disturb of Windows on and off. Turn on **Count notifications next to the clock**, in the settings or in that panel, to read, open or delete your notifications, grouped by app, and to see how many there are. Opening one opens its app: Windows does not tell other programs which conversation it came from, nor its buttons or pictures. `Win+N` still opens the panel of Windows.
-- **Clipboard history**: `Win+Alt+V` shows the texts and images you copied last, next to the text cursor, or next to the mouse in the apps that do not tell where their cursor is. Type to search the texts, and press `Enter` or click one to paste it in the app you were using. `Shift+Enter` pastes it without format, and the cross deletes it. Right click an item for the same options. The list is the one Windows keeps: up to 25 items, emptied when the PC restarts except for the pinned ones. `Win+V` still opens the one of Windows, which is where you pin. In an app that runs as administrator the item stays copied and you paste it with `Ctrl+V`.
+- **Clipboard history**: `Win+Alt+V` shows the texts and images you copied last, next to the text cursor, or next to the mouse in the apps that do not tell where their cursor is. Type to search the texts, and press `Enter` or click one to paste it in the app you were using. `Shift+Enter` pastes it without format, and the cross deletes it. The views show everything, only images, only links or what you pinned. Pin what you are going to paste many times: it stays until the app closes, even when Windows no longer has it, up to 25 items and 32 MB. `Space` shows the selected item in large, to read a long text or see an image before pasting it. Right click an item for the same options. The list is the one Windows keeps: up to 25 items, emptied when the PC restarts except for the ones pinned in `Win+V`, which still opens the one of Windows. In an app that runs as administrator the item stays copied and you paste it with `Ctrl+V`.
 
 When Windows has an update waiting, the power menu does not offer to update and shut down. Press `Ctrl+Esc` and use the Start menu of Windows for that.
 
@@ -77,6 +77,9 @@ When Windows has an update waiting, the power menu does not offer to update and 
 | `Shift+F10` | Opens the menu of a tray icon or of an app in the Start menu |
 | `Alt+Shift+arrows` | Move the selected pinned app of the Start menu |
 | `Shift+Enter` | Pastes the selected item of the clipboard history without format |
+| `Space` | Shows the selected item of the clipboard history in large, and goes back to the list. While you search, it writes a space. |
+| `Ctrl+Tab` | Goes to the next view of the clipboard history, and `Ctrl+Shift+Tab` to the previous one |
+| `Ctrl+P` | Pins or unpins the selected item of the clipboard history |
 | `Esc` | Closes the panel |
 
 The taskbar and its panels can be read with Narrator and other screen readers. They follow the contrast themes of Windows, and the panels and alerts grow with its text size. The bar itself keeps its height.
@@ -98,7 +101,7 @@ Refined Windows itself only talks to the GitHub API; the GitLab, Codex and Claud
 What the panels show stays on your PC:
 
 - **Notifications** are read from Windows, kept in memory only and never saved.
-- **Clipboard history** is read from Windows while its panel is open and forgotten when it closes. It is never saved. What a password manager marks as private is not in it, but a password copied from a note is, as in the panel of Windows.
+- **Clipboard history** is read from Windows while its panel is open and forgotten when it closes. What you pin in it stays in memory until the app closes. None of it is ever saved. What a password manager marks as private is not in it, but a password copied from a note is, as in the panel of Windows.
 - **Search** asks the index of Windows, so it finds what Windows has indexed. The results come from your PC only, and what you type is not saved. To hide the recent files, turn off **Recent files in the Start menu** in the settings.
 - **Nearby networks** are listed by Windows only to apps with location access. The list is read while it is on screen and is not saved. The password of a network goes to Windows, which saves it only if the network accepts it.
 - **New versions** are looked for in the releases of this repository when the app starts and every 6 hours. The request goes to GitHub without your account and says only which version you have. The app tells you once and never installs anything by itself. To stop it, turn off **Tell me when there is a new version** in the settings; **Check now** still works.
