@@ -100,6 +100,15 @@ impl Page {
     }
 }
 
+fn fix_to_end(frame: &ContainerVisual, hangs: Hangs) -> Result<()> {
+    let end = match hangs {
+        Hangs::OnItsBottom => 1.0,
+        Hangs::FromItsTop => 0.0,
+    };
+    frame.SetRelativeOffsetAdjustment(Vector3::new(0.0, end, 0.0))?;
+    frame.SetAnchorPoint(Vector2::new(0.0, end))
+}
+
 pub(crate) struct PanelVisual {
     _target: DesktopWindowTarget,
     root: ContainerVisual,
@@ -138,10 +147,7 @@ impl PanelVisual {
         target.SetRoot(&root)?;
         root.Children()?.InsertAtTop(&moving)?;
         let frame = compositor.CreateContainerVisual()?;
-        if hangs == Hangs::OnItsBottom {
-            frame.SetRelativeOffsetAdjustment(Vector3::new(0.0, 1.0, 0.0))?;
-            frame.SetAnchorPoint(Vector2::new(0.0, 1.0))?;
-        }
+        fix_to_end(&frame, hangs)?;
         moving.Children()?.InsertAtTop(&frame)?;
 
         let mask = new_surface(&glass.graphics)?;
@@ -214,17 +220,30 @@ impl PanelVisual {
 
     pub(crate) fn fit(&mut self, size: Size, dpi: u32) -> Result<()> {
         self.settle()?;
-        let scale = scale_of(dpi);
-        let size = pixel_size(size, scale);
-        let margin = (MARGIN_DIPS * scale).round();
+        let size = pixel_size(size, scale_of(dpi));
+        self.leave_margin(dpi)?;
+        self.frame.StopAnimation(&HEIGHT.into())?;
+        self.frame.SetSize(size)?;
+        self.dress(size, dpi)
+    }
+
+    fn leave_margin(&self, dpi: u32) -> Result<()> {
+        let margin = (MARGIN_DIPS * scale_of(dpi)).round();
         let inwards = match self.hangs {
             Hangs::OnItsBottom => -margin,
             Hangs::FromItsTop => margin,
         };
-        self.frame.SetOffset(Vector3::new(margin, inwards, 0.0))?;
-        self.frame.StopAnimation(&HEIGHT.into())?;
-        self.frame.SetSize(size)?;
-        self.dress(size, dpi)
+        self.frame.SetOffset(Vector3::new(margin, inwards, 0.0))
+    }
+
+    pub(crate) fn hang(&mut self, hangs: Hangs, dpi: u32) -> Result<()> {
+        if self.hangs == hangs {
+            return Ok(());
+        }
+        self.settle()?;
+        self.hangs = hangs;
+        fix_to_end(&self.frame, hangs)?;
+        self.leave_margin(dpi)
     }
 
     fn dress(&self, size: Vector2, dpi: u32) -> Result<()> {
