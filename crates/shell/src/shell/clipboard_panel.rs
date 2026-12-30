@@ -28,7 +28,7 @@ const KEEP_ALL: Action = Action::Clipboard(ClipboardCommand::KeepAll);
 
 #[derive(Default)]
 pub(super) struct ClipboardState {
-    /// Where it opened. It stays there until it closes.
+    /// Where it opened, or where the user left it. It stays there until it closes.
     anchor: Option<Anchor>,
     caret: Option<Receiver<Option<Rect>>>,
     pasting: Option<Pasting>,
@@ -38,6 +38,12 @@ pub(super) struct ClipboardState {
 struct Pasting {
     into: HWND,
     asked_at: Instant,
+}
+
+impl ClipboardState {
+    pub(super) const fn leave_at(&mut self, anchor: Option<Anchor>) {
+        self.anchor = anchor;
+    }
 }
 
 impl State {

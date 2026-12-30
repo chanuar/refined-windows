@@ -215,6 +215,31 @@ pub enum Side {
 pub struct BesideText {
     pub side: Side,
     pub room: i32,
+    /// The part of the screen it never leaves.
+    pub free: Rect,
+}
+
+impl BesideText {
+    pub fn top_of(&self, height: i32) -> i32 {
+        let top = match self.side {
+            Side::Above(bottom) => bottom - height,
+            Side::Below(top) => top,
+        };
+        top.min(self.free.bottom - height).max(self.free.top)
+    }
+
+    /// Where the user leaves it, away from any line. Its upper edge stays there.
+    pub fn left_at(top: i32, height: i32, free: Rect) -> Self {
+        let wanted = Self {
+            side: Side::Below(top),
+            room: free.height(),
+            free,
+        };
+        Self {
+            side: Side::Below(wanted.top_of(height)),
+            ..wanted
+        }
+    }
 }
 
 /// Below the line when the panel fits there, or else above it. Without room on either side it takes
@@ -225,10 +250,12 @@ pub fn beside_text(line: Rect, free: Rect, gap: i32, height: i32) -> BesideText 
     let above = BesideText {
         side: Side::Above(lower_edge),
         room: lower_edge - free.top,
+        free,
     };
     let below = BesideText {
         side: Side::Below(upper_edge),
         room: free.bottom - upper_edge,
+        free,
     };
     if below.room >= height || (above.room < height && below.room >= above.room) {
         below
@@ -316,10 +343,24 @@ mod tests {
             BesideText {
                 side: Side::Above(294),
                 room: 284,
+                free: low,
             }
         );
         let out_of_sight = beside_text(line_at(2000), FREE, 6, 392);
         assert_eq!(out_of_sight.side, Side::Above(FREE.bottom));
+    }
+
+    #[test]
+    fn a_moved_panel_stays_on_the_screen_and_keeps_its_upper_edge() {
+        let moved = BesideText::left_at(300, 392, FREE);
+        assert_eq!(moved.side, Side::Below(300));
+        assert_eq!(moved.room, FREE.height());
+        assert_eq!(moved.top_of(200), 300);
+        let too_low = BesideText::left_at(5_000, 392, FREE);
+        assert_eq!(too_low.side, Side::Below(FREE.bottom - 392));
+        assert_eq!(too_low.top_of(500), FREE.bottom - 500);
+        let too_high = BesideText::left_at(-5_000, 392, FREE);
+        assert_eq!(too_high.side, Side::Below(FREE.top));
     }
 
     const BAND_1440P: Rect = Rect {

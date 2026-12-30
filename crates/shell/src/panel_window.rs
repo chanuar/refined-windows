@@ -44,8 +44,8 @@ use crate::pill_window::set_window_attribute;
 use crate::shell::{dips_to_whole, whole_pixels};
 use crate::stacking;
 use crate::win32::{
-    WM_MOUSELEAVE, drag_threshold, has_capture, is_foreground, left_button_down, packed_wheel,
-    register_class, release_capture, room_above, screen_with, track_leave,
+    Screen, WM_MOUSELEAVE, drag_threshold, has_capture, is_foreground, left_button_down,
+    packed_wheel, register_class, release_capture, room_above, screen_with, track_leave,
 };
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
@@ -75,11 +75,7 @@ impl Anchor {
         let screen = screen_with(line.left, line.top)?;
         let scale = scale_of(glass.enlarged_for_reading(screen.dpi).value());
         let pixels = |dips: f32| whole_pixels(dips * scale);
-        let free = Rect {
-            top: screen.work.top + pixels(EDGE_DIPS),
-            bottom: screen.work.bottom - pixels(EDGE_DIPS),
-            ..screen.work
-        };
+        let free = free_part_of(&screen, scale);
         let gap = pixels(GAP_BESIDE_TEXT_DIPS);
         let around = pixels(LEFT_OF_CARET_DIPS);
         Some(Self {
@@ -88,13 +84,41 @@ impl Anchor {
                 right: line.left + around,
                 ..line
             },
-            band: Rect {
-                top: screen.work.bottom.min(screen.whole.bottom - 1),
-                bottom: screen.whole.bottom,
-                ..screen.work
-            },
+            band: band_of(&screen),
             dpi: screen.dpi.value(),
             beside_text: Some(beside_text(line, free, gap, pixels(height))),
+        })
+    }
+
+    /// For a panel of this size that the user holds by `grip`. It goes to the screen of the
+    /// pointer.
+    fn carried(&self, glass: &Glass, size: Size, grip: Point, pointer: (i32, i32)) -> Option<Self> {
+        let screen = screen_with(pointer.0, pointer.1)?;
+        let reading = scale_of(glass.enlarged_for_reading(screen.dpi).value());
+        let free = free_part_of(&screen, reading);
+        let there = Self {
+            band: band_of(&screen),
+            dpi: screen.dpi.value(),
+            beside_text: Some(BesideText::left_at(free.top, 0, free)),
+            ..*self
+        };
+        let scale = scale_of(fitting_dpi(glass, size, &there));
+        let left = left_inside(
+            there.band,
+            pointer.0 - whole_pixels(grip.x * scale),
+            whole_pixels((size.width * scale).ceil()),
+            scale,
+        );
+        let top = pointer.1 - whole_pixels(grip.y * scale);
+        let height = whole_pixels((size.height * scale).ceil());
+        Some(Self {
+            pill: Rect {
+                left,
+                right: left + self.pill.width(),
+                ..self.pill
+            },
+            beside_text: Some(BesideText::left_at(top, height, free)),
+            ..there
         })
     }
 
@@ -166,6 +190,8 @@ enum Held {
     Tile(GridDrag),
     /// It went back to its place, and the button is still down.
     TileGivenBack,
+    /// The whole panel, by this point of it.
+    Panel(Point),
 }
 
 pub(crate) enum TileRelease {
@@ -188,6 +214,8 @@ pub(crate) struct PanelWindow {
     source: i32,
     dpi: u32,
     window_height: i32,
+    /// What is drawn of its window: left, right and bottom.
+    shown_part: Option<(i32, i32, i32)>,
     turn: Option<Turn>,
     pub(crate) content: PanelContent,
 }
@@ -262,6 +290,7 @@ impl PanelWindow {
             source,
             dpi,
             window_height: 0,
+            shown_part: None,
             turn: None,
             content,
         };
@@ -448,8 +477,13 @@ impl PanelWindow {
             }
         } else if self.tile_at(point).is_some() {
             Held::PressedTile(client)
-        } else if let Action::Slide(level) = &self.scene.hit(point)?.action {
+        } else if let Some(hit) = self.scene.hit(point) {
+            let Action::Slide(level) = &hit.action else {
+                return None;
+            };
             Held::Slider(level.clone())
+        } else if self.content == PanelContent::Clipboard && self.has_inside(point) {
+            Held::Panel(point)
         } else {
             return None;
         };
@@ -465,6 +499,25 @@ impl PanelWindow {
             *moved |= action.is_some();
         }
         action
+    }
+
+    /// Where the panel goes while the user holds it.
+    pub(crate) fn carried_to(&self, glass: &Glass, pointer: (i32, i32)) -> Option<Anchor> {
+        let Some(Held::Panel(grip)) = self.held else {
+            return None;
+        };
+        let anchor = self.anchor.carried(glass, self.scene.size, grip, pointer)?;
+        (anchor != self.anchor).then_some(anchor)
+    }
+
+    pub(crate) fn carry(&mut self, glass: &Glass, anchor: &Anchor) -> Result<()> {
+        self.source = anchor.middle();
+        self.visual.hang(anchor.hangs(), self.dpi)?;
+        if fitting_dpi(glass, self.scene.size, anchor) != self.dpi {
+            return self.update(glass, self.scene.clone(), anchor).map(drop);
+        }
+        self.anchor = *anchor;
+        self.place(anchor)
     }
 
     fn tile_at(&self, point: Point) -> Option<GridDrag> {
@@ -546,7 +599,7 @@ impl PanelWindow {
 
     fn moved_to(&self, point: Point) -> Option<Action> {
         match self.held.as_ref()? {
-            Held::PressedTile(_) | Held::Tile(_) | Held::TileGivenBack => None,
+            Held::PressedTile(_) | Held::Tile(_) | Held::TileGivenBack | Held::Panel(_) => None,
             Held::Slider(level) => {
                 let slider = self.scene.slider(level)?;
                 let percent = slider.percent_at(point.x);
@@ -708,14 +761,16 @@ impl PanelWindow {
         if let Some(hit) = self.scene.hit(point) {
             return Click::Action(hit.action.clone());
         }
-        let size = self.scene.size;
-        let inside =
-            point.x >= 0.0 && point.y >= 0.0 && point.x < size.width && point.y < size.height;
-        if inside {
+        if self.has_inside(point) {
             Click::Nothing
         } else {
             Click::Outside
         }
+    }
+
+    fn has_inside(&self, point: Point) -> bool {
+        let size = self.scene.size;
+        point.x >= 0.0 && point.y >= 0.0 && point.x < size.width && point.y < size.height
     }
 
     pub(crate) fn right_click(&self, client: (i32, i32)) -> Option<Action> {
@@ -797,10 +852,14 @@ impl PanelWindow {
         }
     }
 
-    fn keep_inside_band_monitor(&self, rect: Rect, band: Rect) {
+    fn keep_inside_band_monitor(&mut self, rect: Rect, band: Rect) {
         let left = (band.left - rect.left).clamp(0, rect.width());
         let right = (band.right - rect.left).clamp(left, rect.width());
         let bottom = (band.top - rect.top).clamp(0, rect.height());
+        let part = Some((left, right, bottom));
+        if std::mem::replace(&mut self.shown_part, part) == part {
+            return;
+        }
         // SAFETY: CreateRectRgn only allocates a region from plain coordinates.
         let region = unsafe { CreateRectRgn(left, 0, right, bottom) };
         // SAFETY: `hwnd` is a window owned by this thread; on success the system owns `region`.
@@ -852,6 +911,30 @@ pub(crate) fn fitting_dpi(glass: &Glass, size: Size, anchor: &Anchor) -> u32 {
         .value()
 }
 
+fn left_inside(band: Rect, left: i32, width: i32, scale: f32) -> i32 {
+    let edge = whole_pixels(EDGE_DIPS * scale);
+    let furthest = (band.right - edge - width).max(band.left + edge);
+    left.clamp(band.left + edge, furthest)
+}
+
+fn free_part_of(screen: &Screen, scale: f32) -> Rect {
+    let edge = whole_pixels(EDGE_DIPS * scale);
+    Rect {
+        top: screen.work.top + edge,
+        bottom: screen.work.bottom - edge,
+        ..screen.work
+    }
+}
+
+/// Where the taskbar is, or the last line of a screen without one.
+fn band_of(screen: &Screen) -> Rect {
+    Rect {
+        top: screen.work.bottom.min(screen.whole.bottom - 1),
+        bottom: screen.whole.bottom,
+        ..screen.work
+    }
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "panel geometry is a few thousand pixels at most"
@@ -861,12 +944,9 @@ fn window_rect(width: f32, height: f32, anchor: &Anchor, dpi: u32) -> Rect {
     let margin = (MARGIN_DIPS * scale).round() as i32;
     let width = (width * scale).ceil() as i32;
     let height = (height * scale).ceil() as i32;
-    let edge = (EDGE_DIPS * scale).round() as i32;
-    let max_left = (anchor.band.right - edge - width).max(anchor.band.left + edge);
-    let left = anchor.pill.left.clamp(anchor.band.left + edge, max_left);
-    let top = match anchor.beside_text.map(|beside| beside.side) {
-        Some(Side::Below(top)) => top,
-        Some(Side::Above(bottom)) => bottom - height,
+    let left = left_inside(anchor.band, anchor.pill.left, width, scale);
+    let top = match anchor.beside_text {
+        Some(beside) => beside.top_of(height),
         None => anchor.band.top - (GAP_ABOVE_BAND_DIPS * scale).round() as i32 - height,
     };
     Rect {

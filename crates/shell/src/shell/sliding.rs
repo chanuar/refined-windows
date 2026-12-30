@@ -6,7 +6,7 @@ use refined_windows_core::start::StartCommand;
 use super::State;
 use super::dragging::LEFT_THE_WINDOW;
 use crate::panel_window::{Click, PanelWindow, TileRelease};
-use crate::win32::{client_point, wheel_turn};
+use crate::win32::{client_point, pointer_place, wheel_turn};
 
 impl State {
     pub(super) fn hold_slider(&mut self, sender: WPARAM, lparam: LPARAM) {
@@ -29,8 +29,18 @@ impl State {
             return false;
         };
         if lparam != LEFT_THE_WINDOW {
-            if panel.drag_tile(&self.glass, client_point(lparam)).is_err() {
+            let anchor =
+                pointer_place().and_then(|at| panel.carried_to(&self.glass, (at.left, at.top)));
+            let moved = match &anchor {
+                Some(anchor) => panel.carry(&self.glass, anchor),
+                None => panel.drag_tile(&self.glass, client_point(lparam)),
+            };
+            if moved.is_err() {
                 self.close_panel();
+                return true;
+            }
+            if anchor.is_some() {
+                self.clipboard.leave_at(anchor);
                 return true;
             }
             let action = panel.dragged_to(client_point(lparam));
