@@ -53,12 +53,12 @@ use crate::autohide::register_edge_trigger;
 use crate::band_window::BandWindow;
 use crate::card_windows::CardWindows;
 use crate::control::{
-    self, WM_ACCESSIBLE_FOCUS, WM_ACCESSIBLE_PRESS, WM_BAND_CLICK, WM_BAND_MENU, WM_CLOCK_CHANGED,
-    WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_FRAME, WM_OPEN_SETTINGS,
-    WM_PANEL_CAPTURE_LOST, WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE, WM_PANEL_HOVER,
-    WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL, WM_PASTED, WM_PILL_CAPTURE_LOST,
-    WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE, WM_PILL_PRESS, WM_PILL_WHEEL,
-    WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
+    self, WM_ACCESSIBLE_FOCUS, WM_ACCESSIBLE_PRESS, WM_BAND_CLICK, WM_BAND_MENU, WM_CARET_ANSWER,
+    WM_CLOCK_CHANGED, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_FRAME,
+    WM_OPEN_SETTINGS, WM_PANEL_CAPTURE_LOST, WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE,
+    WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL, WM_PASTED,
+    WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
+    WM_PILL_PRESS, WM_PILL_WHEEL, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::deferred;
 use crate::event_hook::EventHook;
@@ -119,6 +119,7 @@ const SPARE_MEMORY_TIMER: usize = 17;
 const SPARE_MEMORY_MS: u32 = 3_000;
 const START_KEY_TIMER: usize = 18;
 const PASTE_TIMER: usize = 19;
+const CARET_TIMER: usize = 20;
 const PANEL_TURN_MS: u32 = 260;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -163,6 +164,7 @@ impl BandClick {
             },
             band: self.band,
             dpi: self.dpi.value(),
+            beside_text: None,
         }
     }
 }
@@ -1043,10 +1045,10 @@ impl State {
     }
 
     fn thread_answered(&mut self, message: u32) {
-        if message == WM_FRAME {
-            self.step_preview();
-        } else {
-            self.text_pasted();
+        match message {
+            WM_FRAME => self.step_preview(),
+            WM_CARET_ANSWER => self.caret_answered(),
+            _ => self.text_pasted(),
         }
     }
 
@@ -1124,7 +1126,7 @@ impl State {
             Action::ShowTray => self.toggle(PanelContent::Tray),
             Action::ShowSound => self.toggle(PanelContent::Sound),
             Action::ShowConnections => self.toggle(PanelContent::Connections),
-            Action::ShowClipboard => self.toggle_clipboard(self.band_click),
+            Action::ShowClipboard => self.toggle_clipboard_at_band_click(),
             Action::Clipboard(command) => self.act_on_clipboard(command),
             Action::SetLevel(..) | Action::StepLevel(..) | Action::Sound(_) => {
                 self.presenter.act(action);
@@ -1271,6 +1273,7 @@ impl State {
             },
             band: placed.band,
             dpi: placed.dpi.value(),
+            beside_text: None,
         })
     }
 
@@ -1531,6 +1534,7 @@ impl State {
             pill: self.status.as_ref()?.shown_rect()?,
             band: band.rect,
             dpi: band.dpi.value(),
+            beside_text: None,
         })
     }
 
@@ -1540,6 +1544,7 @@ impl State {
             pill: self.pills.get(pill)?.shown_rect()?,
             band: band.rect,
             dpi: band.dpi.value(),
+            beside_text: None,
         })
     }
 
@@ -1971,6 +1976,7 @@ fn timer_fired(control: HWND, timer: usize) {
         TRAY_MENU_TIMER => with_state(State::follow_tray_menu),
         START_KEY_TIMER => with_state(State::follow_start_tap),
         PASTE_TIMER => with_state(State::follow_paste),
+        CARET_TIMER => with_state(State::stop_waiting_for_caret),
         FLYOUT_TIMER => with_state(State::follow_closing_flyout),
         _ => {}
     }
@@ -2143,7 +2149,7 @@ extern "system" fn control_proc(
             schedule_relayout(hwnd);
             LRESULT(0)
         }
-        WM_FRAME | WM_PASTED => {
+        WM_FRAME | WM_PASTED | WM_CARET_ANSWER => {
             with_state(|state| state.thread_answered(message));
             LRESULT(0)
         }

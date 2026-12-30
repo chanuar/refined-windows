@@ -41,6 +41,7 @@ mod spare_memory;
 mod stacking;
 mod taskbar;
 mod text;
+mod text_caret;
 mod thumbnails;
 mod tiles;
 mod watched_app;

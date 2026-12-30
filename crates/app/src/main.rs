@@ -37,6 +37,7 @@ mod format;
 mod gitlab_view;
 mod icon_cache;
 mod installed_apps;
+mod item_menu;
 mod joining_scenes;
 mod kernel;
 mod language;

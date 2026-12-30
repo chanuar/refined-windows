@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::Result;
 
 use refined_windows_core::media::Artwork;
-use refined_windows_core::scene::{Area, Color, Point, Scene, Shape, TextStyle};
+use refined_windows_core::scene::{Area, Color, Marks, Point, Scene, Shape, TextStyle};
 
 use crate::text::Text;
 
@@ -33,6 +33,7 @@ pub(crate) struct Painter<'a> {
     round: ID2D1StrokeStyle,
     dashed: ID2D1StrokeStyle,
     text: &'a Text,
+    marks: Marks,
 }
 
 impl<'a> Painter<'a> {
@@ -45,7 +46,12 @@ impl<'a> Painter<'a> {
             factory,
             context,
             text,
+            marks: Marks::default(),
         })
+    }
+
+    pub(crate) fn with_marks(self, marks: Marks) -> Self {
+        Self { marks, ..self }
     }
 
     pub(crate) fn paint(&self, scene: &Scene, origin: Point) -> Result<()> {
@@ -142,6 +148,22 @@ impl<'a> Painter<'a> {
             } => self.image(shift_area(*area, origin), *radius, artwork),
             Shape::Polygon { points, fill } => self.polygon(points, origin, *fill),
             Shape::Clipped { area, shapes } => self.clipped(*area, shapes, origin),
+            Shape::Reacting {
+                row,
+                focused,
+                hovered,
+                still,
+            } => {
+                let is_on_row = |mark: Option<Area>| mark.is_some_and(|area| row.holds(area));
+                let look = if is_on_row(self.marks.focused) {
+                    focused
+                } else if is_on_row(self.marks.hovered) {
+                    hovered
+                } else {
+                    still
+                };
+                self.paint_shapes(look, origin)
+            }
         }
     }
 

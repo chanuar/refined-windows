@@ -53,7 +53,15 @@ impl Action {
                 | ClockPanelCommand::ToggleDoNotDisturb,
             )
             | Self::Notifications(_)
-            | Self::Clipboard(ClipboardCommand::Delete(_) | ClipboardCommand::DeleteAll)
+            | Self::Clipboard(
+                ClipboardCommand::Delete(_)
+                | ClipboardCommand::AskDeleteAll
+                | ClipboardCommand::KeepAll
+                | ClipboardCommand::DeleteAll
+                | ClipboardCommand::ShowMenu(_)
+                | ClipboardCommand::ShowMenuAt(..)
+                | ClipboardCommand::CloseMenu,
+            )
             | Self::Connections(
                 ConnectionsCommand::Toggle(_) | ConnectionsCommand::AnswerPairing { .. },
             )
@@ -158,9 +166,10 @@ fn extent(shape: &Shape) -> (f32, f32) {
             .fold((f32::MAX, f32::MIN), |(top, bottom), point| {
                 (top.min(point.y), bottom.max(point.y))
             }),
-        Shape::Box { area, .. } | Shape::Image { area, .. } | Shape::Clipped { area, .. } => {
-            within(area)
-        }
+        Shape::Box { area, .. }
+        | Shape::Image { area, .. }
+        | Shape::Clipped { area, .. }
+        | Shape::Reacting { row: area, .. } => within(area),
     }
 }
 
@@ -180,6 +189,17 @@ fn take_heights(shape: &mut Shape, heights: &mut Vec<f32>) {
         Shape::Clipped { area, shapes } => {
             take(&mut area.top);
             for shape in shapes {
+                take_heights(shape, heights);
+            }
+        }
+        Shape::Reacting {
+            row,
+            focused,
+            hovered,
+            still,
+        } => {
+            take(&mut row.top);
+            for shape in focused.iter_mut().chain(hovered).chain(still) {
                 take_heights(shape, heights);
             }
         }

@@ -1,9 +1,9 @@
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
-    IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+    IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
@@ -13,12 +13,15 @@ const PREFERRED_FAMILY: PCWSTR = w!("Segoe UI Variable Text");
 const FALLBACK_FAMILY: PCWSTR = w!("Segoe UI");
 const ICONS_FAMILY: PCWSTR = w!("Segoe Fluent Icons");
 const ICONS_FALLBACK_FAMILY: PCWSTR = w!("Segoe MDL2 Assets");
+const CODE_FAMILY: PCWSTR = w!("Cascadia Mono");
+const CODE_FALLBACK_FAMILY: PCWSTR = w!("Consolas");
 const UNBOUNDED: f32 = 100_000.0;
 
 pub(crate) struct Text {
     factory: IDWriteFactory,
     family: PCWSTR,
     icons_family: PCWSTR,
+    code_family: PCWSTR,
 }
 
 pub(crate) struct LaidOutText {
@@ -40,10 +43,16 @@ impl Text {
         } else {
             ICONS_FALLBACK_FAMILY
         };
+        let code_family = if has_family(&factory, CODE_FAMILY)? {
+            CODE_FAMILY
+        } else {
+            CODE_FALLBACK_FAMILY
+        };
         Ok(Self {
             factory,
             family,
             icons_family,
+            code_family,
         })
     }
 
@@ -81,9 +90,10 @@ impl Text {
                 match style.font {
                     Font::Interface => self.family,
                     Font::Icons => self.icons_family,
+                    Font::Code => self.code_family,
                 },
                 None,
-                font_weight(style.weight),
+                font_weight(style),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 style.size,
@@ -119,8 +129,10 @@ impl TextMetrics for Text {
     }
 }
 
-const fn font_weight(weight: Weight) -> DWRITE_FONT_WEIGHT {
-    match weight {
+const fn font_weight(style: TextStyle) -> DWRITE_FONT_WEIGHT {
+    match style.weight {
+        // The strokes of Cascadia Mono are thicker than those of the interface.
+        Weight::Regular if matches!(style.font, Font::Code) => DWRITE_FONT_WEIGHT_SEMI_LIGHT,
         Weight::Regular => DWRITE_FONT_WEIGHT_REGULAR,
         Weight::Semibold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
     }

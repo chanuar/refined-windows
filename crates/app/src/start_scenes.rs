@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use refined_windows_core::grid_drag::{Cell, TileGrid};
 use refined_windows_core::scene::{
-    Action, Area, HitArea, Point, Scene, Shape, TextMetrics, TextStyle, Weight,
+    Action, Area, HitArea, Scene, Shape, Size, TextMetrics, TextStyle, Weight,
 };
 use refined_windows_core::scroll::ListName;
 use refined_windows_core::start::{PowerCommand, StartCommand, StartMenu};
@@ -14,6 +14,7 @@ use crate::app_search::letter_of;
 use crate::card_scenes::wrapped;
 use crate::format;
 use crate::installed_apps::InstalledApp;
+use crate::item_menu::{Menu, MenuItem, MenuSpot, draw_menu};
 use crate::language::Locale;
 use crate::local_time::{LocalDateTime, to_local};
 use crate::panel_rows::{BUTTON_SIZE, ROW_INSET, draw_link, glyph_in, row_area};
@@ -56,16 +57,7 @@ const LIST_BOTTOM: f32 = 10.0;
 const FOOTER_HEIGHT: f32 = 50.0;
 const PERSON_RADIUS: f32 = 15.0;
 const PERSON_GLYPH: f32 = 14.0;
-
-const MENU_WIDTH: f32 = 220.0;
-const MENU_PADDING: f32 = 5.0;
-const MENU_ROW: f32 = 33.0;
-const MENU_RADIUS: f32 = 12.0;
-const MENU_TEXT_INSET: f32 = 10.0;
-const MENU_GLYPH: f32 = 16.0;
-const MENU_EDGE: f32 = 12.0;
-const MENU_SHIFT: f32 = 44.0;
-const MENU_BORDER_ALPHA: u8 = 46;
+const MENU_GAP: f32 = 2.0;
 
 const SEARCH: char = '\u{E721}';
 const PERSON: char = '\u{E77B}';
@@ -137,11 +129,18 @@ pub(crate) fn start_panel(
     column.y = height - FOOTER_HEIGHT;
     draw_footer(&mut column, panel);
     column.y = height;
-    let covered = panel
-        .state
-        .menu
-        .as_ref()
-        .map_or_else(Vec::new, |menu| draw_menu(&mut column, panel, menu, height));
+    let covered = panel.state.menu.as_ref().map_or_else(Vec::new, |menu| {
+        let menu = Menu {
+            items: menu_items(panel, menu),
+            spot: menu_spot(&column, panel.state.menu_at, menu, height),
+            close: Action::Start(StartCommand::CloseMenu),
+        };
+        let size = Size {
+            width: PANEL_WIDTH,
+            height,
+        };
+        draw_menu(&mut column, menu, size, panel.locale)
+    });
     let mut scene = column.into_scene(PANEL_WIDTH, 0.0);
     scene.list = list.scroll;
     scene.grid = grid;
@@ -181,12 +180,7 @@ fn pins_grid(hits: &[HitArea], list: &ListLayout, top: f32) -> TileGrid {
 }
 
 /// The field of a panel that searches what it has. Its hint is its name too.
-pub(crate) fn draw_search_field(
-    column: &mut Column<'_>,
-    field: &TextField,
-    hint: &str,
-    edit: Action,
-) {
+fn draw_search_field(column: &mut Column<'_>, field: &TextField, hint: &str, edit: Action) {
     let palette = column.palette;
     let area = Area::new(column.left, column.y, column.width(), FIELD_HEIGHT);
     column.fill(area, FIELD_HEIGHT / 2.0, palette.ink(FIELD_ALPHA));
@@ -606,12 +600,6 @@ fn draw_footer(column: &mut Column<'_>, panel: &StartPanel<'_>) {
     }
 }
 
-struct MenuItem {
-    text: &'static str,
-    glyph: Option<char>,
-    command: StartCommand,
-}
-
 fn menu_items(panel: &StartPanel<'_>, menu: &StartMenu) -> Vec<MenuItem> {
     match menu {
         StartMenu::App(id) => app_items(panel, id),
@@ -664,7 +652,7 @@ fn app_items(panel: &StartPanel<'_>, id: &str) -> Vec<MenuItem> {
         .map(|(text, command)| MenuItem {
             text,
             glyph: None,
-            command,
+            action: Action::Start(command),
         })
         .collect()
 }
@@ -697,80 +685,21 @@ fn power_items(locale: Locale) -> Vec<MenuItem> {
     .map(|(glyph, text, command)| MenuItem {
         text,
         glyph: Some(glyph),
-        command: StartCommand::Power(command),
+        action: Action::Start(StartCommand::Power(command)),
     })
     .collect()
 }
 
-/// While a menu is open a click on the rest of the panel only closes it. Gives back what it covers.
-fn draw_menu(
-    column: &mut Column<'_>,
-    panel: &StartPanel<'_>,
-    menu: &StartMenu,
-    height: f32,
-) -> Vec<HitArea> {
-    let items = menu_items(panel, menu);
-    let tall =
-        f32::from(u8::try_from(items.len()).unwrap_or(u8::MAX)) * MENU_ROW + MENU_PADDING * 2.0;
-    let corner = menu_corner(column, panel.state.menu_at, menu, tall, height);
-    let covered = std::mem::take(&mut column.hits);
-    column.labels.clear();
-    let palette = column.palette;
-    let area = Area::new(corner.x, corner.y, MENU_WIDTH, tall);
-    let border = Area::new(
-        area.left - 1.0,
-        area.top - 1.0,
-        area.width + 2.0,
-        area.height + 2.0,
-    );
-    column.fill(border, MENU_RADIUS + 1.0, palette.menu);
-    column.fill(border, MENU_RADIUS + 1.0, palette.ink(MENU_BORDER_ALPHA));
-    column.fill(area, MENU_RADIUS, palette.menu);
-    let mut top = area.top + MENU_PADDING;
-    let text_style = style(13.0, Weight::Regular, palette.text());
-    for item in items {
-        let row = Area::new(
-            area.left + MENU_PADDING,
-            top,
-            area.width - MENU_PADDING * 2.0,
-            MENU_ROW,
-        );
-        let mut left = row.left + MENU_TEXT_INSET;
-        if let Some(glyph) = item.glyph {
-            let place = Area::new(left, top, MENU_GLYPH, MENU_ROW);
-            glyph_in(column, glyph, place, palette.text());
-            left += MENU_GLYPH + MENU_TEXT_INSET;
-        }
-        column.y = top + (MENU_ROW - column.measure(item.text, text_style).height) / 2.0;
-        column.text_at(item.text, text_style, left, None);
-        named_hit(
-            column,
-            row,
-            item.text.to_owned(),
-            Action::Start(item.command),
-        );
-        top += MENU_ROW;
-    }
-    named_hit(
-        column,
-        Area::new(0.0, 0.0, PANEL_WIDTH, height),
-        panel
-            .locale
-            .pick("Cerrar el menú", "Close the menu")
-            .to_owned(),
-        Action::Start(StartCommand::CloseMenu),
-    );
-    column.y = height;
-    covered
-}
-
-fn menu_corner(
+/// The buttons are in the footer, so their menu goes above it.
+fn menu_spot(
     column: &Column<'_>,
     at: Option<(i32, i32)>,
     menu: &StartMenu,
-    tall: f32,
     height: f32,
-) -> Point {
+) -> MenuSpot {
+    if let Some(at) = at {
+        return MenuSpot::Pointer(at);
+    }
     let opener = match menu {
         StartMenu::Power => None,
         StartMenu::App(id) => column
@@ -778,34 +707,21 @@ fn menu_corner(
             .iter()
             .find(|hit| hit.action == Action::Start(StartCommand::OpenApp(id.clone()))),
     };
-    let rightmost = PANEL_WIDTH - MENU_WIDTH - MENU_EDGE;
-    let lowest = (height - tall - MENU_EDGE).max(MENU_EDGE);
-    if let Some((x, y)) = at {
-        let dips = |place: i32| f32::from(i16::try_from(place).unwrap_or_default());
-        return Point {
-            x: dips(x).min(rightmost),
-            y: dips(y).clamp(MENU_EDGE, lowest),
-        };
-    }
     opener.map_or(
-        Point {
-            x: rightmost,
-            y: height - FOOTER_HEIGHT - tall - 2.0,
-        },
-        |opener| Point {
-            x: (opener.area.left + MENU_SHIFT).min(rightmost),
-            y: (opener.area.top + opener.area.height / 2.0).clamp(MENU_EDGE, lowest),
-        },
+        MenuSpot::UpFrom(height - FOOTER_HEIGHT - MENU_GAP),
+        |opener| MenuSpot::Over(opener.area),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use refined_windows_core::accessibility::elements;
+    use refined_windows_core::scene::Point;
     use refined_windows_core::scroll::ScrollMove;
     use refined_windows_core::text_field::TextEdit;
 
     use super::*;
+    use crate::item_menu::MENU_PADDING;
     use crate::language::tests::{ENGLISH, SPANISH};
     use crate::pill_scenes::tests::FixedWidthText;
     use crate::recent_files::RecentFile;

@@ -203,6 +203,13 @@ pub(crate) const fn style(size: f32, weight: Weight, color: Color) -> TextStyle 
     }
 }
 
+pub(crate) const fn code_style(size: f32, color: Color) -> TextStyle {
+    TextStyle {
+        font: Font::Code,
+        ..style(size, Weight::Regular, color)
+    }
+}
+
 pub(crate) const fn icon_style(size: f32, color: Color) -> TextStyle {
     TextStyle {
         size,

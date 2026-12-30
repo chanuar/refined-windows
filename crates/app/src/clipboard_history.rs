@@ -3,6 +3,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use refined_windows_core::clipboard::TextKind;
 use refined_windows_core::media::Artwork;
 use refined_windows_core::time::Timestamp;
 use refined_windows_shell::{
@@ -33,6 +34,7 @@ const SECOND_TRY: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CopiedContent {
     Text {
+        kind: TextKind,
         preview: String,
         /// The text as it is searched.
         searched: String,
@@ -46,6 +48,7 @@ impl CopiedContent {
         let text = text.trim();
         let searched: String = text.chars().take(LONGEST_SEARCHED).collect();
         Self::Text {
+            kind: TextKind::of(text),
             preview: text.chars().take(LONGEST_PREVIEW).collect(),
             searched: plain(&searched),
         }

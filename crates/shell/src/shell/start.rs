@@ -6,15 +6,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use refined_windows_core::clipboard::ClipboardCommand;
 use refined_windows_core::focus::{Direction, FocusStep};
 use refined_windows_core::hotkey::Modifiers;
-use refined_windows_core::layout::{Dpi, Rect};
-use refined_windows_core::scene::{Action, Scene, TextMetrics};
+use refined_windows_core::layout::Rect;
+use refined_windows_core::scene::{Action, Scene};
 use refined_windows_core::start::StartCommand;
 
 use super::clipboard_panel::is_item;
 use super::{State, schedule_dock_refresh, whole_pixels};
 use crate::panel_visual::scale_of;
 use crate::panel_window::{Anchor, PanelContent, fitting_dpi, room_for_panels};
-use crate::presenter::Presenter;
 
 const EDIT_SEARCH: Action = Action::Start(StartCommand::EditSearch);
 const EDIT_CLIPBOARD_SEARCH: Action = Action::Clipboard(ClipboardCommand::EditSearch);
@@ -41,25 +40,14 @@ impl State {
 
     pub(super) fn start_parts(&mut self) -> Option<(Anchor, Scene)> {
         let placed = self.dock_spot(self.start.dock)?;
-        let (band, dpi) = (placed.band, placed.dpi);
-        self.parts_in_the_middle(band, dpi, |presenter, metrics, room| {
-            presenter.start_menu(metrics, room)
-        })
-    }
-
-    pub(super) fn parts_in_the_middle(
-        &mut self,
-        band: Rect,
-        dpi: Dpi,
-        draw: impl FnOnce(&mut dyn Presenter, &dyn TextMetrics, f32) -> Option<Scene>,
-    ) -> Option<(Anchor, Scene)> {
         let mut anchor = Anchor {
-            pill: band,
-            band,
-            dpi: dpi.value(),
+            pill: placed.band,
+            band: placed.band,
+            dpi: placed.dpi.value(),
+            beside_text: None,
         };
         let room = room_for_panels(&self.glass, &anchor);
-        let scene = draw(self.presenter.as_mut(), self.glass.text(), room)?;
+        let scene = self.presenter.start_menu(self.glass.text(), room)?;
         let dpi = fitting_dpi(&self.glass, scene.size, &anchor);
         let width = whole_pixels(scene.size.width * scale_of(dpi));
         let left = placed_in_the_middle(anchor.band, width);
@@ -73,12 +61,7 @@ impl State {
 
     pub(super) fn act_on_start(&mut self, command: &StartCommand) {
         let action = Action::Start(command.clone());
-        let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
-        let opener = focused
-            .filter(|focused| {
-                **focused == action || focused.on_right_click().as_ref() == Some(&action)
-            })
-            .cloned();
+        let opener = self.opener_of(&action);
         if command.closes_the_panel() {
             self.close_panel();
         }
@@ -102,28 +85,46 @@ impl State {
         }
     }
 
+    /// What had the keyboard, when `action` comes from there.
+    pub(super) fn opener_of(&self, action: &Action) -> Option<Action> {
+        let focused = self.panel.as_ref()?.focused_action()?;
+        let opened = focused == action || focused.on_right_click().as_ref() == Some(action);
+        opened.then(|| focused.clone())
+    }
+
     /// The keyboard goes to the menu only when it was the keyboard that opened it.
-    fn focus_menu(&mut self, opener: Option<Action>) {
+    pub(super) fn focus_menu(&mut self, opener: Option<Action>) {
         let by_keyboard = opener.is_some();
         self.start.menu_opener = opener;
         if let Some(panel) = self.panel.as_mut() {
-            panel.focus_first(&self.glass, |action| {
-                by_keyboard && *action != Action::Start(StartCommand::CloseMenu)
-            });
+            panel.focus_first(&self.glass, |action| by_keyboard && !action.closes_a_menu());
         }
     }
 
-    fn focus_menu_opener(&mut self) {
+    pub(super) const fn menu_has_opener(&self) -> bool {
+        self.start.menu_opener.is_some()
+    }
+
+    pub(super) fn focus_menu_opener(&mut self) {
         let opener = self.start.menu_opener.take().unwrap_or(EDIT_SEARCH);
         if let Some(panel) = self.panel.as_mut() {
             panel.focus_first(&self.glass, |action| *action == opener);
             if panel.focused_action().is_none() {
-                panel.focus_first(&self.glass, |action| *action == EDIT_SEARCH);
+                panel.focus_first(&self.glass, is_search_field);
             }
         }
     }
 
+    pub(super) fn focus_after_stepping_back(&mut self) {
+        if self.menu_has_opener() {
+            self.focus_menu_opener();
+        } else {
+            self.focus_search();
+        }
+    }
+
     pub(super) fn focus_search(&mut self) {
+        self.start.menu_opener = None;
         if self.panel_searches() {
             self.start.follows_search = true;
             self.follow_search();
@@ -221,11 +222,7 @@ impl State {
         }
         self.turn_panel(&Action::Start(StartCommand::CloseMenu));
         self.refresh_panel();
-        if self.start.menu_opener.is_some() {
-            self.focus_menu_opener();
-        } else {
-            self.focus_search();
-        }
+        self.focus_after_stepping_back();
     }
 
     fn walk_across(&mut self, direction: Direction) {
