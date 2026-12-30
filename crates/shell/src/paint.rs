@@ -141,6 +141,12 @@ impl<'a> Painter<'a> {
                 };
                 Ok(())
             }
+            Shape::Outline {
+                area,
+                radius,
+                stroke,
+                color,
+            } => self.box_outline(shift_area(*area, origin), *radius, *stroke, *color),
             Shape::Image {
                 area,
                 radius,
@@ -165,6 +171,18 @@ impl<'a> Painter<'a> {
                 self.paint_shapes(look, origin)
             }
         }
+    }
+
+    fn box_outline(&self, area: Area, radius: f32, stroke: f32, color: Color) -> Result<()> {
+        let brush = self.brush(color)?;
+        let middle = stroke / 2.0;
+        let rounded = rounded_rect(area.inside(middle), radius - middle);
+        // SAFETY: the context is drawing, `rounded` outlives the call and the brush is live.
+        unsafe {
+            self.context
+                .DrawRoundedRectangle(&raw const rounded, &brush, stroke, None);
+        };
+        Ok(())
     }
 
     fn clipped(&self, area: Area, shapes: &[Shape], origin: Point) -> Result<()> {

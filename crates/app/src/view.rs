@@ -29,6 +29,7 @@ use crate::app_updates::{self, AppUpdates};
 use crate::card_scenes::{accessible_name, card_scene};
 use crate::clipboard_history::ClipboardHistory;
 use crate::clipboard_panel::ClipboardPanelState;
+use crate::clipboard_preview::clipboard_preview;
 use crate::clipboard_scenes::{ClipboardPanel, clipboard_panel};
 use crate::clock_panel::ClockPanelState;
 use crate::clock_scenes::{ClockPanel, Notices, clock_panel};
@@ -1354,16 +1355,21 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.clipboard.take_answers();
         let today = to_local(self.clock.now())?;
         let locale = self.locale();
-        let (scene, list) = clipboard_panel(
-            &ClipboardPanel {
-                state: &self.clipboard,
-                room,
-                locale,
-            },
-            |at| to_local(at).map_or_default(|at| format::moment(today, at, locale)),
-            &self.palette,
-            metrics,
-        );
+        let when = |at| to_local(at).map_or_default(|at| format::moment(today, at, locale));
+        let panel = ClipboardPanel {
+            state: &self.clipboard,
+            room,
+            locale,
+        };
+        if let Some(shown) = self.clipboard.preview() {
+            let at = when(shown.0.at);
+            let (scene, list) = clipboard_preview(&panel, shown, &at, &self.palette, metrics);
+            if let Some(known) = self.clipboard.preview_list() {
+                *known = list;
+            }
+            return Some(scene);
+        }
+        let (scene, list) = clipboard_panel(&panel, when, &self.palette, metrics);
         self.clipboard.list = list;
         if self.clipboard.history.is_some() && self.clipboard.menu().is_none() {
             self.clipboard.last_height = Some(scene.size.height);
@@ -1429,6 +1435,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             }
             Action::Clipboard(command) => self.clipboard.run(command),
             Action::Scroll(ListName::Clipboard, step) => self.clipboard.list.scroll(*step),
+            Action::Scroll(ListName::ClipboardPreview, step) => {
+                if let Some(list) = self.clipboard.preview_list() {
+                    list.scroll(*step);
+                }
+            }
             Action::Scroll(ListName::Start, step) => self.start_menu.list.scroll(*step),
             Action::Scroll(ListName::Notifications, step) => self.clock_panel.list.scroll(*step),
             Action::SetLevel(level, percent) => self.set_level(level, *percent),

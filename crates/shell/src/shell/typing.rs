@@ -78,7 +78,10 @@ impl State {
     }
 
     pub(super) fn panel_character(&mut self, sender: WPARAM, unit: LPARAM) {
-        let takes_text = self.panel.as_ref().is_some_and(|panel| panel.sent(sender))
+        let takes_text = self
+            .panel
+            .as_ref()
+            .is_some_and(|panel| panel.sent(sender) && !panel.is_preview())
             && !self.is_dragging_tile()
             && (self.panel_searches() || self.has_focused_field());
         let Ok(unit) = u16::try_from(unit.0) else {
@@ -142,6 +145,7 @@ impl State {
         };
         let takes_text = paste.asked_at.elapsed() < LONGEST_PASTE
             && self.panel_shows(paste.into)
+            && !self.shows_preview()
             && (self.panel_searches() || self.has_focused_field());
         match paste.text.try_recv() {
             Ok(text) if takes_text => self.write(&TextEdit::Insert(text)),

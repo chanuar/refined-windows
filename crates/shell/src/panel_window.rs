@@ -141,8 +141,9 @@ impl PanelContent {
             | Self::Tray
             | Self::Sound
             | Self::Connections
-            | Self::Start => corners::PANEL,
-            Self::DockMenu | Self::BandMenu | Self::Clipboard => corners::CARD,
+            | Self::Start
+            | Self::Clipboard => corners::PANEL,
+            Self::DockMenu | Self::BandMenu => corners::CARD,
         }
     }
 }
@@ -394,7 +395,23 @@ impl PanelWindow {
         Vector2::new(to_f32(self.source - rect.left), to_f32(from_top))
     }
 
-    pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
+    /// Tells whether the pointer chose a row. It only does when it moves, because a panel can open
+    /// under it.
+    pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) -> bool {
+        let moved = self.pointer.is_some() && client.is_some() && client != self.pointer;
+        self.light(glass, client);
+        if !moved || self.visual.is_scrolling() {
+            return false;
+        }
+        let row = self.hovered.and_then(|hit| self.scene.row_chosen_by(hit));
+        let chooses = row.is_some() && row != self.focused;
+        if chooses {
+            self.focus(glass, row);
+        }
+        chooses
+    }
+
+    fn light(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
         let bar_was_lit = self.lights_bar();
         self.pointer = client;
         let hovered = client.and_then(|client| self.hit_at(client));
@@ -586,6 +603,10 @@ impl PanelWindow {
             .into_iter()
             .find(|hit| is_wanted(&self.scene.hits[*hit].action));
         self.focus(glass, first);
+    }
+
+    pub(crate) fn is_preview(&self) -> bool {
+        self.scene.is_preview()
     }
 
     pub(crate) const fn has_field(&self) -> bool {

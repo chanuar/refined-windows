@@ -70,13 +70,17 @@ pub fn moved_across(
         .map(|(index, _)| index)
 }
 
-/// The arrows go from row to row. The cross of a row is reached from the row itself.
+/// The arrows go from row to row. The buttons of a row are reached from the row itself.
 fn is_a_stop(hits: &[HitArea], hit: &HitArea) -> bool {
     let is_its_row = |row: &HitArea| match (&row.action, &hit.action) {
         (
             Action::Clipboard(ClipboardCommand::Paste { item, .. }),
-            Action::Clipboard(ClipboardCommand::Delete(deleted)),
-        ) => item == deleted && row.area.width > hit.area.width,
+            Action::Clipboard(
+                ClipboardCommand::Delete(of)
+                | ClipboardCommand::TogglePin(of)
+                | ClipboardCommand::Preview(of),
+            ),
+        ) => item == of && row.area.width > hit.area.width,
         _ => false,
     };
     !hit.action.closes_a_menu() && !hits.iter().any(is_its_row)
@@ -253,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn arrows_skip_the_cross_of_a_row_but_not_the_one_of_a_menu() {
+    fn arrows_skip_the_buttons_of_a_row_but_not_the_ones_of_a_menu() {
         let paste = |item: &str| {
             Action::Clipboard(ClipboardCommand::Paste {
                 item: item.to_owned(),

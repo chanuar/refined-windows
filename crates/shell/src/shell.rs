@@ -1334,12 +1334,35 @@ impl State {
             .find(|status| status.hwnd() == clicked)
     }
 
-    fn open_panel(&mut self, content: PanelContent) {
-        let started = Instant::now();
-        let Some(taskbar) = self.owner else {
+    fn panel_owner(&self) -> Option<HWND> {
+        let taskbar = self.owner?;
+        Some(self.band_window.as_ref().map_or(taskbar, BandWindow::hwnd))
+    }
+
+    /// The list and the preview of an item are too different in size to turn one into the other, so
+    /// one fades under the other.
+    fn replace_panel(&mut self, content: PanelContent, scene: Scene, anchor: &Anchor) {
+        let look = self.material.current_look();
+        let next = self.panel_owner().and_then(|owner| {
+            let placed = (anchor, anchor.middle());
+            let glass = &self.glass;
+            PanelWindow::open(self.instance, owner, glass, look, content, scene, placed).ok()
+        });
+        let Some(next) = next else {
+            self.close_panel();
             return;
         };
-        let owner = self.band_window.as_ref().map_or(taskbar, BandWindow::hwnd);
+        if let Some(before) = self.panel.replace(next) {
+            self.let_panel_fade(before);
+        }
+        self.name_panel();
+    }
+
+    fn open_panel(&mut self, content: PanelContent) {
+        let started = Instant::now();
+        let Some(owner) = self.panel_owner() else {
+            return;
+        };
         let Some((anchor, scene)) = self.panel_parts(content) else {
             return;
         };
@@ -1420,6 +1443,11 @@ impl State {
             return;
         };
         if content == PanelContent::DockMenu {
+            return;
+        }
+        let shown = self.panel.as_ref().map(PanelWindow::is_preview);
+        if shown != Some(scene.is_preview()) {
+            self.replace_panel(content, scene, &anchor);
             return;
         }
         let had_field = self.panel.as_ref().is_some_and(PanelWindow::has_field);
@@ -1508,8 +1536,9 @@ impl State {
             return;
         }
         let point = (lparam.0 >= 0).then(|| client_point(lparam));
-        if let Some(panel) = self.panel.as_mut().filter(|panel| panel.sent(sender)) {
-            panel.hover(&self.glass, point);
+        let panel = self.panel.as_mut().filter(|panel| panel.sent(sender));
+        if panel.is_some_and(|panel| panel.hover(&self.glass, point)) {
+            self.stop_following_search();
         }
     }
 

@@ -55,6 +55,9 @@ impl Action {
             | Self::Notifications(_)
             | Self::Clipboard(
                 ClipboardCommand::Delete(_)
+                | ClipboardCommand::TogglePin(_)
+                | ClipboardCommand::ShowView(_)
+                | ClipboardCommand::StepView(_)
                 | ClipboardCommand::AskDeleteAll
                 | ClipboardCommand::KeepAll
                 | ClipboardCommand::DeleteAll
@@ -167,6 +170,7 @@ fn extent(shape: &Shape) -> (f32, f32) {
                 (top.min(point.y), bottom.max(point.y))
             }),
         Shape::Box { area, .. }
+        | Shape::Outline { area, .. }
         | Shape::Image { area, .. }
         | Shape::Clipped { area, .. }
         | Shape::Reacting { row: area, .. } => within(area),
@@ -185,7 +189,9 @@ fn take_heights(shape: &mut Shape, heights: &mut Vec<f32>) {
             take(&mut to.y);
         }
         Shape::Polygon { points, .. } => points.iter_mut().for_each(|point| take(&mut point.y)),
-        Shape::Box { area, .. } | Shape::Image { area, .. } => take(&mut area.top),
+        Shape::Box { area, .. } | Shape::Outline { area, .. } | Shape::Image { area, .. } => {
+            take(&mut area.top);
+        }
         Shape::Clipped { area, shapes } => {
             take(&mut area.top);
             for shape in shapes {

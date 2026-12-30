@@ -439,7 +439,7 @@ impl PanelVisual {
                     painter.paint_shapes(shapes, origin)
                 }
             };
-            if let Some(area) = marked.hovered {
+            if let Some(area) = marked.hovered.filter(|_| !scene.lights_itself) {
                 let lit = scene.highlight(area);
                 paint(lit.below)?;
                 let radius = lit.radius.unwrap_or(corners::ROW);

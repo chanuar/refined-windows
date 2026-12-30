@@ -134,7 +134,7 @@ impl State {
     /// Return opens the best result while the user has not moved to another one. The last thing
     /// copied is one before the user writes anything.
     pub(super) fn follow_search(&mut self) {
-        if !self.start.follows_search || !self.panel_searches() {
+        if !self.start.follows_search || !self.panel_searches() || self.shows_preview() {
             return;
         }
         let in_clipboard = self.panel_shows(PanelContent::Clipboard);
@@ -159,6 +159,9 @@ impl State {
         }
         let writing = self.is_writing();
         self.typing.pressed_with_space = key == VK_SPACE && !writing;
+        if self.clipboard_key(key, modifiers) {
+            return;
+        }
         if self.edit_with(key, modifiers, writing) {
             return;
         }
@@ -199,7 +202,7 @@ impl State {
         })
     }
 
-    fn press_focused_without_format(&mut self) {
+    pub(super) fn press_focused_without_format(&mut self) {
         let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
         match focused {
             Some(Action::Clipboard(command)) => {
