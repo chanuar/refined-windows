@@ -1,3 +1,4 @@
+use refined_windows_core::corners;
 use refined_windows_core::scene::{Area, Color, Point, Scene, Shape, Weight};
 
 use crate::format::weekday_short_name;
@@ -13,7 +14,7 @@ const PADDING_Y: f32 = 20.0;
 const BLOCK_GAP: f32 = 18.0;
 const DIVIDER_GAP: f32 = 14.0;
 const TILE_GAP: f32 = 10.0;
-const TILE_RADIUS: f32 = 14.0;
+const TILE_RADIUS: f32 = corners::CARD;
 const TILE_FILL_ALPHA: u8 = 15;
 const TILE_HIGHLIGHT_ALPHA: u8 = 41;
 const CELL: f32 = 10.0;

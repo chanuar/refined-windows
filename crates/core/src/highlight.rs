@@ -1,9 +1,9 @@
+use crate::corners;
 use crate::scene::{Area, Point, Scene, Size};
 
 const HIGHLIGHT_INSET: f32 = 3.0;
 const GAP_BETWEEN_SECTIONS: f32 = 1.0;
 const TALLEST_CAPSULE: f32 = 48.0;
-const CARD_RADIUS: f32 = 6.0;
 const SAME: f32 = 0.5;
 const JUST_INSIDE: f32 = 0.01;
 
@@ -77,7 +77,7 @@ pub fn highlight_at(
         _ if full_width && full_height => RoundedArea::capsule(whole),
         _ if area.height > TALLEST_CAPSULE => RoundedArea {
             area: on_screen,
-            radius: CARD_RADIUS,
+            radius: corners::ROW,
         },
         _ if full_height => RoundedArea::capsule(section(area, scene.size.width, origin, window)),
         _ => RoundedArea::capsule(Area::new(
@@ -233,7 +233,7 @@ mod tests {
             at(&scene, 80.0),
             Some(RoundedArea {
                 area: Area::new(6.0, 6.0, 220.0, 153.0),
-                radius: 6.0,
+                radius: corners::ROW,
             })
         );
         scene.hits[0].area = Area::new(0.0, 0.0, 232.0, 165.0);

@@ -1,5 +1,6 @@
 use refined_windows_core::accessibility::Label;
 use refined_windows_core::connections::{ConnectionsCommand, ConnectionsView, RadioKind};
+use refined_windows_core::corners;
 use refined_windows_core::dock::DockCommand;
 use refined_windows_core::scene::{Action, Area, Color, HitArea, Scene, TextMetrics, Weight};
 use refined_windows_core::slider::Level;
@@ -24,7 +25,7 @@ const PADDING_X: f32 = 22.0;
 const PADDING_TOP: f32 = 20.0;
 const PADDING_BOTTOM: f32 = 14.0;
 const TILE_HEIGHT: f32 = 56.0;
-const TILE_RADIUS: f32 = 12.0;
+const TILE_RADIUS: f32 = corners::CARD;
 pub(crate) const BUTTON_GAP: f32 = 10.0;
 const TILE_PADDING: f32 = 12.0;
 const TILE_FILL_ALPHA: u8 = 20;

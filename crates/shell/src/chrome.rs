@@ -7,20 +7,29 @@ use refined_windows_core::scene::{self, ColorMode, ContrastColors};
 pub(crate) struct Chrome {
     pub(crate) tint: Color,
     pub(crate) solid_fill: Color,
-    pub(crate) border: D2D1_COLOR_F,
+    pub(crate) border: Border,
     pub(crate) hover: D2D1_COLOR_F,
     pub(crate) focus: D2D1_COLOR_F,
     pub(crate) highlight: Color,
     pub(crate) glow: Color,
     pub(crate) rim: Color,
     pub(crate) edge: Color,
+    /// The line over `edge`.
+    pub(crate) edge_shadow: Color,
     pub(crate) divider: Color,
     pub(crate) shadow_opacity: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Border {
+    pub(crate) outside: D2D1_COLOR_F,
+    pub(crate) inside: D2D1_COLOR_F,
+    pub(crate) top: D2D1_COLOR_F,
+}
+
 const DARK: Chrome = Chrome {
     tint: Color {
-        A: 166,
+        A: 204,
         R: 20,
         G: 20,
         B: 24,
@@ -31,11 +40,25 @@ const DARK: Chrome = Chrome {
         G: 0x20,
         B: 0x24,
     },
-    border: D2D1_COLOR_F {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: 0.12,
+    border: Border {
+        outside: D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.4,
+        },
+        inside: D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.07,
+        },
+        top: D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.2,
+        },
     },
     hover: D2D1_COLOR_F {
         r: 1.0,
@@ -68,10 +91,16 @@ const DARK: Chrome = Chrome {
         B: 255,
     },
     edge: Color {
-        A: 26,
+        A: 36,
         R: 255,
         G: 255,
         B: 255,
+    },
+    edge_shadow: Color {
+        A: 102,
+        R: 0,
+        G: 0,
+        B: 0,
     },
     divider: Color {
         A: 46,
@@ -84,7 +113,7 @@ const DARK: Chrome = Chrome {
 
 const LIGHT: Chrome = Chrome {
     tint: Color {
-        A: 204,
+        A: 230,
         R: 0xF3,
         G: 0xF3,
         B: 0xF3,
@@ -95,11 +124,25 @@ const LIGHT: Chrome = Chrome {
         G: 0xF0,
         B: 0xF2,
     },
-    border: D2D1_COLOR_F {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 0.10,
+    border: Border {
+        outside: D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.12,
+        },
+        inside: D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.0,
+        },
+        top: D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.85,
+        },
     },
     hover: D2D1_COLOR_F {
         r: 0.0,
@@ -132,7 +175,13 @@ const LIGHT: Chrome = Chrome {
         B: 0,
     },
     edge: Color {
-        A: 20,
+        A: 217,
+        R: 255,
+        G: 255,
+        B: 255,
+    },
+    edge_shadow: Color {
+        A: 31,
         R: 0,
         G: 0,
         B: 0,
@@ -179,13 +228,18 @@ impl Chrome {
         Self {
             tint: background,
             solid_fill: background,
-            border: painted(colors.text, 1.0),
+            border: Border {
+                outside: painted(colors.text, 1.0),
+                inside: painted(colors.background, 1.0),
+                top: painted(colors.background, 1.0),
+            },
             hover: painted(colors.accent, 0.35),
             focus: painted(colors.accent, 1.0),
             highlight: system(colors.accent, 90),
             glow: system(colors.accent, 90),
             rim: line,
             edge: line,
+            edge_shadow: background,
             divider: line,
             shadow_opacity: 0.0,
         }
@@ -202,8 +256,11 @@ mod tests {
         let dark = Chrome::for_mode(ColorMode::Dark);
         assert!(light.tint.R > 200 && dark.tint.R < 50);
         assert!(light.solid_fill.R > 200 && dark.solid_fill.R < 50);
-        assert!(light.border.r < 0.5 && dark.border.r > 0.5);
-        assert_eq!((light.edge.R, light.glow.R, light.rim.R), (0, 0, 0));
+        for chrome in [light, dark] {
+            assert!(chrome.border.outside.r < 0.5 && chrome.border.top.r > 0.5);
+            assert!(chrome.border.top.a > chrome.border.inside.a);
+        }
+        assert_eq!((light.glow.R, light.rim.R), (0, 0));
         assert_eq!((dark.edge.R, dark.glow.R, dark.rim.R), (255, 255, 255));
     }
 
@@ -218,7 +275,7 @@ mod tests {
         }));
         assert_eq!(chrome.solid_fill, system(scene::Color::rgb(1, 2, 3), 255));
         assert_eq!(chrome.edge, system(scene::Color::rgb(255, 254, 253), 255));
-        assert!((chrome.border.a - 1.0).abs() < f32::EPSILON);
+        assert!((chrome.border.outside.a - 1.0).abs() < f32::EPSILON);
         assert!((chrome.focus.g - 1.0).abs() < f32::EPSILON);
     }
 }

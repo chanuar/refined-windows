@@ -7,6 +7,7 @@ pub mod cards;
 pub mod clipboard;
 pub mod clock_panel;
 pub mod connections;
+pub mod corners;
 pub mod debounce;
 pub mod dock;
 pub mod dock_drag;

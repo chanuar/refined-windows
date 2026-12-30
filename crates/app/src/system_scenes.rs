@@ -23,13 +23,13 @@ pub(crate) fn meters(usage: &SystemUsage, palette: &Palette, locale: Locale) -> 
         label: "CPU",
         value: format::percent(cpu.value()),
         widest: "100%",
-        color: pill_color(level_of(cpu), palette),
+        color: value_color(level_of(cpu), palette),
     });
     let memory = usage.memory.map(|memory| Meter {
         label: "RAM",
         value: format!("{} GB", format::gigabytes(memory.used_bytes, locale)),
         widest: locale.pick("88,8 GB", "88.8 GB"),
-        color: pill_color(
+        color: value_color(
             memory.used_percent().map_or(Level::Normal, level_of),
             palette,
         ),
@@ -79,8 +79,8 @@ pub(crate) fn panel(usage: &SystemUsage, palette: &Palette, locale: Locale) -> S
     let cpu = usage.cpu.map(|cpu| MeterRow {
         label: locale.pick("Procesador", "Processor"),
         value: format::percent(cpu.value()),
-        fraction: Some(fraction(cpu)),
-        color: palette.level(level_of(cpu)),
+        value_color: value_color(level_of(cpu), palette),
+        bar: Some((fraction(cpu), palette.level(level_of(cpu)))),
     });
     let memory = usage
         .memory
@@ -89,8 +89,8 @@ pub(crate) fn panel(usage: &SystemUsage, palette: &Palette, locale: Locale) -> S
     let temperature_row = temperature(usage).map(|celsius| MeterRow {
         label: locale.pick("Temperatura", "Temperature"),
         value: format!("{celsius} °C"),
-        fraction: None,
-        color: temperature_color(celsius, palette),
+        value_color: temperature_color(celsius, palette),
+        bar: None,
     });
     let video_memory = gpu.and_then(|gpu| {
         Some(memory_row(
@@ -117,6 +117,7 @@ pub(crate) fn panel(usage: &SystemUsage, palette: &Palette, locale: Locale) -> S
 
 fn memory_row(label: &'static str, memory: Memory, palette: &Palette, locale: Locale) -> MeterRow {
     let used = memory.used_percent();
+    let level = used.map_or(Level::Normal, level_of);
     MeterRow {
         label,
         value: format!(
@@ -125,8 +126,8 @@ fn memory_row(label: &'static str, memory: Memory, palette: &Palette, locale: Lo
             locale.pick("de", "of"),
             format::gigabytes(memory.total_bytes, locale)
         ),
-        fraction: used.map(fraction),
-        color: palette.level(used.map_or(Level::Normal, level_of)),
+        value_color: value_color(level, palette),
+        bar: used.map(|used| (fraction(used), palette.level(level))),
     }
 }
 
@@ -142,7 +143,7 @@ fn level_of(percent: Percent) -> Level {
     }
 }
 
-fn pill_color(level: Level, palette: &Palette) -> Color {
+fn value_color(level: Level, palette: &Palette) -> Color {
     match level {
         Level::Critical => palette.amber_text,
         Level::Normal | Level::Warning => palette.text(),
@@ -184,8 +185,8 @@ pub(crate) struct SystemPanel {
 pub(crate) struct MeterRow {
     pub(crate) label: &'static str,
     pub(crate) value: String,
-    pub(crate) fraction: Option<f32>,
-    pub(crate) color: Color,
+    pub(crate) value_color: Color,
+    pub(crate) bar: Option<(f32, Color)>,
 }
 
 pub(crate) fn system_pill(meters: &[Meter], palette: &Palette, metrics: &dyn TextMetrics) -> Scene {
@@ -236,14 +237,6 @@ pub(crate) fn system_panel(
         column.gap(10.0);
         meter_rows(&mut column, &panel.gpu_rows);
     }
-    column.gap(4.0);
-    column.line(
-        locale.pick(
-            "Se actualiza cada 2 segundos mientras se ve la píldora.",
-            "Updates every 2 seconds while the pill is visible.",
-        ),
-        style(11.0, Weight::Regular, palette.secondary()),
-    );
     column.into_scene(SYSTEM_PANEL_WIDTH, PADDING_BOTTOM)
 }
 
@@ -253,11 +246,11 @@ fn meter_rows(column: &mut Column<'_>, rows: &[MeterRow]) {
             row.label,
             style(13.0, Weight::Regular, column.palette.label()),
             &row.value,
-            style(13.0, Weight::Semibold, row.color),
+            style(13.0, Weight::Semibold, row.value_color),
         );
-        if let Some(fraction) = row.fraction {
+        if let Some((fraction, color)) = row.bar {
             column.gap(6.0);
-            column.bar(fraction, row.color);
+            column.bar(fraction, color);
         }
         column.gap(14.0);
     }
@@ -292,6 +285,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_critical_value_has_a_color_in_the_panel() {
+        let palette = Palette::dark();
+        let value_color = |percent| {
+            let usage = SystemUsage {
+                cpu: Percent::new(percent),
+                ..SystemUsage::default()
+            };
+            panel(&usage, &palette, SPANISH).rows[0].value_color
+        };
+        assert_eq!(value_color(20.0), palette.text());
+        assert_eq!(value_color(99.0), palette.amber_text);
+    }
+
+    #[test]
     fn the_pill_keeps_its_width_as_values_change() {
         let low = system_pill(&[meter("7%")], &Palette::dark(), &FixedWidthText);
         let high = system_pill(&[meter("100%")], &Palette::dark(), &FixedWidthText);
@@ -309,8 +316,8 @@ mod tests {
         let row = MeterRow {
             label: "Procesador",
             value: "7%".to_owned(),
-            fraction: Some(0.07),
-            color: Palette::dark().text(),
+            value_color: Palette::dark().text(),
+            bar: Some((0.07, Palette::dark().mint)),
         };
         let without = SystemPanel {
             rows: vec![row.clone()],

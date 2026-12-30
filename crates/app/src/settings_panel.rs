@@ -1,4 +1,5 @@
 use refined_windows_core::accessibility::Label;
+use refined_windows_core::corners;
 use refined_windows_core::hotkey::Shortcut;
 use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{
@@ -217,7 +218,7 @@ pub(crate) fn settings_panel(
     column.divider();
     column.gap(4.0);
     version_rows(&mut column, panel, locale);
-    column.gap(4.0);
+    column.gap(SECTION_GAP);
     column.divider();
     column.gap(4.0);
     action_row(
@@ -249,21 +250,9 @@ fn switch_row(column: &mut Column<'_>, label: &str, on: bool, preference: Prefer
 fn hotkey_row(column: &mut Column<'_>, row: &HotkeyRow, locale: Locale) {
     let palette = column.palette;
     let top = column.y;
-    let (label, note) = match row.shortcut {
-        Shortcut::FirstPanel => (
-            locale.pick("Atajo de teclado", "Keyboard shortcut"),
-            locale.pick(
-                "Abre el primer panel. Pulsa aquí para cambiarlo.",
-                "Opens the first panel. Click here to change it.",
-            ),
-        ),
-        Shortcut::Clipboard => (
-            locale.pick("Atajo del portapapeles", "Clipboard shortcut"),
-            locale.pick(
-                "Abre lo último que has copiado.",
-                "Opens what you copied last.",
-            ),
-        ),
+    let label = match row.shortcut {
+        Shortcut::FirstPanel => locale.pick("Atajo del primer panel", "First panel shortcut"),
+        Shortcut::Clipboard => locale.pick("Atajo del portapapeles", "Clipboard shortcut"),
     };
     row_label(column, label, top);
     let (chip_text, chip_color) = match &row.state {
@@ -276,7 +265,7 @@ fn hotkey_row(column: &mut Column<'_>, row: &HotkeyRow, locale: Locale) {
     chip(column, chip_text, chip_color, top);
     finish_row(column, top, Action::RecordHotkey(row.shortcut));
     let (note, color) = match &row.state {
-        HotkeyState::Idle => (note.to_owned(), palette.secondary()),
+        HotkeyState::Idle => return,
         HotkeyState::Recording => (
             locale
                 .pick("Esc para cancelar.", "Esc to cancel.")
@@ -388,7 +377,7 @@ fn chip(column: &mut Column<'_>, text: &str, color: Color, top: f32) {
         size.width + 2.0 * CHIP_PADDING_X,
         CHIP_HEIGHT,
     );
-    column.fill(chip, 6.0, palette.ink(CHIP_FILL_ALPHA));
+    column.fill(chip, corners::ROW, palette.ink(CHIP_FILL_ALPHA));
     column.shapes.push(Shape::Text {
         origin: Point {
             x: chip.left + CHIP_PADDING_X,

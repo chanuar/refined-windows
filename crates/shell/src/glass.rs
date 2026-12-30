@@ -7,14 +7,13 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     CompositionBrush, CompositionColorBrush, CompositionDrawingSurface, CompositionGraphicsDevice,
-    CompositionNineGridBrush, CompositionObject, Compositor, ContainerVisual, RectangleClip,
-    SpriteVisual,
+    CompositionNineGridBrush, CompositionObject, CompositionStretch, Compositor, ContainerVisual,
+    RectangleClip, SpriteVisual,
 };
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+    ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 use windows::Win32::Graphics::Direct3D11::{
@@ -30,12 +29,14 @@ use windows::Win32::System::WinRT::{
 };
 use windows::core::{Error, Interface, Result};
 
+use refined_windows_core::corners;
 use refined_windows_core::dock_drag::Arrangement;
 use refined_windows_core::highlight;
 use refined_windows_core::layout::Dpi;
-use refined_windows_core::scene::{ColorMode, Point, Scene};
+use refined_windows_core::scene::{Area, ColorMode, Point, Scene};
 
 use crate::appearance::{self, Look};
+use crate::border::draw_border;
 use crate::chrome::Chrome;
 use crate::motion::Glide;
 use crate::paint::Painter;
@@ -57,6 +58,7 @@ pub(crate) struct Glass {
     pub(crate) tint: CompositionColorBrush,
     pub(crate) solid_fill: CompositionColorBrush,
     pub(crate) edge: CompositionColorBrush,
+    pub(crate) edge_shadow: CompositionColorBrush,
     pub(crate) divider: CompositionColorBrush,
     pub(crate) highlight: CompositionColorBrush,
     pub(crate) glow: RadialBrush,
@@ -85,6 +87,7 @@ impl Glass {
             tint: compositor.CreateColorBrushWithColor(chrome.tint)?,
             solid_fill: compositor.CreateColorBrushWithColor(chrome.solid_fill)?,
             edge: compositor.CreateColorBrushWithColor(chrome.edge)?,
+            edge_shadow: compositor.CreateColorBrushWithColor(chrome.edge_shadow)?,
             divider: compositor.CreateColorBrushWithColor(chrome.divider)?,
             highlight: compositor.CreateColorBrushWithColor(chrome.highlight)?,
             glow: RadialBrush::new(&compositor, chrome.glow)?,
@@ -120,6 +123,7 @@ impl Glass {
         self.tint.SetColor(self.chrome.tint)?;
         self.solid_fill.SetColor(self.chrome.solid_fill)?;
         self.edge.SetColor(self.chrome.edge)?;
+        self.edge_shadow.SetColor(self.chrome.edge_shadow)?;
         self.highlight.SetColor(self.chrome.highlight)?;
         self.glow.set_color(self.chrome.glow)?;
         self.rim.set_color(self.chrome.rim)?;
@@ -136,7 +140,6 @@ pub(crate) enum PillShape {
     Loose,
 }
 
-const CARD_RADIUS_DIPS: f32 = 12.0;
 const HIGHLIGHT_APPEAR: Duration = Duration::from_millis(120);
 const HIGHLIGHT_FADE: Duration = Duration::from_millis(160);
 
@@ -145,7 +148,7 @@ impl PillShape {
         match self {
             Self::Round | Self::Flat | Self::Loose => highlight::Glass::Capsule,
             Self::Card => highlight::Glass::Card {
-                radius: CARD_RADIUS_DIPS,
+                radius: corners::CARD,
             },
         }
     }
@@ -158,7 +161,7 @@ impl PillShape {
         match self {
             Self::Round => height_dips / 2.0,
             Self::Flat | Self::Loose => 0.0,
-            Self::Card => CARD_RADIUS_DIPS,
+            Self::Card => corners::CARD,
         }
     }
 }
@@ -188,6 +191,7 @@ pub(crate) struct PillVisual {
     highlighted: Option<Highlight>,
     content: SpriteVisual,
     stretched: CompositionNineGridBrush,
+    stretched_to: Option<(f32, Vector2)>,
     size: Vector2,
     light: Option<PointerLight>,
     tiles: Option<TileLayer>,
@@ -224,6 +228,7 @@ impl PillVisual {
         let surface = new_surface(&glass.graphics)?;
         let content = compositor.CreateSpriteVisual()?;
         let picture = compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        picture.SetStretch(CompositionStretch::Fill)?;
         content.SetBrush(&picture)?;
         let stretched = compositor.CreateNineGridBrush()?;
         stretched.SetSource(&picture)?;
@@ -248,6 +253,7 @@ impl PillVisual {
             highlighted: None,
             content,
             stretched,
+            stretched_to: None,
             size: Vector2::new(0.0, 0.0),
             light: None,
             tiles: None,
@@ -365,7 +371,7 @@ impl PillVisual {
         self.draw(glass, self.size, dpi)
     }
 
-    fn stretch(&self, glass: &Glass, window: f32, scale: f32, moving: bool) -> Result<()> {
+    fn stretch(&mut self, glass: &Glass, window: f32, scale: f32, moving: bool) -> Result<()> {
         let size = self.size;
         let corner = self.shape.corner_dips(size.y / scale) * scale;
         let half = if self.shape.has_glass() {
@@ -379,6 +385,9 @@ impl PillVisual {
             self.stretched.SetLeftInset(corner)?;
             self.stretched.SetRightInset(corner)?;
             self.content.SetBrush(&self.stretched)?;
+        }
+        if self.stretched_to.replace((half, size)) == Some((half, size)) {
+            return Ok(());
         }
         let left = Vector3::new(-size.x / 2.0, 0.0, 0.0);
         let clip: CompositionObject = self.clip.cast()?;
@@ -511,26 +520,15 @@ impl PillVisual {
         let scale = dpi / STANDARD_DPI;
         let width = size.x / scale;
         let height = size.y / scale;
-        let border_width = scale.round().max(1.0) / scale;
-        let inset = border_width / 2.0;
-        let outline = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: inset,
-                top: inset,
-                right: width - inset,
-                bottom: height - inset,
-            },
-            radiusX: (self.shape.corner_dips(height) - inset).max(0.0),
-            radiusY: (self.shape.corner_dips(height) - inset).max(0.0),
-        };
+        let line = scale.round().max(1.0) / scale;
         if self.shape.has_glass() {
-            let border_color = glass.chrome.border;
-            // SAFETY: `context` is drawing and the color is a local that outlives the call.
-            let border = unsafe { context.CreateSolidColorBrush(&raw const border_color, None) }?;
-            // SAFETY: `context` is drawing, `outline` outlives the call and no stroke style is used.
-            unsafe {
-                context.DrawRoundedRectangle(&raw const outline, &border, border_width, None);
-            };
+            draw_border(
+                context,
+                Area::new(0.0, 0.0, width, height),
+                self.shape.corner_dips(height),
+                line,
+                &glass.chrome.border,
+            )?;
         }
         let Some(scene) = &self.scene else {
             return Ok(());

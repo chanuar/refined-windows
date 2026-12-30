@@ -1,4 +1,5 @@
 use refined_windows_core::accessibility::Label;
+use refined_windows_core::corners;
 use refined_windows_core::media::{Artwork, MediaCommand, NowPlaying};
 
 use crate::format;
@@ -15,12 +16,12 @@ pub(crate) const MEDIA_PANEL_WIDTH: f32 = 340.0;
 const PILL_LEFT: f32 = 7.0;
 const PILL_RIGHT: f32 = 8.0;
 const PILL_ART: f32 = 28.0;
-const PILL_ART_RADIUS: f32 = 8.0;
+const PILL_ART_RADIUS: f32 = corners::ROW;
 const PILL_TEXT_WIDTH: f32 = 150.0;
 const PILL_BUTTON: f32 = 30.0;
 const PILL_ICON: f32 = 14.0;
 const PANEL_ART: f32 = 72.0;
-const PANEL_ART_RADIUS: f32 = 12.0;
+const PANEL_ART_RADIUS: f32 = corners::CARD;
 const PANEL_BUTTON: f32 = 44.0;
 const PANEL_ICON: f32 = 20.0;
 const PADDING_X: f32 = 22.0;

@@ -32,14 +32,6 @@ pub(crate) fn tray_panel(
     for item in promoted.into_iter().chain(hidden) {
         draw_row(&mut column, item);
     }
-    column.gap(6.0);
-    column.line(
-        locale.pick(
-            "Clic derecho para abrir su menú",
-            "Right click to open its menu",
-        ),
-        style(11.0, Weight::Regular, palette.secondary()),
-    );
     column.into_scene(PANEL_WIDTH, PADDING_BOTTOM)
 }
 

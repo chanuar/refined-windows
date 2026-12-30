@@ -1,6 +1,6 @@
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{ContainerVisual, SpriteVisual};
+use windows::UI::Composition::{CompositionColorBrush, Compositor, ContainerVisual, SpriteVisual};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_HOSTBACKDROPBRUSH, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
@@ -44,6 +44,7 @@ pub(crate) struct BandWindow {
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     edge: SpriteVisual,
+    edge_shadow: SpriteVisual,
     light: PointerLight,
     dividers: ContainerVisual,
     shown: Option<Layout>,
@@ -96,9 +97,8 @@ impl BandWindow {
         let backdrop = filling_sprite(compositor)?;
         let tint = filling_sprite(compositor)?;
         tint.SetBrush(&glass.tint)?;
-        let edge = compositor.CreateSpriteVisual()?;
-        edge.SetRelativeSizeAdjustment(Vector2::new(1.0, 0.0))?;
-        edge.SetBrush(&glass.edge)?;
+        let edge = line_across(compositor, &glass.edge)?;
+        let edge_shadow = line_across(compositor, &glass.edge_shadow)?;
         let light = PointerLight::along_edges(glass)?;
         let dividers = compositor.CreateContainerVisual()?;
         dividers.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
@@ -106,6 +106,7 @@ impl BandWindow {
         let children = root.Children()?;
         children.InsertAtTop(&backdrop)?;
         children.InsertAtTop(&tint)?;
+        children.InsertAtTop(&edge_shadow)?;
         children.InsertAtTop(&edge)?;
         children.InsertAtTop(light.visual())?;
         children.InsertAtTop(&dividers)?;
@@ -116,6 +117,7 @@ impl BandWindow {
             backdrop,
             tint,
             edge,
+            edge_shadow,
             light,
             dividers,
             shown: None,
@@ -222,7 +224,10 @@ impl BandWindow {
     fn draw(&mut self, glass: &Glass, layout: &Layout) -> Result<()> {
         let scale = f32::from(u16::try_from(layout.dpi.value()).unwrap_or(u16::MAX)) / STANDARD_DPI;
         let line = scale.round().max(1.0);
-        self.edge.SetSize(Vector2::new(0.0, line))?;
+        for edge in [&self.edge_shadow, &self.edge] {
+            edge.SetSize(Vector2::new(0.0, line))?;
+        }
+        self.edge.SetOffset(Vector3::new(0.0, line, 0.0))?;
         let height = to_f32(layout.rect.height());
         let size = Vector2::new(to_f32(layout.rect.width()), height);
         self.light.resize(glass, size, scale)?;
@@ -266,6 +271,13 @@ impl Drop for BandWindow {
         // SAFETY: the window was created by this thread; destroying a dead handle only fails.
         let _destroyed = unsafe { DestroyWindow(self.hwnd) };
     }
+}
+
+fn line_across(compositor: &Compositor, brush: &CompositionColorBrush) -> Result<SpriteVisual> {
+    let line = compositor.CreateSpriteVisual()?;
+    line.SetRelativeSizeAdjustment(Vector2::new(1.0, 0.0))?;
+    line.SetBrush(brush)?;
+    Ok(line)
 }
 
 extern "system" fn band_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

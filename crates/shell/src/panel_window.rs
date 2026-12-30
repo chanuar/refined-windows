@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
+use refined_windows_core::corners;
 use refined_windows_core::dock_drag::DropSpot;
 use refined_windows_core::focus::{self, Direction, FocusStep};
 use refined_windows_core::grid_drag::GridDrag;
@@ -53,8 +54,6 @@ const EDGE_DIPS: f32 = 12.0;
 const GAP_BESIDE_TEXT_DIPS: f32 = 6.0;
 /// How far to the left of the text cursor the panel starts.
 const LEFT_OF_CARET_DIPS: f32 = 14.0;
-const PANEL_CORNER_DIPS: f32 = 22.0;
-const MENU_CORNER_DIPS: f32 = 16.0;
 const KEY_WAS_DOWN: isize = 1 << 30;
 
 thread_local! {
@@ -142,8 +141,8 @@ impl PanelContent {
             | Self::Tray
             | Self::Sound
             | Self::Connections
-            | Self::Start => PANEL_CORNER_DIPS,
-            Self::DockMenu | Self::BandMenu | Self::Clipboard => MENU_CORNER_DIPS,
+            | Self::Start => corners::PANEL,
+            Self::DockMenu | Self::BandMenu | Self::Clipboard => corners::CARD,
         }
     }
 }
