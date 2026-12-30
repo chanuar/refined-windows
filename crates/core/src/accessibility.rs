@@ -122,7 +122,7 @@ fn texts_among(shapes: &[Shape]) -> Vec<(Area, &str)> {
                 text,
                 style,
                 max_width,
-            } if style.font == Font::Interface && !text.trim().is_empty() => {
+            } if style.font != Font::Icons && !text.trim().is_empty() => {
                 let characters = u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
                 let width = f32::from(characters) * style.size * AVERAGE_GLYPH_WIDTH;
                 let area = Area::new(
@@ -133,6 +133,7 @@ fn texts_among(shapes: &[Shape]) -> Vec<(Area, &str)> {
                 );
                 vec![(area, text.as_str())]
             }
+            Shape::Reacting { still, .. } => texts_among(still),
             Shape::Clipped { area, shapes } => texts_among(shapes)
                 .into_iter()
                 .filter(|(text, _)| is_inside(*text, *area))

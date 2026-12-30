@@ -1,17 +1,18 @@
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HBRUSH, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-    ScreenToClient,
+    GetMonitorInfoW, HBRUSH, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    MonitorFromRect, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
-use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, ReleaseCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowTextW, IDC_ARROW,
-    LoadCursorW, MSG, RegisterClassW, SM_CXDRAG, TranslateMessage, WNDCLASSW, WNDPROC,
+    DispatchMessageW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetWindowTextW, IDC_ARROW, LoadCursorW, MSG, RegisterClassW, SM_CXDRAG, TranslateMessage,
+    WNDCLASSW, WNDPROC,
 };
 use windows::core::{Error, PCWSTR, Result};
 
@@ -144,7 +145,44 @@ pub(crate) fn class_of(window: HWND) -> String {
     String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or_default()])
 }
 
+pub(crate) fn pointer_place() -> Option<Rect> {
+    let mut point = POINT::default();
+    // SAFETY: `point` is a valid out pointer owned by this frame.
+    unsafe { GetCursorPos(&raw mut point) }.ok()?;
+    Some(Rect {
+        left: point.x,
+        top: point.y,
+        right: point.x,
+        bottom: point.y,
+    })
+}
+
+pub(crate) struct Screen {
+    pub(crate) whole: Rect,
+    /// Without the taskbar.
+    pub(crate) work: Rect,
+    pub(crate) dpi: Dpi,
+}
+
+pub(crate) fn screen_with(x: i32, y: i32) -> Option<Screen> {
+    // SAFETY: MonitorFromPoint takes the point by value and always returns a monitor here.
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    let info = monitor_info(monitor)?;
+    let (mut across, mut down) = (0, 0);
+    // SAFETY: both numbers are valid out pointers owned by this frame.
+    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut across, &raw mut down) }.ok()?;
+    Some(Screen {
+        whole: rect_from_win32(info.rcMonitor),
+        work: rect_from_win32(info.rcWork),
+        dpi: Dpi::new(across),
+    })
+}
+
 pub(crate) fn monitor_rect(monitor: HMONITOR) -> Option<Rect> {
+    monitor_info(monitor).map(|info| rect_from_win32(info.rcMonitor))
+}
+
+fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
     let mut info = MONITORINFO {
         cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
         ..MONITORINFO::default()
@@ -153,7 +191,7 @@ pub(crate) fn monitor_rect(monitor: HMONITOR) -> Option<Rect> {
     unsafe { GetMonitorInfoW(monitor, &raw mut info) }
         .ok()
         .ok()?;
-    Some(rect_from_win32(info.rcMonitor))
+    Some(info)
 }
 
 pub(crate) fn room_above(band: Rect) -> Option<i32> {

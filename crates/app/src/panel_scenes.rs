@@ -116,6 +116,13 @@ impl<'a> Column<'a> {
         self.right - self.left
     }
 
+    /// The shapes of what is drawn, for who decides later whether they are seen.
+    pub(crate) fn aside(&mut self, draw: impl FnOnce(&mut Self)) -> Vec<Shape> {
+        let before = self.shapes.len();
+        draw(self);
+        self.shapes.split_off(before)
+    }
+
     pub(crate) fn text_at(
         &mut self,
         content: &str,

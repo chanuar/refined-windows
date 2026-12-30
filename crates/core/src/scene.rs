@@ -62,7 +62,7 @@ impl Area {
             && point.y < self.top + self.height
     }
 
-    fn holds(self, other: Self) -> bool {
+    pub fn holds(self, other: Self) -> bool {
         self.left <= other.left
             && self.top <= other.top
             && self.left + self.width >= other.left + other.width
@@ -144,6 +144,7 @@ pub enum Font {
     #[default]
     Interface,
     Icons,
+    Code,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -206,9 +207,21 @@ pub enum Shape {
         area: Area,
         shapes: Vec<Shape>,
     },
+    /// Part of a row that looks different while the keyboard or the pointer is on the row.
+    Reacting {
+        row: Area,
+        focused: Vec<Shape>,
+        hovered: Vec<Shape>,
+        still: Vec<Shape>,
+    },
 }
 
-const CLOSE_MENU: Action = Action::Start(StartCommand::CloseMenu);
+/// What the keyboard and the pointer are on.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Marks {
+    pub focused: Option<Area>,
+    pub hovered: Option<Area>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -251,6 +264,9 @@ impl Action {
             Self::Start(StartCommand::OpenApp(app)) => Some(Self::Start(StartCommand::ShowMenu(
                 StartMenu::App(app.clone()),
             ))),
+            Self::Clipboard(
+                ClipboardCommand::Paste { item, .. } | ClipboardCommand::Delete(item),
+            ) => Some(Self::Clipboard(ClipboardCommand::ShowMenu(item.clone()))),
             _ => None,
         }
     }
@@ -260,6 +276,9 @@ impl Action {
         match self {
             Self::Start(StartCommand::ShowMenu(StartMenu::App(app))) => {
                 Self::Start(StartCommand::ShowMenuAt(app, point.whole()))
+            }
+            Self::Clipboard(ClipboardCommand::ShowMenu(item)) => {
+                Self::Clipboard(ClipboardCommand::ShowMenuAt(item, point.whole()))
             }
             other => other,
         }
@@ -284,7 +303,15 @@ impl Action {
 
     /// Areas as large as the panel, or drawn with their own look, get no light under the pointer.
     pub const fn lights_up(&self) -> bool {
-        !self.is_field() && !matches!(self, Self::Slide(_) | Self::Start(StartCommand::CloseMenu))
+        !self.is_field() && !self.closes_a_menu() && !matches!(self, Self::Slide(_))
+    }
+
+    /// Whether its area is what surrounds an open menu.
+    pub const fn closes_a_menu(&self) -> bool {
+        matches!(
+            self,
+            Self::Start(StartCommand::CloseMenu) | Self::Clipboard(ClipboardCommand::CloseMenu)
+        )
     }
 
     /// Whether its area is a field to write in.
@@ -440,19 +467,20 @@ impl Scene {
         if self.covered.is_empty() {
             return opens(action);
         }
-        if *action != CLOSE_MENU {
+        if !action.closes_a_menu() {
             return None;
         }
         let under = self.covered.iter().find(|hit| hit.area.contains(point));
         under
             .and_then(|hit| opens(&hit.action))
-            .or(Some(CLOSE_MENU))
+            .or_else(|| Some(action.clone()))
     }
 
     /// What the wheel does to the list below the pointer. An open menu goes first.
     pub fn scroll(&self, point: Point, delta: i32) -> Option<Action> {
         if !self.covered.is_empty() {
-            return Some(CLOSE_MENU);
+            let mut actions = self.hits.iter().map(|hit| &hit.action);
+            return actions.find(|action| action.closes_a_menu()).cloned();
         }
         let list = self.list.filter(|list| list.view.contains(point))?;
         Some(Action::Scroll(list.name, ScrollList::turned(delta)))
@@ -509,6 +537,21 @@ impl Scene {
 
     pub fn without_list<'s>(&self, shapes: &'s [Shape]) -> impl Iterator<Item = &'s Shape> {
         shapes.iter().filter(|shape| !self.is_list(shape))
+    }
+
+    /// Whether what has the keyboard already looks like it, because its row gets a background.
+    pub fn shows_focus(&self, focused: Area) -> bool {
+        fn shows(shapes: &[Shape], area: Area) -> bool {
+            shapes.iter().any(|shape| match shape {
+                Shape::Clipped { shapes, .. } => shows(shapes, area),
+                Shape::Reacting { row, focused, .. } => {
+                    let has_background = |shape: &Shape| matches!(shape, Shape::Box { .. });
+                    row.holds(area) && area.width >= row.width && focused.iter().any(has_background)
+                }
+                _ => false,
+            })
+        }
+        shows(&self.shapes, focused)
     }
 
     pub fn highlight(&self, lit: Area) -> Highlight<'_> {
@@ -710,6 +753,34 @@ mod tests {
         let highlight = scene.highlight(row);
         assert_eq!((highlight.below.len(), highlight.above.len()), (2, 1));
         assert_eq!(highlight.radius, Some(6.0));
+    }
+
+    #[test]
+    fn a_row_with_its_own_look_shows_the_focus_and_its_buttons_do_not() {
+        let mut scene = Scene::new(Size {
+            width: 100.0,
+            height: 100.0,
+        });
+        let row = Area::new(0.0, 10.0, 100.0, 40.0);
+        let look = |focused| Shape::Clipped {
+            area: Area::new(0.0, 0.0, 100.0, 30.0),
+            shapes: vec![Shape::Reacting {
+                row,
+                focused,
+                hovered: Vec::new(),
+                still: Vec::new(),
+            }],
+        };
+        let cut = Area::new(0.0, 10.0, 100.0, 20.0);
+        scene.shapes = vec![look(Vec::new())];
+        assert!(!scene.shows_focus(cut));
+        scene.shapes = vec![look(vec![Shape::Box {
+            area: row,
+            radius: 9.0,
+            fill: Color::white(20),
+        }])];
+        assert!(scene.shows_focus(cut));
+        assert!(!scene.shows_focus(Area::new(70.0, 12.0, 24.0, 24.0)));
     }
 
     #[test]

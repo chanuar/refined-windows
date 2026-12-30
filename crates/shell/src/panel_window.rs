@@ -23,7 +23,7 @@ use refined_windows_core::dock_drag::DropSpot;
 use refined_windows_core::focus::{self, Direction, FocusStep};
 use refined_windows_core::grid_drag::GridDrag;
 use refined_windows_core::hotkey::Modifiers;
-use refined_windows_core::layout::{Dpi, Rect};
+use refined_windows_core::layout::{BesideText, Dpi, Rect, Side, beside_text};
 use refined_windows_core::scene::{Action, Area, Point, Scene, Size};
 use refined_windows_core::scene_change::{Turn, common_ends};
 use refined_windows_core::scroll::ScrollMove;
@@ -38,18 +38,21 @@ use crate::control::{
 };
 use crate::foreground::is_held;
 use crate::glass::{Glass, to_f32};
-use crate::panel_visual::{MARGIN_DIPS, Marked, PanelVisual, animations_enabled, scale_of};
+use crate::panel_visual::{Hangs, MARGIN_DIPS, Marked, PanelVisual, animations_enabled, scale_of};
 use crate::pill_window::set_window_attribute;
-use crate::shell::dips_to_whole;
+use crate::shell::{dips_to_whole, whole_pixels};
 use crate::stacking;
 use crate::win32::{
     WM_MOUSELEAVE, drag_threshold, has_capture, is_foreground, left_button_down, packed_wheel,
-    register_class, release_capture, room_above, track_leave,
+    register_class, release_capture, room_above, screen_with, track_leave,
 };
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Panel");
 const GAP_ABOVE_BAND_DIPS: f32 = 12.0;
 const EDGE_DIPS: f32 = 12.0;
+const GAP_BESIDE_TEXT_DIPS: f32 = 6.0;
+/// How far to the left of the text cursor the panel starts.
+const LEFT_OF_CARET_DIPS: f32 = 14.0;
 const PANEL_CORNER_DIPS: f32 = 22.0;
 const MENU_CORNER_DIPS: f32 = 16.0;
 const KEY_WAS_DOWN: isize = 1 << 30;
@@ -63,11 +66,56 @@ pub(crate) struct Anchor {
     pub(crate) pill: Rect,
     pub(crate) band: Rect,
     pub(crate) dpi: u32,
+    /// Without it the panel stands on the band.
+    pub(crate) beside_text: Option<BesideText>,
 }
 
 impl Anchor {
+    /// For a panel of up to `height` next to a line of text, or next to the pointer.
+    pub(crate) fn beside_line(glass: &Glass, line: Rect, height: f32) -> Option<Self> {
+        let screen = screen_with(line.left, line.top)?;
+        let scale = scale_of(glass.enlarged_for_reading(screen.dpi).value());
+        let pixels = |dips: f32| whole_pixels(dips * scale);
+        let free = Rect {
+            top: screen.work.top + pixels(EDGE_DIPS),
+            bottom: screen.work.bottom - pixels(EDGE_DIPS),
+            ..screen.work
+        };
+        let gap = pixels(GAP_BESIDE_TEXT_DIPS);
+        let around = pixels(LEFT_OF_CARET_DIPS);
+        Some(Self {
+            pill: Rect {
+                left: line.left - around,
+                right: line.left + around,
+                ..line
+            },
+            band: Rect {
+                top: screen.work.bottom.min(screen.whole.bottom - 1),
+                bottom: screen.whole.bottom,
+                ..screen.work
+            },
+            dpi: screen.dpi.value(),
+            beside_text: Some(beside_text(line, free, gap, pixels(height))),
+        })
+    }
+
     pub(crate) const fn middle(&self) -> i32 {
         i32::midpoint(self.pill.left, self.pill.right)
+    }
+
+    /// The height of the screen the panel grows from.
+    fn origin(&self) -> i32 {
+        match self.beside_text.map(|beside| beside.side) {
+            Some(Side::Above(edge) | Side::Below(edge)) => edge,
+            None => self.band.top,
+        }
+    }
+
+    fn hangs(&self) -> Hangs {
+        match self.beside_text.map(|beside| beside.side) {
+            Some(Side::Below(_)) => Hangs::FromItsTop,
+            _ => Hangs::OnItsBottom,
+        }
     }
 }
 
@@ -94,9 +142,8 @@ impl PanelContent {
             | Self::Tray
             | Self::Sound
             | Self::Connections
-            | Self::Start
-            | Self::Clipboard => PANEL_CORNER_DIPS,
-            Self::DockMenu | Self::BandMenu => MENU_CORNER_DIPS,
+            | Self::Start => PANEL_CORNER_DIPS,
+            Self::DockMenu | Self::BandMenu | Self::Clipboard => MENU_CORNER_DIPS,
         }
     }
 }
@@ -195,7 +242,7 @@ impl PanelWindow {
     ) -> Result<Self> {
         set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
         set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
-        let mut visual = PanelVisual::new(glass, hwnd, content.corner_dips())?;
+        let mut visual = PanelVisual::new(glass, hwnd, content.corner_dips(), anchor.hangs())?;
         visual.apply_look(glass, look)?;
         let dpi = fitting_dpi(glass, scene.size, anchor);
         visual.fit(scene.size, dpi)?;
@@ -338,24 +385,21 @@ impl PanelWindow {
         self.visual.animate_close(glass, self.source_in_window())
     }
 
-    /// On the edge of the band, below which nothing of the panel is seen.
     fn source_in_window(&self) -> Vector2 {
         let Size { width, height } = self.scene.size;
         let rect = window_rect(width, height, &self.anchor, self.dpi);
-        let below = self.anchor.band.top - rect.bottom;
-        Vector2::new(
-            to_f32(self.source - rect.left),
-            to_f32(self.window_height + below),
-        )
+        let from_top = match self.anchor.hangs() {
+            Hangs::FromItsTop => self.anchor.origin() - rect.top,
+            Hangs::OnItsBottom => self.window_height + self.anchor.origin() - rect.bottom,
+        };
+        Vector2::new(to_f32(self.source - rect.left), to_f32(from_top))
     }
 
     pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
         let bar_was_lit = self.lights_bar();
         self.pointer = client;
         let hovered = client.and_then(|client| self.hit_at(client));
-        let presses = hovered.is_some_and(|hit| {
-            self.scene.hits[hit].action != Action::Start(StartCommand::CloseMenu)
-        });
+        let presses = hovered.is_some_and(|hit| !self.scene.hits[hit].action.closes_a_menu());
         OVER_ACTION.with(|cell| cell.set(presses));
         let still_lit = self.lights_bar() == bar_was_lit;
         if self.visual.is_scrolling() || (hovered == self.hovered && still_lit) {
@@ -696,7 +740,10 @@ impl PanelWindow {
         let scale = scale_of(self.dpi);
         let margin = (MARGIN_DIPS * scale).round();
         let height = (self.scene.size.height * scale).ceil();
-        (margin, to_f32(self.window_height) - margin - height)
+        match self.anchor.hangs() {
+            Hangs::FromItsTop => (margin, margin),
+            Hangs::OnItsBottom => (margin, to_f32(self.window_height) - margin - height),
+        }
     }
 
     fn place(&mut self, anchor: &Anchor) -> Result<()> {
@@ -707,7 +754,10 @@ impl PanelWindow {
             self.dpi,
         );
         if self.is_turning() {
-            rect.top = rect.top.min(rect.bottom - self.window_height);
+            match anchor.hangs() {
+                Hangs::FromItsTop => rect.bottom = rect.bottom.max(rect.top + self.window_height),
+                Hangs::OnItsBottom => rect.top = rect.top.min(rect.bottom - self.window_height),
+            }
         }
         self.window_height = rect.height();
         self.accessible.place(self.corner(), scale_of(self.dpi));
@@ -758,15 +808,22 @@ pub(crate) enum Click {
 
 pub(crate) fn room_for_panels(glass: &Glass, anchor: &Anchor) -> f32 {
     let dpi = glass.enlarged_for_reading(Dpi::new(anchor.dpi)).value();
+    if let Some(beside) = anchor.beside_text {
+        return to_f32(beside.room) / scale_of(dpi);
+    }
     let above = room_above(anchor.band).map_or(f32::MAX, to_f32);
     above / scale_of(dpi) - GAP_ABOVE_BAND_DIPS - EDGE_DIPS
 }
 
 pub(crate) fn fitting_dpi(glass: &Glass, size: Size, anchor: &Anchor) -> u32 {
-    let Some(room) = room_above(anchor.band) else {
+    let (room, around) = match anchor.beside_text {
+        Some(beside) => (Some(beside.room), 0.0),
+        None => (room_above(anchor.band), GAP_ABOVE_BAND_DIPS + EDGE_DIPS),
+    };
+    let Some(room) = room else {
         return anchor.dpi;
     };
-    let tall = dips_to_whole(size.height + GAP_ABOVE_BAND_DIPS + EDGE_DIPS);
+    let tall = dips_to_whole(size.height + around);
     let wide = dips_to_whole(size.width + EDGE_DIPS * 2.0);
     glass
         .enlarged_for_reading(Dpi::new(anchor.dpi))
@@ -787,12 +844,16 @@ fn window_rect(width: f32, height: f32, anchor: &Anchor, dpi: u32) -> Rect {
     let edge = (EDGE_DIPS * scale).round() as i32;
     let max_left = (anchor.band.right - edge - width).max(anchor.band.left + edge);
     let left = anchor.pill.left.clamp(anchor.band.left + edge, max_left);
-    let bottom = anchor.band.top - (GAP_ABOVE_BAND_DIPS * scale).round() as i32;
+    let top = match anchor.beside_text.map(|beside| beside.side) {
+        Some(Side::Below(top)) => top,
+        Some(Side::Above(bottom)) => bottom - height,
+        None => anchor.band.top - (GAP_ABOVE_BAND_DIPS * scale).round() as i32 - height,
+    };
     Rect {
         left: left - margin,
-        top: bottom - height - margin,
+        top: top - margin,
         right: left + width + margin,
-        bottom: bottom + margin,
+        bottom: top + height + margin,
     }
 }
 

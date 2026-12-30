@@ -201,6 +201,41 @@ pub fn above_band(band: Rect, dpi: Dpi, center_x: i32, width: u32, height: u32) 
     }
 }
 
+/// The side of a line of text where a panel goes, so the line stays in sight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// With the height of its lower edge.
+    Above(i32),
+    /// With the height of its upper edge.
+    Below(i32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BesideText {
+    pub side: Side,
+    pub room: i32,
+}
+
+/// Below the line when the panel fits there, or else above it. Without room on either side it takes
+/// the larger one.
+pub fn beside_text(line: Rect, free: Rect, gap: i32, height: i32) -> BesideText {
+    let lower_edge = (line.top - gap).clamp(free.top, free.bottom);
+    let upper_edge = (line.bottom + gap).clamp(free.top, free.bottom);
+    let above = BesideText {
+        side: Side::Above(lower_edge),
+        room: lower_edge - free.top,
+    };
+    let below = BesideText {
+        side: Side::Below(upper_edge),
+        room: free.bottom - upper_edge,
+    };
+    if below.room >= height || (above.room < height && below.room >= above.room) {
+        below
+    } else {
+        above
+    }
+}
+
 pub fn dividers_between(placed: &[Option<Rect>]) -> Vec<i32> {
     let mut shown: Vec<Rect> = placed.iter().flatten().copied().collect();
     shown.sort_by_key(|rect| rect.left);
@@ -237,6 +272,54 @@ fn total_width(widths: &[i32], shown: &[bool], gap: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FREE: Rect = Rect {
+        left: 0,
+        top: 10,
+        right: 2560,
+        bottom: 1380,
+    };
+
+    fn line_at(top: i32) -> Rect {
+        Rect {
+            left: 400,
+            top,
+            right: 402,
+            bottom: top + 20,
+        }
+    }
+
+    #[test]
+    fn a_panel_goes_below_the_text_while_it_fits() {
+        let beside = beside_text(line_at(500), FREE, 6, 392);
+        assert_eq!(beside.side, Side::Below(526));
+        assert_eq!(beside.room, 854);
+    }
+
+    #[test]
+    fn a_panel_goes_above_the_text_near_the_bottom_of_the_screen() {
+        let beside = beside_text(line_at(1200), FREE, 6, 392);
+        assert_eq!(beside.side, Side::Above(1194));
+        assert_eq!(beside.room, 1184);
+    }
+
+    #[test]
+    fn a_panel_that_fits_on_neither_side_takes_the_larger_one() {
+        let low = Rect {
+            bottom: 500,
+            ..FREE
+        };
+        assert_eq!(beside_text(line_at(200), low, 6, 392).room, 274);
+        assert_eq!(
+            beside_text(line_at(300), low, 6, 392),
+            BesideText {
+                side: Side::Above(294),
+                room: 284,
+            }
+        );
+        let out_of_sight = beside_text(line_at(2000), FREE, 6, 392);
+        assert_eq!(out_of_sight.side, Side::Above(FREE.bottom));
+    }
 
     const BAND_1440P: Rect = Rect {
         left: 0,

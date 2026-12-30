@@ -1,3 +1,4 @@
+use crate::clipboard::ClipboardCommand;
 use crate::connections::ConnectionsCommand;
 use crate::scene::{Action, HitArea};
 use crate::sound::SoundCommand;
@@ -22,7 +23,8 @@ pub enum Direction {
 const SAME_ROW: f32 = 0.001;
 
 pub fn moved(hits: &[HitArea], focused: Option<usize>, step: FocusStep) -> Option<usize> {
-    let order = reading_order(hits);
+    let mut order = reading_order(hits);
+    order.retain(|index| !hits[*index].action.closes_a_menu());
     let last = order.len().checked_sub(1)?;
     let current = focused.and_then(|focused| order.iter().position(|index| *index == focused));
     let position = match (step, current) {
@@ -51,7 +53,7 @@ pub fn moved_across(
     let rows = match direction {
         Direction::Up | Direction::Down => hits
             .iter()
-            .filter(|hit| is_beyond(from, hit, direction))
+            .filter(|hit| is_beyond(from, hit, direction) && is_a_stop(hits, hit))
             .map(|hit| hit.area.top),
         Direction::Left | Direction::Right => return moved(hits, focused, step),
     };
@@ -63,9 +65,21 @@ pub fn moved_across(
     let sideways = |hit: &HitArea| (hit.area.left - from.area.left).abs();
     hits.iter()
         .enumerate()
-        .filter(|(_, hit)| (hit.area.top - row).abs() < SAME_ROW)
+        .filter(|(_, hit)| (hit.area.top - row).abs() < SAME_ROW && is_a_stop(hits, hit))
         .min_by(|(_, first), (_, second)| sideways(first).total_cmp(&sideways(second)))
         .map(|(index, _)| index)
+}
+
+/// The arrows go from row to row. The cross of a row is reached from the row itself.
+fn is_a_stop(hits: &[HitArea], hit: &HitArea) -> bool {
+    let is_its_row = |row: &HitArea| match (&row.action, &hit.action) {
+        (
+            Action::Clipboard(ClipboardCommand::Paste { item, .. }),
+            Action::Clipboard(ClipboardCommand::Delete(deleted)),
+        ) => item == deleted && row.area.width > hit.area.width,
+        _ => false,
+    };
+    !hit.action.closes_a_menu() && !hits.iter().any(is_its_row)
 }
 
 fn is_beyond(from: &HitArea, hit: &HitArea, direction: Direction) -> bool {
@@ -236,6 +250,43 @@ mod tests {
         assert_eq!(go(4, Direction::Down), None);
         assert_eq!(go(0, Direction::Up), None);
         assert_eq!(moved_across(&grid, None, Direction::Down), Some(0));
+    }
+
+    #[test]
+    fn arrows_skip_the_cross_of_a_row_but_not_the_one_of_a_menu() {
+        let paste = |item: &str| {
+            Action::Clipboard(ClipboardCommand::Paste {
+                item: item.to_owned(),
+                plain: false,
+            })
+        };
+        let delete = |item: &str| Action::Clipboard(ClipboardCommand::Delete(item.to_owned()));
+        let wide = |top, action| HitArea {
+            area: Area::new(0.0, top, 100.0, 38.0),
+            action,
+        };
+        let list = [
+            hit(80.0, 7.0, delete("a")),
+            wide(0.0, paste("a")),
+            hit(80.0, 47.0, delete("b")),
+            wide(40.0, paste("b")),
+        ];
+        let go = |from, direction| moved_across(&list, Some(from), direction);
+        assert_eq!(go(1, Direction::Down), Some(3));
+        assert_eq!(go(3, Direction::Up), Some(1));
+        assert_eq!(go(1, Direction::Right), Some(0));
+        assert_eq!(go(0, Direction::Down), Some(3));
+
+        let menu = [
+            wide(10.0, paste("a")),
+            wide(50.0, delete("a")),
+            wide(0.0, Action::Clipboard(ClipboardCommand::CloseMenu)),
+        ];
+        let go = |from, direction| moved_across(&menu, from, direction);
+        assert_eq!(go(None, Direction::Down), Some(0));
+        assert_eq!(go(Some(0), Direction::Down), Some(1));
+        assert_eq!(go(Some(0), Direction::Up), None);
+        assert_eq!(moved(&menu, Some(1), FocusStep::Next), Some(0));
     }
 
     #[test]

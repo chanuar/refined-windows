@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Interface, Result};
 
 use refined_windows_core::grid_drag::{GridDrag, TileGrid};
-use refined_windows_core::scene::{Area, Point, Scene, Shape, Size, Wave};
+use refined_windows_core::scene::{Area, Marks, Point, Scene, Shape, Size, Wave};
 use refined_windows_core::scene_change::{CommonEnds, Turn};
 use refined_windows_core::scroll::ScrollList;
 
@@ -52,6 +52,22 @@ pub(crate) struct Marked {
     pub(crate) focused: Option<Area>,
     /// The scroll bar is under the pointer or held.
     pub(crate) bar: bool,
+}
+
+impl Marked {
+    const fn areas(self) -> Marks {
+        Marks {
+            focused: self.focused,
+            hovered: self.hovered,
+        }
+    }
+}
+
+/// What stays where it is when the height of the panel changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hangs {
+    OnItsBottom,
+    FromItsTop,
 }
 
 struct Page {
@@ -87,8 +103,9 @@ pub(crate) struct PanelVisual {
     _target: DesktopWindowTarget,
     root: ContainerVisual,
     moving: ContainerVisual,
-    /// Stands on the bottom of the window, so only its height changes when the panel does.
+    /// Fixed to one end of the window, so only its height changes when the panel does.
     frame: ContainerVisual,
+    hangs: Hangs,
     shadow: DropShadow,
     mask: CompositionDrawingSurface,
     clip: RectangleClip,
@@ -108,7 +125,7 @@ pub(crate) struct PanelVisual {
 }
 
 impl PanelVisual {
-    pub(crate) fn new(glass: &Glass, window: HWND, corner_dips: f32) -> Result<Self> {
+    pub(crate) fn new(glass: &Glass, window: HWND, corner_dips: f32, hangs: Hangs) -> Result<Self> {
         let interop: ICompositorDesktopInterop = glass.compositor.cast()?;
         // SAFETY: `window` is a live window owned by this thread, which also owns the compositor.
         let target = unsafe { interop.CreateDesktopWindowTarget(window, true) }?;
@@ -120,8 +137,10 @@ impl PanelVisual {
         target.SetRoot(&root)?;
         root.Children()?.InsertAtTop(&moving)?;
         let frame = compositor.CreateContainerVisual()?;
-        frame.SetRelativeOffsetAdjustment(Vector3::new(0.0, 1.0, 0.0))?;
-        frame.SetAnchorPoint(Vector2::new(0.0, 1.0))?;
+        if hangs == Hangs::OnItsBottom {
+            frame.SetRelativeOffsetAdjustment(Vector3::new(0.0, 1.0, 0.0))?;
+            frame.SetAnchorPoint(Vector2::new(0.0, 1.0))?;
+        }
         moving.Children()?.InsertAtTop(&frame)?;
 
         let mask = new_surface(&glass.graphics)?;
@@ -164,6 +183,7 @@ impl PanelVisual {
             root,
             moving,
             frame,
+            hangs,
             shadow,
             mask,
             clip,
@@ -196,7 +216,11 @@ impl PanelVisual {
         let scale = scale_of(dpi);
         let size = pixel_size(size, scale);
         let margin = (MARGIN_DIPS * scale).round();
-        self.frame.SetOffset(Vector3::new(margin, -margin, 0.0))?;
+        let inwards = match self.hangs {
+            Hangs::OnItsBottom => -margin,
+            Hangs::FromItsTop => margin,
+        };
+        self.frame.SetOffset(Vector3::new(margin, inwards, 0.0))?;
         self.frame.StopAnimation(&HEIGHT.into())?;
         self.frame.SetSize(size)?;
         self.dress(size, dpi)
@@ -405,7 +429,7 @@ impl PanelVisual {
         let moving_list = scene.list.as_ref().filter(|_| self.is_scrolling());
         let hole = self.dragging.as_ref().and_then(PanelDrag::hole);
         draw_on(&self.content.surface, to_f32_dpi(dpi), |context| {
-            let painter = Painter::new(context, glass.text())?;
+            let painter = Painter::new(context, glass.text())?.with_marks(marked.areas());
             let origin = Point { x: 0.0, y: 0.0 };
             let paint = |shapes| {
                 if moving_list.is_some() {
@@ -430,7 +454,10 @@ impl PanelVisual {
                 clear_area(context, hole);
             }
             match marked.focused.filter(|_| hole.is_none()) {
-                Some(area) if !moving_list.is_some_and(|list| is_row(list, area)) => {
+                Some(area)
+                    if !moving_list.is_some_and(|list| is_row(list, area))
+                        && !scene.shows_focus(area) =>
+                {
                     outline_focus(context, glass, area)
                 }
                 _ => Ok(()),
@@ -496,8 +523,11 @@ fn draw_rows(
     dpi: u32,
 ) -> Result<()> {
     scrolling.draw(list, dpi, |context, origin| {
-        Painter::new(context, glass.text())?.paint_shapes(scene.list_rows(), origin)?;
-        match marked.focused.filter(|area| is_row(list, *area)) {
+        Painter::new(context, glass.text())?
+            .with_marks(marked.areas())
+            .paint_shapes(scene.list_rows(), origin)?;
+        let outlined = |area: &Area| is_row(list, *area) && !scene.shows_focus(*area);
+        match marked.focused.filter(outlined) {
             Some(area) => {
                 let top = area.top + origin.y;
                 outline_focus(context, glass, Area { top, ..area })

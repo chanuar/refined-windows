@@ -94,6 +94,7 @@ impl SecondaryBand {
             pill: self.status.shown_rect()?,
             band: self.rect,
             dpi: self.dpi.value(),
+            beside_text: None,
         })
     }
 
