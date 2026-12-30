@@ -120,6 +120,7 @@ const SPARE_MEMORY_MS: u32 = 3_000;
 const START_KEY_TIMER: usize = 18;
 const PASTE_TIMER: usize = 19;
 const CARET_TIMER: usize = 20;
+const DOCK_SETTLE_TIMER: usize = 21;
 const PANEL_TURN_MS: u32 = 260;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -457,6 +458,24 @@ impl State {
             self.refresh_open_preview();
         }
         self.keep_drag_in_step();
+        self.settle_docks_later();
+    }
+
+    fn settle_docks_later(&self) {
+        let docks = self
+            .dock
+            .iter()
+            .chain(self.secondaries.iter().map(SecondaryBand::dock));
+        if let Some(wait) = docks.filter_map(PillWindow::settles_in).max() {
+            self.schedule(DOCK_SETTLE_TIMER, autohiding::milliseconds(wait));
+        }
+    }
+
+    fn settle_docks(&mut self) {
+        self.place_dock();
+        for secondary in &mut self.secondaries {
+            secondary.place_dock(&self.glass);
+        }
     }
 
     fn dock_spaces(&self) -> Vec<DockSpace> {
@@ -1963,6 +1982,7 @@ fn timer_fired(control: HWND, timer: usize) {
         PREVIEW_SHOW_TIMER | PREVIEW_HIDE_TIMER => {
             with_state(|state| state.preview_timer_fired(timer));
         }
+        DOCK_SETTLE_TIMER => with_state(State::settle_docks),
         ISLANDS_TIMER => with_state(State::refresh_merge),
         PANEL_CLOSE_TIMER => with_state(|state| state.closing_panel = None),
         PANEL_TURN_TIMER => with_state(State::settle_panel),

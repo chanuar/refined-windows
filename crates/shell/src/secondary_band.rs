@@ -329,7 +329,7 @@ impl SecondaryBand {
         .all(Result::is_ok)
     }
 
-    fn place_dock(&mut self, glass: &Glass) {
+    pub(crate) fn place_dock(&mut self, glass: &Glass) {
         if self.out_of_sight() {
             return;
         }

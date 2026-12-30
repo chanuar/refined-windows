@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -18,7 +20,7 @@ use refined_windows_core::dock_drag::Arrangement;
 use refined_windows_core::highlight::{self, RoundedArea};
 use refined_windows_core::layout::{Dpi, Rect};
 use refined_windows_core::scene::{Action, Area, Point, Size};
-use refined_windows_core::tile::Tile;
+use refined_windows_core::tile::{self, Tile};
 
 use crate::accessibility::{self, Accessible, Kind, Press};
 use crate::appearance::Look;
@@ -27,12 +29,14 @@ use crate::control::{
     WM_PILL_PRESS, WM_PILL_WHEEL,
 };
 use crate::glass::{
-    Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, centered, to_f32, to_f32_dpi,
+    Fit, Glass, Highlight, PillShape, PillVisual, STANDARD_DPI, centered, to_f32, to_f32_dpi,
 };
+use crate::panel_visual::animations_enabled;
 use crate::presenter::PillView;
 use crate::shell::whole_pixels;
 use crate::slide::Slide;
 use crate::stacking;
+use crate::tiles::MAKE_ROOM;
 use crate::win32::{
     WM_MOUSELEAVE, left_button_down, packed_wheel, register_class, release_capture, track_leave,
 };
@@ -42,11 +46,21 @@ pub(crate) fn scale_of(dpi: Dpi) -> f32 {
 }
 
 const CLASS_NAME: PCWSTR = w!("RefinedWindows.Pill");
+const AFTER_MOVING: Duration = Duration::from_millis(40);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Placement {
     rect: Rect,
     dpi: Dpi,
+}
+
+impl Placement {
+    fn has_the_middle_of(self, other: Self) -> bool {
+        self.dpi == other.dpi
+            && self.rect.left + self.rect.right == other.rect.left + other.rect.right
+            && self.rect.top == other.rect.top
+            && self.rect.bottom == other.rect.bottom
+    }
 }
 
 pub(crate) struct PillWindow {
@@ -56,6 +70,10 @@ pub(crate) struct PillWindow {
     shown_at: Option<Placement>,
     visible: bool,
     drawn_at: Option<Placement>,
+    /// Kept when the content changes, unlike `shown_at`.
+    standing: Option<Placement>,
+    tiles_change: bool,
+    moves_until: Option<Instant>,
     pointer: Option<(i32, i32)>,
 }
 
@@ -107,6 +125,9 @@ impl PillWindow {
             shown_at: None,
             visible: false,
             drawn_at: None,
+            standing: None,
+            tiles_change: false,
+            moves_until: None,
             pointer: None,
         })
     }
@@ -116,11 +137,14 @@ impl PillWindow {
     }
 
     pub(crate) fn show_at(&mut self, glass: &Glass, rect: Rect, dpi: Dpi) {
-        let placement = Placement { rect, dpi };
+        let target = Placement { rect, dpi };
+        let starts_moving = self.starts_moving(target);
+        let placement = self.with_room_to_move(target);
         if self.shown_at == Some(placement) && self.drawn_at.is_some() {
             return;
         }
-        self.redraw_if_needed(glass, placement);
+        self.redraw_if_needed(glass, placement, rect.width(), starts_moving);
+        let rect = placement.rect;
         let (after, flags) = stacking::show_in_front();
         // SAFETY: `hwnd` is a window owned by this thread.
         let moved = unsafe {
@@ -135,6 +159,7 @@ impl PillWindow {
             )
         };
         self.shown_at = moved.is_ok().then_some(placement);
+        self.standing = self.shown_at;
         self.visible |= moved.is_ok();
         if let Some(origin) = self.scene_origin() {
             self.accessible.place(origin, scale_of(dpi));
@@ -142,6 +167,39 @@ impl PillWindow {
         if self.pointer.is_some() {
             self.show_hover(glass);
         }
+    }
+
+    fn starts_moving(&mut self, target: Placement) -> bool {
+        let starts = std::mem::take(&mut self.tiles_change)
+            && self
+                .standing
+                .is_some_and(|standing| standing.has_the_middle_of(target))
+            && animations_enabled();
+        if starts {
+            self.moves_until = Some(Instant::now() + MAKE_ROOM);
+        }
+        starts
+    }
+
+    /// The window keeps its width until the icons that leave are gone.
+    fn with_room_to_move(&mut self, target: Placement) -> Placement {
+        let now = Instant::now();
+        if self.moves_until.take_if(|until| *until <= now).is_some() {
+            self.visual.forget_gone_tiles();
+        }
+        self.standing
+            .filter(|standing| {
+                self.moves_until.is_some()
+                    && standing.has_the_middle_of(target)
+                    && standing.rect.width() > target.rect.width()
+            })
+            .unwrap_or(target)
+    }
+
+    /// How long until the window can take the size of its content.
+    pub(crate) fn settles_in(&self) -> Option<Duration> {
+        let until = self.moves_until?;
+        Some(until.saturating_duration_since(Instant::now()) + AFTER_MOVING)
     }
 
     pub(crate) fn set_opacity(&self, opacity: f32) {
@@ -202,12 +260,7 @@ impl PillWindow {
         if self.visual.set_hovered_layers(layers)
             && let Some(drawn) = self.drawn_at
         {
-            let _redrawn = self.visual.redraw(
-                glass,
-                drawn.rect.width(),
-                drawn.rect.height(),
-                drawn.dpi.value(),
-            );
+            let _redrawn = self.visual.redraw(glass, drawn.dpi);
         }
     }
 
@@ -241,7 +294,13 @@ impl PillWindow {
         Some(on_pixels(lit, ground.scale))
     }
 
-    fn redraw_if_needed(&mut self, glass: &Glass, placement: Placement) {
+    fn redraw_if_needed(
+        &mut self,
+        glass: &Glass,
+        placement: Placement,
+        pill_width: i32,
+        moving: bool,
+    ) {
         let same_size = self.drawn_at.is_some_and(|drawn| {
             drawn.dpi == placement.dpi
                 && drawn.rect.width() == placement.rect.width()
@@ -250,10 +309,14 @@ impl PillWindow {
         if same_size {
             return;
         }
-        let rect = placement.rect;
-        let drawn = self
-            .visual
-            .resize(glass, rect.width(), rect.height(), placement.dpi.value());
+        let fit = Fit {
+            window_width: placement.rect.width(),
+            pill_width,
+            height: placement.rect.height(),
+            dpi: placement.dpi,
+            moving,
+        };
+        let drawn = self.visual.resize(glass, fit);
         self.drawn_at = drawn.is_ok().then_some(placement);
     }
 
@@ -264,6 +327,7 @@ impl PillWindow {
     pub(crate) fn set_shape(&mut self, shape: PillShape) -> Result<()> {
         self.drawn_at = None;
         self.shown_at = None;
+        self.standing = None;
         self.visual.set_shape(shape)
     }
 
@@ -274,8 +338,7 @@ impl PillWindow {
 
     /// Only a pill in sight that keeps its size can stay where it is.
     pub(crate) fn redraw_in_place(&mut self, glass: &Glass, view: &PillView) -> bool {
-        let Some(Placement { rect, dpi }) = self.shown_at.filter(|_| self.drawn_at.is_some())
-        else {
+        let Some(Placement { dpi, .. }) = self.shown_at.filter(|_| self.drawn_at.is_some()) else {
             return false;
         };
         let keeps_size = self.visual.scene().is_some_and(|scene| {
@@ -285,10 +348,7 @@ impl PillWindow {
             return false;
         }
         self.take_view(Some(view));
-        let drawn = self
-            .visual
-            .redraw(glass, rect.width(), rect.height(), dpi.value());
-        if drawn.is_err() {
+        if self.visual.redraw(glass, dpi).is_err() {
             return false;
         }
         if self.pointer.is_some() {
@@ -303,6 +363,8 @@ impl PillWindow {
     }
 
     fn take_view(&mut self, view: Option<&PillView>) {
+        let tiles = view.map_or(&[][..], |view| &view.scene.tiles);
+        self.tiles_change |= !tile::same_places(self.tiles(), tiles);
         self.visual.set_scene(view.map(|view| view.scene.clone()));
         let name = view.map_or("", |view| view.name.as_str());
         set_accessible_name(self.hwnd, name);
@@ -399,6 +461,8 @@ impl PillWindow {
             )
         };
         self.shown_at = None;
+        self.standing = None;
+        self.moves_until = None;
         self.visible = false;
         self.pointer = None;
         self.visual.darken();

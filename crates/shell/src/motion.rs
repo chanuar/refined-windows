@@ -61,6 +61,18 @@ impl<'a> Glide<'a> {
         on.StartAnimation(&property.into(), &animation)
     }
 
+    pub(crate) fn vector2(
+        &self,
+        on: &CompositionObject,
+        property: &str,
+        value: Vector2,
+    ) -> Result<()> {
+        let animation = self.compositor.CreateVector2KeyFrameAnimation()?;
+        animation.InsertKeyFrameWithEasingFunction(1.0, value, &self.easing)?;
+        animation.SetDuration(self.duration)?;
+        on.StartAnimation(&property.into(), &animation)
+    }
+
     pub(crate) fn color(&self, on: &CompositionObject, property: &str, value: Color) -> Result<()> {
         let animation = self.compositor.CreateColorKeyFrameAnimation()?;
         animation.InsertKeyFrameWithEasingFunction(1.0, value, &self.easing)?;
