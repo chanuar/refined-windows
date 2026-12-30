@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -7,7 +7,8 @@ use windows::System::DispatcherQueueController;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
     CompositionBrush, CompositionColorBrush, CompositionDrawingSurface, CompositionGraphicsDevice,
-    Compositor, ContainerVisual, RectangleClip, SpriteVisual,
+    CompositionNineGridBrush, CompositionObject, Compositor, ContainerVisual, RectangleClip,
+    SpriteVisual,
 };
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -44,7 +45,7 @@ use crate::saturation::saturated;
 use crate::slide::{Slide, slide};
 use crate::spare_memory::SpareMemory;
 use crate::text::Text;
-use crate::tiles::TileLayer;
+use crate::tiles::{Ground, MAKE_ROOM, TileLayer};
 
 pub(crate) const STANDARD_DPI: f32 = 96.0;
 const BACKDROP_SATURATION: f32 = 1.4;
@@ -162,9 +163,23 @@ impl PillShape {
     }
 }
 
+/// The window can be wider than the pill while the pill shrinks.
+#[derive(Clone, Copy)]
+pub(crate) struct Fit {
+    pub(crate) window_width: i32,
+    pub(crate) pill_width: i32,
+    pub(crate) height: i32,
+    pub(crate) dpi: Dpi,
+    pub(crate) moving: bool,
+}
+
+/// `body` hangs from the middle of the window, so what is inside stays still on the screen when
+/// the window of the dock changes its width.
 pub(crate) struct PillVisual {
     _target: DesktopWindowTarget,
     root: ContainerVisual,
+    body: ContainerVisual,
+    stage: ContainerVisual,
     clip: RectangleClip,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
@@ -172,6 +187,8 @@ pub(crate) struct PillVisual {
     highlight_clip: RectangleClip,
     highlighted: Option<Highlight>,
     content: SpriteVisual,
+    stretched: CompositionNineGridBrush,
+    size: Vector2,
     light: Option<PointerLight>,
     tiles: Option<TileLayer>,
     surface: CompositionDrawingSurface,
@@ -187,9 +204,14 @@ impl PillVisual {
         let target = unsafe { interop.CreateDesktopWindowTarget(window, true) }?;
         let compositor = &glass.compositor;
         let root = compositor.CreateContainerVisual()?;
-        let clip = compositor.CreateRectangleClip()?;
-        root.SetClip(&clip)?;
+        root.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
         target.SetRoot(&root)?;
+        let body = compositor.CreateContainerVisual()?;
+        body.SetRelativeOffsetAdjustment(Vector3::new(0.5, 0.0, 0.0))?;
+        let clip = compositor.CreateRectangleClip()?;
+        body.SetClip(&clip)?;
+        root.Children()?.InsertAtTop(&body)?;
+        let stage = compositor.CreateContainerVisual()?;
 
         let backdrop = filling_sprite(compositor)?;
         let tint = filling_sprite(compositor)?;
@@ -200,17 +222,24 @@ impl PillVisual {
         let highlight_clip = compositor.CreateRectangleClip()?;
         highlight.SetClip(&highlight_clip)?;
         let surface = new_surface(&glass.graphics)?;
-        let content = filling_sprite(compositor)?;
-        content.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
+        let content = compositor.CreateSpriteVisual()?;
+        let picture = compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        content.SetBrush(&picture)?;
+        let stretched = compositor.CreateNineGridBrush()?;
+        stretched.SetSource(&picture)?;
 
-        let children = root.Children()?;
-        children.InsertAtTop(&backdrop)?;
-        children.InsertAtTop(&tint)?;
-        children.InsertAtTop(&highlight)?;
+        let glass_layers = stage.Children()?;
+        glass_layers.InsertAtTop(&backdrop)?;
+        glass_layers.InsertAtTop(&tint)?;
+        glass_layers.InsertAtTop(&highlight)?;
+        let children = body.Children()?;
+        children.InsertAtTop(&stage)?;
         children.InsertAtTop(&content)?;
         Ok(Self {
             _target: target,
             root,
+            body,
+            stage,
             clip,
             backdrop,
             tint,
@@ -218,6 +247,8 @@ impl PillVisual {
             highlight_clip,
             highlighted: None,
             content,
+            stretched,
+            size: Vector2::new(0.0, 0.0),
             light: None,
             tiles: None,
             surface,
@@ -304,9 +335,8 @@ impl PillVisual {
         true
     }
 
-    pub(crate) fn redraw(&self, glass: &Glass, width: i32, height: i32, dpi: u32) -> Result<()> {
-        let size = Vector2::new(to_f32(width), to_f32(height));
-        self.draw(glass, size, to_f32_dpi(dpi))
+    pub(crate) fn redraw(&self, glass: &Glass, dpi: Dpi) -> Result<()> {
+        self.draw(glass, self.size, to_f32_dpi(dpi.value()))
     }
 
     pub(crate) fn apply_look(&self, glass: &Glass, look: Look) -> Result<()> {
@@ -318,49 +348,88 @@ impl PillVisual {
             .SetIsVisible(look == Look::Glass && self.shape.has_glass())
     }
 
-    pub(crate) fn resize(
-        &mut self,
-        glass: &Glass,
-        width: i32,
-        height: i32,
-        dpi: u32,
-    ) -> Result<()> {
-        let size = Vector2::new(to_f32(width), to_f32(height));
-        let scale = to_f32_dpi(dpi) / STANDARD_DPI;
-        let corner = self.shape.corner_dips(size.y / scale) * scale;
-        self.root.SetSize(size)?;
-        self.clip.SetRight(size.x)?;
-        self.clip.SetBottom(size.y)?;
-        round_corners(&self.clip, corner)?;
+    pub(crate) fn resize(&mut self, glass: &Glass, fit: Fit) -> Result<()> {
+        let window = Vector2::new(to_f32(fit.window_width), to_f32(fit.height));
+        self.size = Vector2::new(to_f32(fit.pill_width), window.y);
+        let dpi = to_f32_dpi(fit.dpi.value());
+        let scale = dpi / STANDARD_DPI;
+        self.stage.SetSize(window)?;
+        self.stage
+            .SetOffset(Vector3::new(-window.x / 2.0, 0.0, 0.0))?;
         self.surface.Resize(SizeInt32 {
-            Width: width,
-            Height: height,
+            Width: fit.pill_width,
+            Height: fit.height,
         })?;
-        self.update_tiles(glass, size, scale)?;
-        self.draw(glass, size, to_f32_dpi(dpi))
+        self.stretch(glass, window.x, scale, fit.moving)?;
+        self.update_tiles(glass, window, scale, fit.moving)?;
+        self.draw(glass, self.size, dpi)
     }
 
-    fn update_tiles(&mut self, glass: &Glass, size: Vector2, scale: f32) -> Result<()> {
+    fn stretch(&self, glass: &Glass, window: f32, scale: f32, moving: bool) -> Result<()> {
+        let size = self.size;
+        let corner = self.shape.corner_dips(size.y / scale) * scale;
+        let half = if self.shape.has_glass() {
+            size.x
+        } else {
+            window
+        } / 2.0;
+        self.clip.SetBottom(size.y)?;
+        round_corners(&self.clip, corner)?;
+        if self.has_tiles() {
+            self.stretched.SetLeftInset(corner)?;
+            self.stretched.SetRightInset(corner)?;
+            self.content.SetBrush(&self.stretched)?;
+        }
+        let left = Vector3::new(-size.x / 2.0, 0.0, 0.0);
+        let clip: CompositionObject = self.clip.cast()?;
+        let content: CompositionObject = self.content.cast()?;
+        if moving {
+            let glide = Glide::over(&glass.compositor, MAKE_ROOM)?;
+            glide.number(&clip, "Left", -half)?;
+            glide.number(&clip, "Right", half)?;
+            glide.vector2(&content, "Size", size)?;
+            return glide.vector(&content, "Offset", left);
+        }
+        clip.StopAnimation(&"Left".into())?;
+        clip.StopAnimation(&"Right".into())?;
+        content.StopAnimation(&"Size".into())?;
+        content.StopAnimation(&"Offset".into())?;
+        self.clip.SetLeft(-half)?;
+        self.clip.SetRight(half)?;
+        self.content.SetSize(size)?;
+        self.content.SetOffset(left)
+    }
+
+    fn update_tiles(
+        &mut self,
+        glass: &Glass,
+        window: Vector2,
+        scale: f32,
+        moving: bool,
+    ) -> Result<()> {
         let Some(scene) = self.scene.as_ref().filter(|scene| !scene.tiles.is_empty()) else {
             return Ok(());
         };
-        let children = self.root.Children()?;
         if self.light.is_none() {
             let light = PointerLight::along_outline(glass)?;
-            children.InsertBelow(light.visual(), &self.content)?;
+            self.stage.Children()?.InsertAtTop(light.visual())?;
             self.light = Some(light);
         }
         if self.tiles.is_none() {
             let tiles = TileLayer::new(glass)?;
-            children.InsertAbove(tiles.visual(), &self.content)?;
+            self.body.Children()?.InsertAtTop(tiles.visual())?;
             self.tiles = Some(tiles);
         }
         if let Some(light) = self.light.as_mut() {
-            light.resize(glass, size, scale)?;
+            light.resize(glass, window, scale)?;
         }
-        let origin = centered(scene, size.x / scale, size.y / scale);
+        let Point { x, y } = centered(scene, self.size.x / scale, self.size.y / scale);
+        let origin = Point {
+            x: x - self.size.x / scale / 2.0,
+            y,
+        };
         match self.tiles.as_mut() {
-            Some(tiles) => tiles.update(glass, &scene.tiles, origin, scale),
+            Some(tiles) => tiles.update(glass, &scene.tiles, Ground { origin, scale }, moving),
             None => Ok(()),
         }
     }
@@ -401,6 +470,12 @@ impl PillVisual {
     pub(crate) fn return_tiles(&mut self, glass: &Glass) {
         if let (Some(scene), Some(layer)) = (&self.scene, self.tiles.as_mut()) {
             let _returned = layer.return_home(glass, &scene.tiles);
+        }
+    }
+
+    pub(crate) fn forget_gone_tiles(&mut self) {
+        if let Some(tiles) = self.tiles.as_mut() {
+            let _forgotten = tiles.forget_gone(Instant::now());
         }
     }
 

@@ -64,6 +64,12 @@ impl Pose {
     }
 }
 
+pub fn same_places(one: &[Tile], other: &[Tile]) -> bool {
+    one.iter()
+        .map(|tile| (&tile.id, tile.area))
+        .eq(other.iter().map(|tile| (&tile.id, tile.area)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +83,29 @@ mod tests {
                 raise: 0.0
             }
         );
+    }
+
+    #[test]
+    fn only_a_change_of_order_or_width_moves_the_tiles() {
+        let tile = |id: &str, left, active| Tile {
+            id: id.to_owned(),
+            area: Area::new(left, 0.0, 44.0, 36.0),
+            icon: Area::new(left + 9.0, 4.0, 26.0, 26.0),
+            shapes: Vec::new(),
+            active,
+            mark: None,
+            lane: Lane::Pinned,
+        };
+        let row = [tile("a", 6.0, false), tile("b", 50.0, false)];
+        assert!(same_places(
+            &row,
+            &[tile("a", 6.0, true), tile("b", 50.0, false)]
+        ));
+        assert!(!same_places(
+            &row,
+            &[tile("b", 6.0, false), tile("a", 50.0, false)]
+        ));
+        assert!(!same_places(&row, &row[..1]));
     }
 
     #[test]

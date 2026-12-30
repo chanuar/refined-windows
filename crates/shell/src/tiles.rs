@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::Graphics::SizeInt32;
@@ -21,21 +21,34 @@ use crate::shell::dips_to_whole;
 const SINK: Duration = Duration::from_millis(80);
 const ENTER: Duration = Duration::from_millis(160);
 const RETURN: Duration = Duration::from_millis(220);
-const MAKE_ROOM: Duration = Duration::from_millis(180);
+pub(crate) const MAKE_ROOM: Duration = Duration::from_millis(200);
+const APPEARING_SCALE: f32 = 0.6;
 const OVERSAMPLING: f32 = 2.0;
 const SAME_SCALE: f32 = 0.001;
 /// Moving the anchor lifts the icon on top of its pose, so both can change at the same time.
 const LIFT: &str = "AnchorPoint.Y";
 const HOP_HEIGHT: f32 = 0.19;
 
+/// Where the row stands, with its middle at zero.
+#[derive(Clone, Copy)]
+pub(crate) struct Ground {
+    pub(crate) origin: Point,
+    pub(crate) scale: f32,
+}
+
 pub(crate) struct TileLayer {
     visual: ContainerVisual,
     tiles: Vec<TileVisual>,
+    leaving: Vec<Leaving>,
     hovered: Option<String>,
     pressed: Option<String>,
     held: Option<String>,
-    origin: Point,
-    scale: f32,
+    ground: Ground,
+}
+
+struct Leaving {
+    slot: ContainerVisual,
+    gone_at: Instant,
 }
 
 struct TileVisual {
@@ -62,11 +75,14 @@ impl TileLayer {
         Ok(Self {
             visual: glass.compositor.CreateContainerVisual()?,
             tiles: Vec::new(),
+            leaving: Vec::new(),
             hovered: None,
             pressed: None,
             held: None,
-            origin: Point { x: 0.0, y: 0.0 },
-            scale: 1.0,
+            ground: Ground {
+                origin: Point { x: 0.0, y: 0.0 },
+                scale: 1.0,
+            },
         })
     }
 
@@ -78,16 +94,16 @@ impl TileLayer {
         &mut self,
         glass: &Glass,
         tiles: &[Tile],
-        origin: Point,
-        scale: f32,
+        ground: Ground,
+        moving: bool,
     ) -> Result<()> {
-        self.origin = origin;
-        self.scale = scale;
-        self.remove_missing(tiles)?;
+        self.ground = ground;
+        self.forget_gone(Instant::now())?;
+        self.remove_missing(glass, tiles, moving)?;
         for tile in tiles {
             let index = self.position_of(glass, tile)?;
             let touch = self.touch_of(&tile.id);
-            self.tiles[index].update(glass, tile, origin, scale, touch)?;
+            self.tiles[index].update(glass, tile, ground, moving, touch)?;
         }
         Ok(())
     }
@@ -149,9 +165,9 @@ impl TileLayer {
             self.press(glass, None)?;
             self.hover(glass, None)?;
         }
-        let (origin, scale) = (self.origin, self.scale);
+        let ground = self.ground;
         for (tile, &left) in tiles.iter().zip(&arrangement.lefts) {
-            let place = slot_offset(left, tile.area.top, origin, scale);
+            let place = slot_offset(left, tile.area.top, ground);
             let Some(shown) = self.shown(&tile.id) else {
                 continue;
             };
@@ -167,11 +183,11 @@ impl TileLayer {
 
     pub(crate) fn return_home(&mut self, glass: &Glass, tiles: &[Tile]) -> Result<()> {
         self.held = None;
-        let (origin, scale) = (self.origin, self.scale);
+        let ground = self.ground;
         for tile in tiles {
             if let Some(shown) = self.shown(&tile.id) {
                 shown.detour = None;
-                let home = slot_offset(tile.area.left, tile.area.top, origin, scale);
+                let home = slot_offset(tile.area.left, tile.area.top, ground);
                 shown.glide_to(glass, home)?;
             }
         }
@@ -192,6 +208,7 @@ impl TileLayer {
     }
 
     pub(crate) fn rest(&mut self) -> Result<()> {
+        self.forget_leaving()?;
         self.pressed = None;
         let hovered = self.hovered.take();
         let Some(tile) = self
@@ -204,17 +221,37 @@ impl TileLayer {
         tile.place(Pose::of(tile.active, Touch::Away))
     }
 
-    fn remove_missing(&mut self, tiles: &[Tile]) -> Result<()> {
-        let children = self.visual.Children()?;
-        let mut removed = Ok(());
-        self.tiles.retain(|shown| {
-            let kept = tiles.iter().any(|tile| tile.id == shown.id);
-            if !kept && let Err(error) = children.Remove(&shown.slot) {
-                removed = Err(error);
+    fn remove_missing(&mut self, glass: &Glass, tiles: &[Tile], moving: bool) -> Result<()> {
+        let missing = self
+            .tiles
+            .extract_if(.., |shown| !tiles.iter().any(|tile| tile.id == shown.id));
+        let gone_at = Instant::now() + MAKE_ROOM;
+        for tile in missing {
+            if moving {
+                tile.vanish(glass)?;
+                self.leaving.push(Leaving {
+                    slot: tile.slot,
+                    gone_at,
+                });
+            } else {
+                self.visual.Children()?.Remove(&tile.slot)?;
             }
-            kept
-        });
-        removed
+        }
+        Ok(())
+    }
+
+    pub(crate) fn forget_gone(&mut self, now: Instant) -> Result<()> {
+        let children = self.visual.Children()?;
+        self.leaving
+            .extract_if(.., |leaving| leaving.gone_at <= now)
+            .try_for_each(|leaving| children.Remove(&leaving.slot))
+    }
+
+    fn forget_leaving(&mut self) -> Result<()> {
+        let children = self.visual.Children()?;
+        self.leaving
+            .drain(..)
+            .try_for_each(|leaving| children.Remove(&leaving.slot))
     }
 
     fn position_of(&mut self, glass: &Glass, tile: &Tile) -> Result<usize> {
@@ -268,18 +305,27 @@ impl TileVisual {
         &mut self,
         glass: &Glass,
         tile: &Tile,
-        origin: Point,
-        scale: f32,
+        ground: Ground,
+        moving: bool,
         touch: Touch,
     ) -> Result<()> {
         let left = self.detour.unwrap_or(tile.area.left);
-        self.put(slot_offset(left, tile.area.top, origin, scale))?;
-        self.active = tile.active;
-        let resized = (self.scale - scale).abs() > SAME_SCALE;
-        if resized {
-            self.resize(tile, scale)?;
+        let place = slot_offset(left, tile.area.top, ground);
+        let appears = moving && self.place.is_none();
+        if moving && !appears {
+            self.glide_to(glass, place)?;
+        } else {
+            self.put(place)?;
         }
-        self.center_icon(tile);
+        self.active = tile.active;
+        let resized = (self.scale - ground.scale).abs() > SAME_SCALE;
+        if resized {
+            self.resize(tile, ground.scale)?;
+        }
+        self.center_icon(glass, tile, moving)?;
+        if appears {
+            self.appear(glass)?;
+        }
         self.draw(glass, tile)?;
         self.pose(glass, touch)?;
         if tile.mark.is_some() {
@@ -307,6 +353,24 @@ impl TileVisual {
         Ok(())
     }
 
+    fn appear(&self, glass: &Glass) -> Result<()> {
+        self.slot
+            .SetScale(Vector3::new(APPEARING_SCALE, APPEARING_SCALE, 1.0))?;
+        self.slot.SetOpacity(0.0)?;
+        self.grow_or_shrink(glass, 1.0, 1.0)
+    }
+
+    fn vanish(&self, glass: &Glass) -> Result<()> {
+        self.grow_or_shrink(glass, APPEARING_SCALE, 0.0)
+    }
+
+    fn grow_or_shrink(&self, glass: &Glass, scale: f32, opacity: f32) -> Result<()> {
+        let glide = Glide::over(&glass.compositor, MAKE_ROOM)?;
+        let slot = self.slot.cast()?;
+        glide.vector(&slot, "Scale", Vector3::new(scale, scale, 1.0))?;
+        glide.number(&slot, "Opacity", opacity)
+    }
+
     fn resize(&mut self, tile: &Tile, scale: f32) -> Result<()> {
         self.scale = scale;
         self.drawn = None;
@@ -325,15 +389,26 @@ impl TileVisual {
     }
 
     /// The slots get narrower as apps open, so the icon moves inside its slot.
-    fn center_icon(&mut self, tile: &Tile) {
+    fn center_icon(&mut self, glass: &Glass, tile: &Tile, moving: bool) -> Result<()> {
         let home = Vector2::new(
             ((tile.icon.left - tile.area.left) * self.scale).round(),
             ((tile.icon.top - tile.area.top) * self.scale).round(),
         );
-        if self.icon_home != home {
-            self.icon_home = home;
-            self.pose = None;
+        if self.icon_home == home {
+            return Ok(());
         }
+        self.icon_home = home;
+        self.slot.SetCenterPoint(Vector3::new(
+            tile.area.width * self.scale / 2.0,
+            tile.area.height * self.scale / 2.0,
+            0.0,
+        ))?;
+        let Some(pose) = self.pose.filter(|_| moving) else {
+            self.pose = None;
+            return Ok(());
+        };
+        let glide = Glide::over(&glass.compositor, MAKE_ROOM)?;
+        glide.vector(&self.icon.cast()?, "Offset", self.offset_for(pose))
     }
 
     fn draw(&mut self, glass: &Glass, tile: &Tile) -> Result<()> {
@@ -443,7 +518,7 @@ impl TileVisual {
     }
 }
 
-fn slot_offset(left: f32, top: f32, origin: Point, scale: f32) -> Vector3 {
+fn slot_offset(left: f32, top: f32, Ground { origin, scale }: Ground) -> Vector3 {
     Vector3::new(
         ((origin.x + left) * scale).round(),
         ((origin.y + top) * scale).round(),
@@ -471,7 +546,12 @@ mod tests {
 
     use super::*;
 
-    const ORIGIN: Point = Point { x: 0.0, y: 0.0 };
+    const fn ground(scale: f32) -> Ground {
+        Ground {
+            origin: Point { x: 0.0, y: 0.0 },
+            scale,
+        }
+    }
 
     fn row(ids: &str) -> Vec<Tile> {
         let mut left = 6.0;
@@ -506,7 +586,7 @@ mod tests {
         let glass = Glass::new().unwrap();
         let mut layer = TileLayer::new(&glass).unwrap();
         let before = row("abc");
-        layer.update(&glass, &before, ORIGIN, 1.5).unwrap();
+        layer.update(&glass, &before, ground(1.5), false).unwrap();
         assert_eq!(lefts(&layer, "abc"), [9, 69, 129]);
         let held = Arrangement {
             held: 0,
@@ -517,7 +597,7 @@ mod tests {
         layer.hover(&glass, Some("c")).unwrap();
         assert_eq!(layer.hovered.as_deref(), Some("a"));
         let after = row("bac");
-        layer.update(&glass, &after, ORIGIN, 1.5).unwrap();
+        layer.update(&glass, &after, ground(1.5), false).unwrap();
         assert_eq!(lefts(&layer, "abc"), [75, 9, 129]);
         layer.return_home(&glass, &after).unwrap();
         assert_eq!(lefts(&layer, "bac"), [9, 69, 129]);
@@ -530,7 +610,9 @@ mod tests {
     fn a_pressed_tile_rises_when_let_go_and_when_the_pointer_leaves() {
         let glass = Glass::new().unwrap();
         let mut layer = TileLayer::new(&glass).unwrap();
-        layer.update(&glass, &row("ab"), ORIGIN, 1.0).unwrap();
+        layer
+            .update(&glass, &row("ab"), ground(1.0), false)
+            .unwrap();
         layer.hover(&glass, Some("a")).unwrap();
         layer.press(&glass, Some("a")).unwrap();
         assert_eq!(layer.touch_of("a"), Touch::Pressed);
@@ -549,17 +631,35 @@ mod tests {
         let glass = Glass::new().unwrap();
         let mut layer = TileLayer::new(&glass).unwrap();
         let mut tiles = row("a");
-        layer.update(&glass, &tiles, ORIGIN, 1.0).unwrap();
+        layer.update(&glass, &tiles, ground(1.0), false).unwrap();
         layer.hop(&glass, "a").unwrap();
         assert_eq!(layer.tiles[0].hopping, animations_enabled());
         tiles[0].mark = Some(Mark {
             area: Area::new(10.0, 33.0, 6.0, 3.0),
             fill: SceneColor::white(255),
         });
-        layer.update(&glass, &tiles, ORIGIN, 1.0).unwrap();
+        layer.update(&glass, &tiles, ground(1.0), false).unwrap();
         assert!(!layer.tiles[0].hopping);
         layer.hop(&glass, "a").unwrap();
         assert!(!layer.tiles[0].hopping);
+    }
+
+    #[test]
+    #[ignore = "needs a desktop session with composition"]
+    fn a_tile_that_leaves_stays_until_it_has_faded() {
+        let glass = Glass::new().unwrap();
+        let mut layer = TileLayer::new(&glass).unwrap();
+        let shown = |layer: &TileLayer| layer.visual.Children().unwrap().Count().unwrap();
+        layer
+            .update(&glass, &row("abc"), ground(1.0), false)
+            .unwrap();
+        layer.update(&glass, &row("ac"), ground(1.0), true).unwrap();
+        assert_eq!(lefts(&layer, "ac"), [6, 46]);
+        assert_eq!(shown(&layer), 3);
+        layer.forget_gone(Instant::now() + MAKE_ROOM).unwrap();
+        assert_eq!(shown(&layer), 2);
+        layer.update(&glass, &row("a"), ground(1.0), false).unwrap();
+        assert_eq!(shown(&layer), 1);
     }
 
     #[test]
@@ -568,7 +668,7 @@ mod tests {
         let glass = Glass::new().unwrap();
         let mut layer = TileLayer::new(&glass).unwrap();
         let tiles = row("abc");
-        layer.update(&glass, &tiles, ORIGIN, 1.0).unwrap();
+        layer.update(&glass, &tiles, ground(1.0), false).unwrap();
         let held = Arrangement {
             held: 2,
             lefts: vec![46.0, 86.0, 6.0],

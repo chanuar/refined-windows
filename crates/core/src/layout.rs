@@ -146,14 +146,15 @@ pub fn place_pills(
         .collect()
 }
 
+/// As wide on both sides of the middle, so the middle stays where it is with every width.
 pub fn centered_in_band(band: Rect, dpi: Dpi, spacing: BandSpacing, width: u32) -> Rect {
-    let width = dpi.to_pixels(width);
+    let half = (dpi.to_pixels(width) + 1) / 2;
     let inset = dpi.to_pixels(spacing.vertical_inset);
-    let left = band.center_x() - width / 2;
+    let middle = band.center_x();
     Rect {
-        left,
+        left: middle - half,
         top: band.top + inset,
-        right: left + width,
+        right: middle + half,
         bottom: band.bottom - inset,
     }
 }
@@ -381,6 +382,17 @@ mod tests {
         let dock = centered_in_band(BAND_1440P, Dpi::new(120), BandSpacing::DEFAULT, 400);
         assert_eq!(dock.width(), 500);
         assert_eq!(dock.left, 1030);
+    }
+
+    #[test]
+    fn the_middle_of_the_dock_never_moves() {
+        for dpi in [96, 120, 144, 168] {
+            for width in 300..310 {
+                let dock = centered_in_band(BAND_1440P, Dpi::new(dpi), BandSpacing::DEFAULT, width);
+                assert_eq!(dock.left + dock.right, BAND_1440P.center_x() * 2);
+                assert!(dock.width() >= Dpi::new(dpi).to_pixels(width));
+            }
+        }
     }
 
     #[test]
