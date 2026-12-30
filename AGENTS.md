@@ -95,6 +95,8 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - The preview is moved by springs (`core/src/spring.rs`), so it turns around from where it is when the pointer changes its mind. Do not replace them with animations of a fixed length.
 - A panel grows out of the button that opens it and shrinks back towards it, so whoever opens one says where it comes from (`PanelWindow.source`). The panel from before fades under the new one instead of vanishing.
 - A dock icon sinks while it is pressed (`Touch` in `core/src/tile.rs`) and hops while its app opens. The hops stop when the app shows a window, or after four.
+- The dock slides when an app opens or closes. What moves hangs from the middle of its window, which never changes place, so a new width does not shake the icons. The window keeps the wider size until the icons that leave are gone (`PillWindow::settles_in`).
+- Corners have three sizes, in `core/src/corners.rs`: panels, cards and rows. Pills and islands stay round.
 - A few seconds after a panel closes, `SpareMemory` gives back what drawing it left behind. The drawing device runs on the processor, so its caches are memory of the app.
 - An open panel never jumps. When its height changes or `Action::turn` gives a turn, what both scenes share at the top and at the bottom stays whole and the rest fades. Its window keeps the taller size until the panel has shrunk. Without the animations of Windows it changes at once.
 - A long list glides: its rows are drawn once, with one view more on each side, and the compositor moves them (`PanelScroll`). Nothing is drawn per frame, so keep it that way.
