@@ -129,6 +129,9 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - `SetHistoryItemAsContent` answers before the clipboard changes and does nothing for the item that Windows put last. `Reader::put_back` deals with both, and pastes only when the clipboard holds the chosen item, which Windows marks with its id (`ClipboardHistoryItemId`). Do not write with `Clipboard::SetContent`: `Flush` never comes back without a message loop.
 - `Ctrl+V` is only pressed once the program from before has the keyboard again and no modifier is held, within 2 seconds. With an administrator program Windows ignores it and the item stays copied. The program from before is only remembered from one panel to the next that takes its place, and opening a panel forgets a paste that still waits.
 - Pasting without format leaves only the text, marked so that it does not enter the history again.
+- With its shortcut it opens next to the text cursor, below the line or above it when it does not fit, and keeps that place until it closes. The program in front is asked on a thread of its own (`text_caret.rs`) and has 150 ms; then the panel opens next to the pointer. Programs made with Chromium are never asked through UI Automation, because that turns on their whole accessibility.
+- What changes in a row under the pointer or the keyboard, like its cross, is a `Shape::Reacting`, so the shell draws it without asking for a new scene.
+- **Delete all** asks first. Deleting one item does not.
 - An app cannot pin an item nor tell which ones are pinned. **Delete all** keeps the pinned ones because Windows does.
 
 ## Contracts: notifications
