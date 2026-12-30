@@ -27,6 +27,8 @@ const BADGE_RING_ALPHA: u8 = 150;
 const BADGE_TEXT_SIZE: f32 = 9.0;
 const INDICATOR_HEIGHT: f32 = 3.0;
 const INDICATOR_BOTTOM: f32 = 2.0;
+const SECOND_MARK_WIDTH: f32 = 4.0;
+const SECOND_MARK_GAP: f32 = 3.0;
 const RUNNING_WIDTH: f32 = 6.0;
 const ACTIVE_WIDTH: f32 = 18.0;
 const START_TILE_ID: &str = "start";
@@ -198,6 +200,7 @@ fn start_tile(slot: Area, palette: &Palette) -> Tile {
         shapes: squares.into(),
         active: false,
         mark: None,
+        second_mark: None,
         lane: Lane::Fixed,
     }
 }
@@ -539,15 +542,7 @@ fn app_tile(slot: &DockSlot<'_>, area: Area, palette: &Palette, metrics: &dyn Te
     if let Some(label) = count_label(slot.unread) {
         shapes.extend(unread_badge(icon, label, palette, metrics));
     }
-    let mark = indicator(slot.item, palette).map(|(width, fill)| Mark {
-        area: Area::new(
-            area.left + (area.width - width) / 2.0,
-            PILL_HEIGHT - INDICATOR_BOTTOM - INDICATOR_HEIGHT,
-            width,
-            INDICATOR_HEIGHT,
-        ),
-        fill,
-    });
+    let [mark, second_mark] = marks_under(slot.item, area, palette);
     Tile {
         id: slot.item.app.as_str().to_owned(),
         area,
@@ -555,6 +550,7 @@ fn app_tile(slot: &DockSlot<'_>, area: Area, palette: &Palette, metrics: &dyn Te
         shapes,
         active: slot.item.active,
         mark,
+        second_mark,
         lane: if slot.item.pinned {
             Lane::Pinned
         } else {
@@ -602,6 +598,30 @@ fn unread_badge(
             max_width: None,
         },
     ]
+}
+
+fn marks_under(item: &DockItem, slot: Area, palette: &Palette) -> [Option<Mark>; 2] {
+    let Some((width, fill)) = indicator(item, palette) else {
+        return [None, None];
+    };
+    let several = item.windows.len() > 1;
+    let total = if several {
+        width + SECOND_MARK_GAP + SECOND_MARK_WIDTH
+    } else {
+        width
+    };
+    let left = slot.left + (slot.width - total) / 2.0;
+    let mark = |left, width| Mark {
+        area: Area::new(
+            left,
+            PILL_HEIGHT - INDICATOR_BOTTOM - INDICATOR_HEIGHT,
+            width,
+            INDICATOR_HEIGHT,
+        ),
+        fill,
+    };
+    let second = several.then(|| mark(left + width + SECOND_MARK_GAP, SECOND_MARK_WIDTH));
+    [Some(mark(left, width)), second]
 }
 
 fn indicator(item: &DockItem, palette: &Palette) -> Option<(f32, Color)> {
@@ -1039,6 +1059,28 @@ mod tests {
         );
         let lanes: Vec<Lane> = scene.tiles.iter().map(|tile| tile.lane).collect();
         assert_eq!(lanes, [Lane::Fixed, Lane::Pinned, Lane::Open]);
+    }
+
+    #[test]
+    fn several_windows_add_one_mark_and_keep_both_in_the_middle() {
+        let slot = Area::new(50.0, 0.0, 44.0, PILL_HEIGHT);
+        let palette = Palette::dark();
+        let marks = |windows: &[u64], active| {
+            marks_under(&item("browser", windows, active, false), slot, &palette)
+        };
+        assert_eq!(marks(&[], false), [None, None]);
+        assert_eq!(marks(&[1], false)[1], None);
+        assert_eq!(marks(&[1, 2], false), marks(&[1, 2, 3, 4], false));
+        for active in [false, true] {
+            let [Some(first), Some(second)] = marks(&[1, 2], active) else {
+                panic!("two marks");
+            };
+            assert_eq!(first.fill, second.fill);
+            let before = first.area.left - slot.left;
+            let after = slot.left + slot.width - second.area.left - second.area.width;
+            assert!((before - after).abs() < 0.01);
+            assert!(second.area.left > first.area.left + first.area.width);
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use windows::UI::Composition::{
 use windows::core::{Interface, Result};
 
 use refined_windows_core::dock_drag::Arrangement;
-use refined_windows_core::scene::{Color as SceneColor, Point, Shape};
+use refined_windows_core::scene::{Area, Color as SceneColor, Point, Shape};
 use refined_windows_core::tile::{Mark, Pose, Tile, Touch};
 
 use crate::glass::{Glass, STANDARD_DPI, draw_on, new_surface, round_corners};
@@ -58,16 +58,21 @@ struct TileVisual {
     detour: Option<f32>,
     icon: SpriteVisual,
     surface: CompositionDrawingSurface,
-    mark: SpriteVisual,
-    mark_clip: RectangleClip,
-    mark_brush: CompositionColorBrush,
+    mark: MarkVisual,
+    second_mark: MarkVisual,
     icon_home: Vector2,
     scale: f32,
     drawn: Option<Vec<Shape>>,
     active: bool,
     pose: Option<Pose>,
     hopping: bool,
-    shown_mark: Option<Mark>,
+}
+
+struct MarkVisual {
+    sprite: SpriteVisual,
+    clip: RectangleClip,
+    brush: CompositionColorBrush,
+    shown: Option<Mark>,
 }
 
 impl TileLayer {
@@ -272,14 +277,11 @@ impl TileVisual {
         let surface = new_surface(&glass.graphics)?;
         let icon = compositor.CreateSpriteVisual()?;
         icon.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
-        let mark = compositor.CreateSpriteVisual()?;
-        let mark_brush = compositor.CreateColorBrush()?;
-        mark.SetBrush(&mark_brush)?;
-        mark.SetOpacity(0.0)?;
-        let mark_clip = compositor.CreateRectangleClip()?;
-        mark.SetClip(&mark_clip)?;
+        let mark = MarkVisual::new(glass)?;
+        let second_mark = MarkVisual::new(glass)?;
         let children = slot.Children()?;
-        children.InsertAtTop(&mark)?;
+        children.InsertAtTop(&mark.sprite)?;
+        children.InsertAtTop(&second_mark.sprite)?;
         children.InsertAtTop(&icon)?;
         Ok(Self {
             id,
@@ -289,15 +291,13 @@ impl TileVisual {
             icon,
             surface,
             mark,
-            mark_clip,
-            mark_brush,
+            second_mark,
             icon_home: Vector2::new(0.0, 0.0),
             scale: 0.0,
             drawn: None,
             active: false,
             pose: None,
             hopping: false,
-            shown_mark: None,
         })
     }
 
@@ -331,7 +331,7 @@ impl TileVisual {
         if tile.mark.is_some() {
             self.land(glass)?;
         }
-        self.show_mark(glass, tile, resized)
+        self.show_marks(glass, tile, resized)
     }
 
     fn put(&mut self, place: Vector3) -> Result<()> {
@@ -428,7 +428,7 @@ impl TileVisual {
     }
 
     fn hop(&mut self, glass: &Glass) -> Result<()> {
-        if self.shown_mark.is_some() || !animations_enabled() {
+        if self.mark.shown.is_some() || !animations_enabled() {
             return Ok(());
         }
         self.hopping = true;
@@ -479,41 +479,71 @@ impl TileVisual {
         Vector3::new(self.icon_home.x, raised, 0.0)
     }
 
-    fn show_mark(&mut self, glass: &Glass, tile: &Tile, resized: bool) -> Result<()> {
-        if self.shown_mark == tile.mark && !resized {
+    fn show_marks(&mut self, glass: &Glass, tile: &Tile, resized: bool) -> Result<()> {
+        self.mark
+            .show(glass, tile.area, tile.mark, self.scale, resized)?;
+        self.second_mark
+            .show(glass, tile.area, tile.second_mark, self.scale, resized)
+    }
+}
+
+impl MarkVisual {
+    fn new(glass: &Glass) -> Result<Self> {
+        let compositor = &glass.compositor;
+        let sprite = compositor.CreateSpriteVisual()?;
+        let brush = compositor.CreateColorBrush()?;
+        sprite.SetBrush(&brush)?;
+        sprite.SetOpacity(0.0)?;
+        let clip = compositor.CreateRectangleClip()?;
+        sprite.SetClip(&clip)?;
+        Ok(Self {
+            sprite,
+            clip,
+            brush,
+            shown: None,
+        })
+    }
+
+    fn show(
+        &mut self,
+        glass: &Glass,
+        slot: Area,
+        mark: Option<Mark>,
+        scale: f32,
+        resized: bool,
+    ) -> Result<()> {
+        if self.shown == mark && !resized {
             return Ok(());
         }
         let at_once = Glide::at_once(&glass.compositor)?;
         let gently = Glide::over(&glass.compositor, RETURN)?;
         let fade = if resized { &at_once } else { &gently };
-        let reshape = if resized || self.shown_mark.is_none() {
+        let reshape = if resized || self.shown.is_none() {
             &at_once
         } else {
             &gently
         };
-        self.shown_mark = tile.mark;
-        let sprite = self.mark.cast()?;
-        let Some(mark) = tile.mark else {
+        self.shown = mark;
+        let sprite = self.sprite.cast()?;
+        let Some(mark) = mark else {
             return fade.number(&sprite, "Opacity", 0.0);
         };
-        let scale = self.scale;
         let height = (mark.area.height * scale).round();
-        let slot_width = (tile.area.width * scale).round();
-        let left = (mark.area.left - tile.area.left) * scale;
+        let left = (mark.area.left - slot.left) * scale;
         let right = left + mark.area.width * scale;
-        self.mark.SetSize(Vector2::new(slot_width, height))?;
-        self.mark.SetOffset(Vector3::new(
+        self.sprite
+            .SetSize(Vector2::new((slot.width * scale).round(), height))?;
+        self.sprite.SetOffset(Vector3::new(
             0.0,
-            ((mark.area.top - tile.area.top) * scale).round(),
+            ((mark.area.top - slot.top) * scale).round(),
             0.0,
         ))?;
-        self.mark_clip.SetBottom(height)?;
-        round_corners(&self.mark_clip, height / 2.0)?;
-        let clip = self.mark_clip.cast()?;
-        let brush = self.mark_brush.cast()?;
+        self.clip.SetBottom(height)?;
+        round_corners(&self.clip, height / 2.0)?;
+        let clip = self.clip.cast()?;
         reshape.number(&clip, "Left", left.round())?;
         reshape.number(&clip, "Right", right.round())?;
-        reshape.color(&brush, "Color", mark_color(mark.fill))?;
+        reshape.color(&self.brush.cast()?, "Color", mark_color(mark.fill))?;
         fade.number(&sprite, "Opacity", 1.0)
     }
 }
@@ -541,7 +571,6 @@ pub(crate) const fn mark_color(color: SceneColor) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use refined_windows_core::scene::Area;
     use refined_windows_core::tile::Lane;
 
     use super::*;
@@ -566,6 +595,7 @@ mod tests {
                     shapes: Vec::new(),
                     active: false,
                     mark: None,
+                    second_mark: None,
                     lane: Lane::Pinned,
                 }
             })

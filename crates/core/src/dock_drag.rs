@@ -212,6 +212,7 @@ mod tests {
                     shapes: Vec::new(),
                     active: false,
                     mark: None,
+                    second_mark: None,
                     lane: match name {
                         'S' => Lane::Fixed,
                         name if name.is_uppercase() => Lane::Pinned,

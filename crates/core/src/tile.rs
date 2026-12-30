@@ -8,6 +8,8 @@ pub struct Tile {
     pub shapes: Vec<Shape>,
     pub active: bool,
     pub mark: Option<Mark>,
+    /// Next to the other one while the app has more than one window.
+    pub second_mark: Option<Mark>,
     pub lane: Lane,
 }
 
@@ -94,6 +96,7 @@ mod tests {
             shapes: Vec::new(),
             active,
             mark: None,
+            second_mark: None,
             lane: Lane::Pinned,
         };
         let row = [tile("a", 6.0, false), tile("b", 50.0, false)];
