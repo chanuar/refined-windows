@@ -82,11 +82,18 @@ impl State {
     pub(super) fn reveal_focused(&mut self) {
         let focused = self.panel.as_ref().and_then(|panel| panel.focused_action());
         if let Some(action) = focused.cloned()
-            && (self.panel_shows(PanelContent::Clock) || self.panel_searches())
+            && self.focused_panel_scrolls()
         {
             self.presenter.focused(&action);
             self.refresh_panel();
         }
+    }
+
+    fn focused_panel_scrolls(&self) -> bool {
+        self.panel_searches()
+            || self.panel.as_ref().is_some_and(|panel| {
+                matches!(panel.content, PanelContent::Clock | PanelContent::Pill(_))
+            })
     }
 
     pub(super) fn panel_shows(&self, content: PanelContent) -> bool {
