@@ -472,7 +472,7 @@ pub(crate) fn window_of_app(app: &AppId) -> Option<WindowId> {
         .map(WindowId)
 }
 
-fn id_of(window: HWND) -> WindowId {
+pub(crate) fn id_of(window: HWND) -> WindowId {
     WindowId(window.0 as usize as u64)
 }
 
