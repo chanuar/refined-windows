@@ -90,7 +90,7 @@ pub(crate) fn claude_pill(stage: &Stage<'_>, on_card: Option<&SessionId>) -> Pil
     for (place, session) in order.iter().take(shown).enumerate() {
         crew.add(stage, session, place, on_card == Some(&session.id));
     }
-    let mut left = crew.left;
+    let mut left = crew.right();
     if order.len() > shown {
         let more = format!("+{}", order.len() - shown);
         let more_style = style(12.0, Weight::Semibold, stage.palette.secondary());
@@ -178,6 +178,15 @@ impl Crew {
             });
         }
         self.left += step;
+    }
+
+    /// Where the drawing of the last figure ends, past its step.
+    fn right(&self) -> f32 {
+        if self.reels.is_empty() {
+            self.left
+        } else {
+            self.left + FIGURE_WIDTH - FIGURE_STEP
+        }
     }
 }
 
