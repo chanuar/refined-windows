@@ -1,6 +1,6 @@
 # Refined Windows
 
-Native Windows 11 app in Rust. It draws glass pills (GitHub, GitLab, Codex and Claude limits, system, media) over the taskbar band, with a panel per pill, and can replace the Windows taskbar with its own. More Windows improvements may follow as optional modules, so avoid baking "bar" into names. Status: early development.
+Native Windows 11 app in Rust. It draws glass pills (Claude Code sessions, GitHub, GitLab, Codex and Claude limits, system, media) over the taskbar band, with a panel per pill, and can replace the Windows taskbar with its own. More Windows improvements may follow as optional modules, so avoid baking "bar" into names. Status: early development.
 
 ## Checks before handoff
 
@@ -66,6 +66,17 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - Each call to `glab` starts a program and takes a request from the site, so keep them few: after the first reading, two every 15 minutes, and three when there are new events (the calendar is only asked for again then, or on a new day). Opening the panel asks again only when its data is over a minute old. `glab` is not asked while the bar is covered.
 - A branch fails when its newest pipeline failed, by number and not by date, because an older one can end later. Canceled and skipped ones do not count.
 - A page of events can be shorter than asked for and not be the last one. Only an empty page, or one that reaches the events already read, ends the list.
+
+## Contracts: Claude Code sessions
+
+- The sessions tell what they do through hooks in the user settings of Claude Code. They are only installed when the user turns the setting on, after keeping a copy, and turning it off removes ours and nothing else. Test with another folder in `CLAUDE_CONFIG_DIR`, never with the real settings.
+- A hook is the short `claude-hook` process. It writes one message to a named pipe of the bar and ends. Whatever goes wrong, it ends in silence and without an error, so Claude Code goes on as if it were not there. Only `PermissionRequest` waits, for the answer of the user.
+- The bar never answers on its own, has no "allow all", and shows the whole command. A command that does not fit has no button to allow it. After an answer, the buttons of the next card ignore clicks for half a second.
+- The first answer wins, in the bar or in Claude. When Claude is answered first it ends the hook, and the request leaves the queue.
+- What the sessions say stays in memory: never in the cache or a log. `claude agents --json` tells the sessions that were already open, once, when the setting is turned on or the app starts. Never read `~/.claude/sessions`, `jobs` or `daemon`: they are not documented and hold keys.
+- A session ends with the process that ran its hook (`ancestors.rs`). A simulated hook needs a parent that stays alive, or its session leaves at once. Runs of `claude -p` are left out.
+- Closing a session of a terminal presses Ctrl+C in its console from the short `claude-close` process. A session of the desktop app is only taken off the bar.
+- The mascots are original drawings in code (`crates/app/src/mascot`). Each frame is drawn once and a timer moves the strip (`reels.rs`), only while something moves in sight: with a fullscreen window, the display off or the animations off there is no timer. Three working mascots cost 0.3 % of one core. Measure again after touching it.
 
 ## Contracts: new versions
 

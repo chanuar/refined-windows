@@ -41,6 +41,17 @@ Click a pill to open its panel.
 - Usage alerts appear at 80%, and again at 92%, as a glass card above the clock. A copy stays in the Windows notification center.
 - Right click a pill for the settings: start with Windows, usage alerts, the own taskbar, the language, which pills to show, the keyboard shortcuts and **Quit Refined Windows**. No pill in sight? Open Refined Windows again and the settings appear.
 
+### Claude Code sessions
+
+Turn on **Claude Code sessions in the bar** in the settings, and each session you have open in a terminal or in the Claude desktop app gets a mascot in the bar.
+
+- When Claude asks a question or wants to run a command, a card opens over the bar and you answer there. With several waiting, one shows at a time and the rest wait their turn. You can also put the card away or answer in Claude, as always.
+- When a session finishes, a card shows the beginning of its answer for a few seconds. When the limit runs out, the bar says when it is back.
+- Click the mascots for the list of sessions: open one, close one of a terminal, or take one of the app off the bar.
+- The options of that list change the mascot and its color, and turn off the animations, the cards or the mascots.
+
+It needs Claude Code 2.1.139 or newer. Sessions in the cloud or on another computer do not appear.
+
 ### A taskbar of its own
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/window-preview-dark.webp"><img src="assets/window-preview-light.webp" width="100%" alt="A click on the calculator in the dock shows its three open windows to choose one"></picture>
@@ -106,6 +117,7 @@ What the panels show stays on your PC:
 - **Clipboard history** is read from Windows while its panel is open and forgotten when it closes. What you pin in it stays in memory until the app closes. None of it is ever saved. What a password manager marks as private is not in it, but a password copied from a note is, as in the panel of Windows.
 - **Search** asks the index of Windows, so it finds what Windows has indexed. The results come from your PC only, and what you type is not saved. To hide the recent files, turn off **Recent files in the Start menu** in the settings.
 - **Nearby networks** are listed by Windows only to apps with location access. The list is read while it is on screen and is not saved. The password of a network goes to Windows, which saves it only if the network accepts it.
+- **Claude Code sessions** tell the bar what they do through [hooks](https://code.claude.com/docs/en/hooks), which are added to the settings of Claude Code when you turn the option on. A copy of those settings is kept first, and turning it off removes only these hooks. What the sessions say stays in memory. Refined Windows never answers for you: without your click, Claude asks as always.
 - **New versions** are looked for in the releases of this repository when the app starts and every 6 hours. The request goes to GitHub without your account and says only which version you have. The app tells you once and never installs anything by itself. To stop it, turn off **Tell me when there is a new version** in the settings; **Check now** still works.
 - **Errors** are written to `errors.log`, in `%LOCALAPPDATA%\Refined Windows`: when it happened, which part failed and the error code. It holds no answers from GitHub, GitLab, Codex or Claude, nothing you type and no names of networks, devices or files. The app never sends it.
 
@@ -121,7 +133,7 @@ If a Claude Code version ever sends `/usage` to a model instead of answering it 
 ## Uninstall
 
 1. If you installed the status line, open a terminal in the app folder and run `.\refined-windows.exe statusline uninstall`.
-2. Right click a pill, turn off **Start with Windows** and choose **Quit Refined Windows**.
+2. Right click a pill, turn off **Claude Code sessions in the bar** and **Start with Windows**, and choose **Quit Refined Windows**.
 3. Delete the app folder and `%LOCALAPPDATA%\Refined Windows`.
 4. Optional: delete the copy of your old Claude Code settings, `%USERPROFILE%\.claude\settings.json.refined-windows-backup`, and the registry key that names the app in notifications, `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\chanuar.RefinedWindows`.
 
