@@ -75,6 +75,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - The first answer wins, in the bar or in Claude. When Claude is answered first it ends the hook, and the request leaves the queue.
 - What the sessions say stays in memory: never in the cache or a log. `claude agents --json` tells the sessions that were already open, once, when the setting is turned on or the app starts. Never read `~/.claude/sessions`, `jobs` or `daemon`: they are not documented and hold keys.
 - A session ends with the process that ran its hook (`ancestors.rs`). A simulated hook needs a parent that stays alive, or its session leaves at once. Runs of `claude -p` are left out.
+- A session of the desktop app opens with its link, by the name the app gives it (`CLAUDE_CODE_HOST_SESSION_ID`) or by its id (`claude://resume?session=`), which goes to the session when the app already has it. Neither is documented. The sessions that were open before the bar do not tell where they are: when Claude Code was started by another `claude.exe`, that is the app.
 - Closing a session of a terminal presses Ctrl+C in its console from the short `claude-close` process. A session of the desktop app is only taken off the bar.
 - The mascots are original drawings in code (`crates/app/src/mascot`). Each frame is drawn once and a timer moves the strip (`reels.rs`), only while something moves in sight: with a fullscreen window, the display off or the animations off there is no timer. Three working mascots cost 0.3 % of one core. Measure again after touching it.
 
