@@ -106,6 +106,10 @@ impl Requests {
         self.waiting.is_empty()
     }
 
+    pub fn has(&self, id: RequestId) -> bool {
+        self.position(id).is_some()
+    }
+
     pub fn len(&self) -> usize {
         self.waiting.len()
     }

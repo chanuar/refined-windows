@@ -57,6 +57,7 @@ impl Figure {
             frames,
             first: seed * 7 % frames,
             gaze,
+            view: None,
             draw: Arc::new(move |frame| {
                 let frame = if self.moves { frame } else { still };
                 moments

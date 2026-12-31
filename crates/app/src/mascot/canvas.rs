@@ -1,4 +1,4 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use refined_windows_core::figure::{Contour, Drawing, Mark, Paint, Placement, Segment, Stop};
 use refined_windows_core::scene::{Color, Point};
@@ -230,14 +230,18 @@ impl Path {
                 self
             }
             "L" => points.iter().fold(self, |path, to| path.line(*to)),
-            "C" => points.chunks_exact(3).fold(self, |path, step| match *step {
-                [first, second, to] => path.curve(first, second, to),
-                _ => path,
-            }),
-            "Q" => points.chunks_exact(2).fold(self, |path, step| match *step {
-                [handle, to] => path.bend(handle, to),
-                _ => path,
-            }),
+            "C" => points
+                .as_chunks()
+                .0
+                .iter()
+                .fold(self, |path, [first, second, to]| {
+                    path.curve(*first, *second, *to)
+                }),
+            "Q" => points
+                .as_chunks()
+                .0
+                .iter()
+                .fold(self, |path, [handle, to]| path.bend(*handle, *to)),
             _ => self.close(),
         }
     }
@@ -267,8 +271,10 @@ fn points_in(numbers: &str) -> Vec<Point> {
         .filter_map(|number| number.parse().ok())
         .collect();
     numbers
-        .chunks_exact(2)
-        .filter_map(|pair| Some(at(*pair.first()?, *pair.get(1)?)))
+        .as_chunks()
+        .0
+        .iter()
+        .map(|[x, y]| at(*x, *y))
         .collect()
 }
 
@@ -508,7 +514,7 @@ fn on_line(points: &[Point], along: f32) -> Point {
     let soft = |before: f32, from: f32, to: f32, after: f32| {
         let bend = 2.0 * before - 5.0 * from + 4.0 * to - after;
         let twist = 3.0 * from - before - 3.0 * to + after;
-        0.5 * (2.0 * from + rest * ((to - before) + rest * (bend + rest * twist)))
+        from + rest * 0.5 * ((to - before) + rest * (bend + rest * twist))
     };
     at(
         soft(before.x, from.x, to.x, after.x),
@@ -530,7 +536,6 @@ pub(super) const fn lerp(from: f32, to: f32, amount: f32) -> f32 {
 }
 
 pub(super) const HALF_TURN: f32 = PI;
-pub(super) const TURN: f32 = TAU;
 
 #[cfg(test)]
 mod tests {

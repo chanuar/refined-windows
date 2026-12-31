@@ -59,6 +59,9 @@ pub(crate) struct SettingsPanel {
     pub(crate) windows_key_opens_start: bool,
     pub(crate) show_recent_files: bool,
     pub(crate) check_for_updates: bool,
+    pub(crate) claude_sessions: bool,
+    /// Its hooks could not be added to the settings of Claude Code.
+    pub(crate) claude_hooks_failed: bool,
     pub(crate) version: VersionRows,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) language: LanguageChoice,
@@ -191,6 +194,7 @@ pub(crate) fn settings_panel(
     if panel.own_taskbar {
         taskbar_rows(&mut column, panel, palette, locale);
     }
+    claude_rows(&mut column, panel, locale);
     language_row(&mut column, panel.language, locale);
     for row in &panel.hotkeys {
         hotkey_row(&mut column, row, locale);
@@ -227,6 +231,37 @@ pub(crate) fn settings_panel(
         Action::Quit,
     );
     column.into_scene(SETTINGS_PANEL_WIDTH, PADDING_BOTTOM)
+}
+
+fn claude_rows(column: &mut Column<'_>, panel: &SettingsPanel, locale: Locale) {
+    let palette = column.palette;
+    switch_row(
+        column,
+        locale.pick(
+            "Sesiones de Claude Code en la barra",
+            "Claude Code sessions in the bar",
+        ),
+        panel.claude_sessions,
+        Preference::ClaudeSessions,
+    );
+    let (note, color) = if panel.claude_sessions && panel.claude_hooks_failed {
+        (
+            locale.pick(
+                "No se han podido cambiar los ajustes de Claude Code, así que no cuenta lo que hace.",
+                "The settings of Claude Code could not be changed, so it does not tell what it does.",
+            ),
+            palette.amber_text,
+        )
+    } else {
+        (
+            locale.pick(
+                "Al activarlo se añaden hooks a los ajustes de Claude Code. Antes se guarda una copia, y al desactivarlo se quitan.",
+                "Turning it on adds hooks to the settings of Claude Code. A copy is kept first, and turning it off removes them.",
+            ),
+            palette.secondary(),
+        )
+    };
+    wrapped_note(column, note, color);
 }
 
 fn warn(column: &mut Column<'_>, lines: &[&str], palette: &Palette) {
@@ -438,6 +473,8 @@ mod tests {
             windows_key_opens_start: true,
             show_recent_files: true,
             check_for_updates: true,
+            claude_sessions: true,
+            claude_hooks_failed: false,
             version: VersionRows::default(),
             pills: vec![
                 PillSwitch {
@@ -496,6 +533,7 @@ mod tests {
                 &Action::Toggle(Preference::StartWithWindows),
                 &Action::Toggle(Preference::UsageAlerts),
                 &Action::Toggle(Preference::OwnTaskbar),
+                &Action::Toggle(Preference::ClaudeSessions),
                 &Action::Toggle(Preference::Language),
                 &Action::RecordHotkey(Shortcut::FirstPanel),
                 &Action::RecordHotkey(Shortcut::Clipboard),
@@ -568,7 +606,15 @@ mod tests {
             .collect();
         assert_eq!(
             tracks,
-            vec![dark.track(), MINT, dark.track(), MINT, dark.track(), MINT]
+            vec![
+                dark.track(),
+                MINT,
+                dark.track(),
+                MINT,
+                MINT,
+                dark.track(),
+                MINT
+            ]
         );
     }
 

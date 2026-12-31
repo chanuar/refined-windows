@@ -16,7 +16,7 @@ use crate::motion::Glide;
 use crate::panel_visual::{pixels_of, scale_of};
 use crate::tiles::mark_color;
 
-const SCROLL: Duration = Duration::from_millis(200);
+pub(crate) const SCROLL: Duration = Duration::from_millis(200);
 
 /// A list on the move. Its rows are drawn once, with one view more on each side, and the
 /// compositor moves them.

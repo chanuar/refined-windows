@@ -31,9 +31,10 @@ use crate::glass::{Glass, STANDARD_DPI, draw_on, filling_sprite, new_surface, to
 use crate::motion::{Glide, span};
 use crate::paint::Painter;
 use crate::panel_drag::PanelDrag;
-use crate::panel_scroll::PanelScroll;
+use crate::panel_scroll::{PanelScroll, SCROLL};
 use crate::panel_turn::{Ends, Picture, TURN, turn_between};
 use crate::panel_wave::wave;
+use crate::reels::{ReelLayer, Stage};
 
 pub(crate) const MARGIN_DIPS: f32 = 56.0;
 const FOCUS_STROKE_DIPS: f32 = 2.0;
@@ -129,6 +130,8 @@ pub(crate) struct PanelVisual {
     scrolling: Option<PanelScroll>,
     dragging: Option<PanelDrag>,
     wave: Option<ContainerVisual>,
+    reels: ReelLayer,
+    casts_shadow: bool,
     border: CompositionDrawingSurface,
     border_brush: CompositionNineGridBrush,
     corner_dips: f32,
@@ -185,6 +188,8 @@ impl PanelVisual {
         let children = frame.Children()?;
         children.InsertAtTop(&shadow_caster)?;
         children.InsertAtTop(&panel)?;
+        let reels = ReelLayer::new(glass)?;
+        children.InsertAtTop(reels.visual())?;
         Ok(Self {
             _target: target,
             root,
@@ -204,6 +209,8 @@ impl PanelVisual {
             scrolling: None,
             dragging: None,
             wave: None,
+            reels,
+            casts_shadow: true,
             border,
             border_brush,
             corner_dips,
@@ -303,6 +310,7 @@ impl PanelVisual {
         dpi: u32,
     ) -> Result<()> {
         self.settle()?;
+        self.move_reels_to(glass, scene, dpi, Some(TURN))?;
         std::mem::swap(&mut self.content, &mut self.previous);
         self.still.SetBrush(&self.content.brush)?;
         self.draw(glass, scene, marked, dpi)?;
@@ -359,6 +367,7 @@ impl PanelVisual {
         let Some(list) = &scene.list else {
             return Ok(());
         };
+        self.move_reels_to(glass, scene, dpi, glides.then_some(SCROLL))?;
         if self.scrolling.is_none() {
             self.settle()?;
             let scrolling = PanelScroll::new(glass, from, dpi)?;
@@ -443,7 +452,13 @@ impl PanelVisual {
         marked: Marked,
         dpi: u32,
     ) -> Result<()> {
-        self.shadow.SetOpacity(glass.chrome().shadow_opacity)?;
+        let shadow = if self.casts_shadow {
+            glass.chrome().shadow_opacity
+        } else {
+            0.0
+        };
+        self.shadow.SetOpacity(shadow)?;
+        self.move_reels_to(glass, scene, dpi, None)?;
         self.draw_border(glass, dpi)?;
         self.content.resize(pixel_size(scene.size, scale_of(dpi)))?;
         let moving_list = scene.list.as_ref().filter(|_| self.is_scrolling());
@@ -487,6 +502,32 @@ impl PanelVisual {
             (Some(scrolling), Some(list)) => draw_rows(scrolling, glass, scene, list, marked, dpi),
             _ => Ok(()),
         }
+    }
+
+    fn move_reels_to(
+        &mut self,
+        glass: &Glass,
+        scene: &Scene,
+        dpi: u32,
+        glide: Option<Duration>,
+    ) -> Result<()> {
+        let stage = Stage {
+            origin: Point { x: 0.0, y: 0.0 },
+            dpi: to_f32_dpi(dpi),
+        };
+        self.reels.update(glass, &scene.reels, stage, glide)
+    }
+
+    pub(crate) const fn reels(&mut self) -> &mut ReelLayer {
+        &mut self.reels
+    }
+
+    pub(crate) fn has_moving_reels(&self) -> bool {
+        self.reels.moves()
+    }
+
+    pub(crate) const fn cast_no_shadow(&mut self) {
+        self.casts_shadow = false;
     }
 
     /// The panel grows out of `source`, a point of its window.

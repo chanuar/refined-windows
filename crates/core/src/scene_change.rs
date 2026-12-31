@@ -23,6 +23,7 @@ pub struct CommonEnds {
 impl Action {
     /// `None` leaves the panel to follow its new height, if it changes.
     pub const fn turn(&self) -> Option<Turn> {
+        use crate::claude::{ClaudeCommand, Neighbor};
         use crate::clipboard::ClipboardCommand;
         use crate::clock_panel::ClockPanelCommand;
         use crate::connections::ConnectionsCommand;
@@ -31,9 +32,17 @@ impl Action {
 
         match self {
             Self::Connections(ConnectionsCommand::GoBack(_))
-            | Self::Start(StartCommand::ShowPinned) => Some(Turn::Backward),
+            | Self::Start(StartCommand::ShowPinned)
+            | Self::Claude(
+                ClaudeCommand::ShowList | ClaudeCommand::ShowNeighbor(Neighbor::Previous),
+            ) => Some(Turn::Backward),
             Self::Connections(ConnectionsCommand::Show(_) | ConnectionsCommand::Choose(_))
-            | Self::Start(StartCommand::ShowAllApps) => Some(Turn::Forward),
+            | Self::Start(StartCommand::ShowAllApps)
+            | Self::Claude(
+                ClaudeCommand::ShowOptions
+                | ClaudeCommand::ShowNeighbor(Neighbor::Next)
+                | ClaudeCommand::SendChoices(_),
+            ) => Some(Turn::Forward),
             Self::ClockPanel(ClockPanelCommand::MoveMonths(months)) => Some(if *months < 0 {
                 Turn::Backward
             } else {
@@ -68,6 +77,7 @@ impl Action {
             | Self::Connections(
                 ConnectionsCommand::Toggle(_) | ConnectionsCommand::AnswerPairing { .. },
             )
+            | Self::Claude(_)
             | Self::Sound(SoundCommand::ToggleMute)
             | Self::Toggle(_) => Some(Turn::Fade),
             _ => None,

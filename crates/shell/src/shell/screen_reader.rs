@@ -16,6 +16,9 @@ impl State {
             }
             return;
         }
+        if self.request_card_pressed_by_screen_reader(sender) {
+            return;
+        }
         let Some(window) = self.pill_windows().find(|window| window.sent(sender)) else {
             return;
         };

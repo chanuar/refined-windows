@@ -88,24 +88,7 @@ impl PillWindow {
         glass: &Glass,
         kind: Kind,
     ) -> Result<Self> {
-        // SAFETY: the class is registered by `register`, every pointer argument is null or static,
-        // and owning the window by the taskbar keeps it above the taskbar in z-order.
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
-                CLASS_NAME,
-                PCWSTR::null(),
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                Some(taskbar),
-                None,
-                Some(instance),
-                None,
-            )
-        }?;
+        let hwnd = create_pill_window(instance, taskbar)?;
         let created = Self::prepare(hwnd, glass, kind);
         if created.is_err() {
             // SAFETY: the window was just created by this thread and nothing else refers to it.
@@ -115,8 +98,7 @@ impl PillWindow {
     }
 
     fn prepare(hwnd: HWND, glass: &Glass, kind: Kind) -> Result<Self> {
-        set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
-        set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))?;
+        let_glass_through(hwnd)?;
         let visual = PillVisual::new(glass, hwnd)?;
         Ok(Self {
             accessible: Accessible::new(hwnd, kind),
@@ -208,7 +190,19 @@ impl PillWindow {
 
     pub(crate) fn hover(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
         self.pointer = client;
+        let point = client.and_then(|client| self.scene_point(client));
+        self.visual.look_at(point);
         self.show_hover(glass);
+    }
+
+    pub(crate) fn has_moving_reels(&self) -> bool {
+        self.shown_at.is_some() && self.visual.has_moving_reels()
+    }
+
+    pub(crate) fn move_reels(&self, glass: &Glass) {
+        if self.has_moving_reels() {
+            self.visual.move_reels(glass);
+        }
     }
 
     pub(crate) fn tiles(&self) -> &[Tile] {
@@ -480,6 +474,33 @@ impl Drop for PillWindow {
             let _destroyed = unsafe { DestroyWindow(self.hwnd) };
         }
     }
+}
+
+/// A window that never takes the keyboard and tells the bar about the pointer.
+pub(crate) fn create_pill_window(instance: HINSTANCE, owner: HWND) -> Result<HWND> {
+    // SAFETY: the class is registered by `register`, every pointer argument is null or static,
+    // and owning the window by the taskbar keeps it above the taskbar in z-order.
+    unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            CLASS_NAME,
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            Some(owner),
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
+pub(crate) fn let_glass_through(hwnd: HWND) -> Result<()> {
+    set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND)?;
+    set_window_attribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &BOOL::from(true))
 }
 
 fn set_accessible_name(hwnd: HWND, label: &str) {

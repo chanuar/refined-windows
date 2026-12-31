@@ -20,6 +20,7 @@ pub enum ListName {
     Notifications,
     Clipboard,
     ClipboardPreview,
+    ClaudeSessions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

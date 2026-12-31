@@ -154,7 +154,7 @@ fn draw_gauge(
     right
 }
 
-fn two_lines(
+pub(crate) fn two_lines(
     shapes: &mut Vec<Shape>,
     left: f32,
     first: (&str, TextStyle),

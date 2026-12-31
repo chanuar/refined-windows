@@ -1,0 +1,776 @@
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use refined_windows_core::claude::{Answer, ClaudeCommand, Mood, Place, RequestId, SessionId};
+use refined_windows_core::claude_requests::Progress;
+use refined_windows_core::claude_sessions::{Event, Session, Sessions};
+use refined_windows_core::scene::{Scene, TextMetrics};
+use refined_windows_core::time::Timestamp;
+use refined_windows_core::usage::UsageLimits;
+use refined_windows_shell::PillView;
+
+use crate::claude_card::{finish_card, request_card};
+use crate::claude_link::{self, ClaudeLink, Incoming, Reply};
+use crate::claude_panel::{ClaudeList, claude_list, claude_options};
+use crate::claude_pill::{Stage, claude_pill};
+use crate::format;
+use crate::language::Locale;
+use crate::local_time::to_local;
+use crate::on_demand::OnDemand;
+use crate::scrolled_list::ListLayout;
+use crate::settings::ClaudeSettings;
+use crate::theme::Palette;
+
+const NOTICE_LASTS: Duration = Duration::from_secs(8);
+const NOTICE_EVERY: Duration = Duration::from_millis(500);
+/// The panel says for how many minutes each session works.
+const PANEL_EVERY: Duration = Duration::from_secs(10);
+const REST_EVERY: Duration = Duration::from_secs(30);
+/// The percentages arrive rounded.
+const ALL_OF_IT: f64 = 99.5;
+
+/// What the pill, the panel and the card are drawn with.
+#[derive(Clone, Copy)]
+pub(crate) struct Drawing<'a> {
+    pub(crate) settings: &'a ClaudeSettings,
+    pub(crate) palette: &'a Palette,
+    pub(crate) metrics: &'a dyn TextMetrics,
+    pub(crate) locale: Locale,
+    pub(crate) now: Timestamp,
+}
+
+impl<'a> Drawing<'a> {
+    fn on(self, sessions: &'a Sessions, limit_is_back: Option<Timestamp>) -> Stage<'a> {
+        let back = limit_is_back.and_then(to_local);
+        Stage {
+            sessions,
+            settings: self.settings,
+            limit_is_back: back
+                .zip(to_local(self.now))
+                .map(|(back, today)| format::on_moment(today, back, self.locale)),
+            palette: self.palette,
+            metrics: self.metrics,
+            locale: self.locale,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ClaudeState {
+    link: OnDemand<ClaudeLink>,
+    take_hooks_out: Option<Box<dyn Fn()>>,
+    pub(crate) sessions: Sessions,
+    replies: HashMap<RequestId, Reply>,
+    pub(crate) hooks_failed: bool,
+    shows_options: bool,
+    closing: Option<SessionId>,
+    notice: Option<Notice>,
+    is_panel_open: bool,
+    limit_is_back: Option<Timestamp>,
+    pub(crate) list: ListLayout,
+}
+
+/// A session has finished. It goes away by itself, but not while the pointer is over it.
+struct Notice {
+    session: SessionId,
+    left: Duration,
+    counts_since: Option<Instant>,
+    is_hovered: bool,
+}
+
+impl Notice {
+    const fn new(session: SessionId) -> Self {
+        Self {
+            session,
+            left: NOTICE_LASTS,
+            counts_since: None,
+            is_hovered: false,
+        }
+    }
+
+    fn is_over(&self, now: Instant) -> bool {
+        self.counts_since
+            .is_some_and(|since| now.duration_since(since) >= self.left)
+    }
+
+    /// It only counts while the user can see it.
+    fn count(&mut self, now: Instant) {
+        if !self.is_hovered {
+            self.counts_since.get_or_insert(now);
+        }
+    }
+
+    fn hover(&mut self, is_hovered: bool, now: Instant) {
+        self.is_hovered = is_hovered;
+        if is_hovered && let Some(since) = self.counts_since.take() {
+            self.left = self.left.saturating_sub(now.duration_since(since));
+        }
+    }
+}
+
+impl ClaudeState {
+    pub(crate) fn started_by(
+        start: impl Fn() -> Option<ClaudeLink> + 'static,
+        take_hooks_out: impl Fn() + 'static,
+    ) -> Self {
+        Self {
+            link: OnDemand::started_by(start),
+            take_hooks_out: Some(Box::new(take_hooks_out)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn run_while(&mut self, is_on: bool) {
+        self.link.run_while(is_on);
+        self.hooks_failed = is_on && self.link.running.is_none();
+    }
+
+    pub(crate) const fn is_running(&self) -> bool {
+        self.link.running.is_some()
+    }
+
+    pub(crate) fn turn_off(&mut self) {
+        let link = std::mem::take(&mut self.link);
+        let take_hooks_out = self.take_hooks_out.take();
+        if let Some(take_out) = &take_hooks_out {
+            take_out();
+        }
+        *self = Self {
+            link,
+            take_hooks_out,
+            ..Self::default()
+        };
+        self.link.run_while(false);
+    }
+
+    pub(crate) fn take(&mut self, settings: &ClaudeSettings, now: Instant) {
+        let news: Vec<Incoming> = self
+            .link
+            .running
+            .as_ref()
+            .map_or_default(|link| link.take().collect());
+        for incoming in news {
+            self.hear(incoming, settings, now);
+        }
+        let requests = &self.sessions.requests;
+        self.replies.retain(|id, _| requests.has(*id));
+        let is_over = |notice: &Notice| {
+            let session = self.sessions.get(&notice.session);
+            let has_finished =
+                session.is_some_and(|session| self.sessions.mood_of(session) == Mood::Finished);
+            !has_finished || notice.is_over(now)
+        };
+        if self.notice.as_ref().is_some_and(is_over) {
+            self.notice = None;
+        }
+    }
+
+    fn hear(&mut self, incoming: Incoming, settings: &ClaudeSettings, now: Instant) {
+        match incoming {
+            Incoming::Told(report) => {
+                let is_free = !self.is_panel_open && self.sessions.requests.on_card().is_none();
+                if let Some(Event::Finished(session)) = self.sessions.hear(report)
+                    && settings.finish_cards
+                    && is_free
+                {
+                    self.notice = Some(Notice::new(session));
+                }
+            }
+            Incoming::Asked {
+                id,
+                report,
+                request,
+                reply,
+            } => {
+                self.sessions.ask(id, report, request);
+                self.replies.insert(id, reply);
+                let is_free = !self.is_panel_open && self.sessions.requests.on_card().is_none();
+                if settings.cards && is_free {
+                    self.show(id, now);
+                }
+            }
+            Incoming::Withdrawn(id) => {
+                self.sessions.requests.remove(id, now);
+            }
+            Incoming::ProcessEnded(process) => self.sessions.process_ended(process),
+            Incoming::HooksReady(are_ready) => self.hooks_failed = !are_ready,
+        }
+    }
+
+    fn show(&mut self, id: RequestId, now: Instant) {
+        self.notice = None;
+        self.sessions.requests.show(id, now);
+    }
+
+    /// The next readings already talk about the window after, so the time is kept until it comes.
+    pub(crate) fn follow_the_limit(&mut self, limits: Option<&UsageLimits>, now: Timestamp) {
+        let waits = self
+            .sessions
+            .in_order()
+            .iter()
+            .any(|session| self.sessions.mood_of(session) == Mood::OutOfLimit);
+        if !waits {
+            self.limit_is_back = None;
+        } else if self.limit_is_back.is_none_or(|back| back > now) {
+            let next = limits.and_then(end_of_the_limit).filter(|back| *back > now);
+            self.limit_is_back = next.or(self.limit_is_back);
+        }
+        self.sessions.rest(now, self.limit_is_back);
+    }
+
+    pub(crate) fn pill(&self, drawing: Drawing<'_>) -> Option<PillView> {
+        self.link.running.as_ref()?;
+        let stage = drawing.on(&self.sessions, self.limit_is_back);
+        Some(claude_pill(&stage, self.on_card()))
+    }
+
+    pub(crate) fn on_card(&self) -> Option<&SessionId> {
+        match self.sessions.requests.on_card() {
+            Some((_, waiting)) => Some(&waiting.session),
+            None => self.notice.as_ref().map(|notice| &notice.session),
+        }
+    }
+
+    pub(crate) fn card(&self, drawing: Drawing<'_>, room: f32) -> Option<PillView> {
+        let stage = &drawing.on(&self.sessions, self.limit_is_back);
+        let session = self.sessions.get(self.on_card()?)?;
+        Some(match self.sessions.requests.on_card() {
+            Some(waiting) => request_card(stage, session, waiting, room),
+            None => finish_card(stage, session),
+        })
+    }
+
+    pub(crate) fn card_in_sight(&mut self, now: Instant) {
+        if let Some(notice) = &mut self.notice {
+            notice.count(now);
+        }
+    }
+
+    pub(crate) fn hover_card(&mut self, is_hovered: bool, now: Instant) {
+        if let Some(notice) = &mut self.notice {
+            notice.hover(is_hovered, now);
+        }
+    }
+
+    pub(crate) fn panel(&mut self, drawing: Drawing<'_>) -> Scene {
+        let stage = drawing.on(&self.sessions, self.limit_is_back);
+        if self.shows_options {
+            return claude_options(&stage);
+        }
+        let (scene, list) = claude_list(&ClaudeList {
+            stage,
+            scrolled: self.list.scrolled,
+            closing: self.closing.as_ref(),
+            hooks_failed: self.hooks_failed,
+            now: drawing.now,
+        });
+        self.list = list;
+        scene
+    }
+
+    /// Whether the settings changed too.
+    pub(crate) fn run(
+        &mut self,
+        command: &ClaudeCommand,
+        settings: &mut ClaudeSettings,
+        at: (Timestamp, Instant),
+    ) -> bool {
+        let (now, instant) = at;
+        match command {
+            ClaudeCommand::ShowList => self.shows_options = false,
+            ClaudeCommand::ShowOptions => {
+                self.shows_options = true;
+                self.closing = None;
+            }
+            ClaudeCommand::OpenSession(session) => self.open(session, now),
+            ClaudeCommand::CloseSession(session) => self.ask_to_close(session),
+            ClaudeCommand::CloseWhileItWorks(session) => self.close(session),
+            ClaudeCommand::KeepOpen => self.closing = None,
+            ClaudeCommand::ShowRequest(id) => self.show(*id, instant),
+            ClaudeCommand::ShowNeighbor(neighbor) => {
+                self.sessions.requests.show_neighbor(*neighbor, instant);
+            }
+            ClaudeCommand::HideCard => self.hide_card(now),
+            ClaudeCommand::Allow(id) => self.permit(*id, Answer::Allow, instant),
+            ClaudeCommand::Deny(id) => self.permit(*id, Answer::Deny, instant),
+            ClaudeCommand::Choose(id, choice) => {
+                let progress = self.sessions.requests.choose(*id, *choice, instant);
+                self.go_on(*id, progress, instant);
+            }
+            ClaudeCommand::SendChoices(id) => {
+                let progress = self.sessions.requests.send_choices(*id, instant);
+                self.go_on(*id, progress, instant);
+            }
+            ClaudeCommand::AnswerInClaude(id) => {
+                let session = self
+                    .sessions
+                    .requests
+                    .on_card()
+                    .filter(|(_, waiting)| waiting.id == *id)
+                    .map(|(_, waiting)| waiting.session.clone());
+                if let Some(session) = session {
+                    self.open(&session, now);
+                    self.sessions.requests.hide();
+                }
+            }
+            ClaudeCommand::ChooseMascot(mascot) => {
+                settings.mascot = *mascot;
+                settings.look = None;
+                return true;
+            }
+            ClaudeCommand::ChooseLook(look) => {
+                settings.look = *look;
+                return true;
+            }
+            ClaudeCommand::Switch(option) => {
+                settings.switch(*option);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn open(&mut self, session: &SessionId, now: Timestamp) {
+        if let Some(open) = self.sessions.get(session) {
+            claude_link::open(&open.place, open.process);
+        }
+        self.sessions.seen(session, now);
+        self.notice = None;
+    }
+
+    fn hide_card(&mut self, now: Timestamp) {
+        self.sessions.requests.hide();
+        if let Some(notice) = self.notice.take() {
+            self.sessions.seen(&notice.session, now);
+        }
+    }
+
+    fn ask_to_close(&mut self, id: &SessionId) {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let mood = self.sessions.mood_of(session);
+        let is_busy = mood == Mood::Working || mood.needs_the_user();
+        if is_busy && ends_with_its_terminal(session).is_some() {
+            self.closing = Some(id.clone());
+        } else {
+            self.close(id);
+        }
+    }
+
+    /// Only the ones of a terminal can be closed. The rest just leave the bar.
+    fn close(&mut self, id: &SessionId) {
+        self.closing = None;
+        match self.sessions.get(id).and_then(ends_with_its_terminal) {
+            Some(process) => claude_link::close(process),
+            None => self.sessions.put_away(id),
+        }
+    }
+
+    fn permit(&mut self, id: RequestId, answer: Answer, now: Instant) {
+        if self.sessions.requests.listens_to(id, now) {
+            self.answer(id, answer, now);
+        }
+    }
+
+    fn go_on(&mut self, id: RequestId, progress: Progress, now: Instant) {
+        if let Progress::Complete(labels) = progress {
+            self.answer(id, Answer::Chosen(labels), now);
+        }
+    }
+
+    fn answer(&mut self, id: RequestId, answer: Answer, now: Instant) {
+        if let Some(reply) = self.replies.remove(&id) {
+            reply.send(answer);
+        }
+        self.sessions.requests.remove(id, now);
+    }
+
+    pub(crate) fn tick(&self) -> Option<Duration> {
+        if self.notice.is_some() {
+            return Some(NOTICE_EVERY);
+        }
+        if self.is_panel_open {
+            return Some(PANEL_EVERY);
+        }
+        let changes_by_itself = self.sessions.in_order().iter().any(|session| {
+            matches!(
+                self.sessions.mood_of(session),
+                Mood::Finished | Mood::OutOfLimit
+            )
+        });
+        changes_by_itself.then_some(REST_EVERY)
+    }
+
+    /// The list already says what the card said.
+    pub(crate) fn panel_opened(&mut self, is_ours: bool) {
+        self.is_panel_open = is_ours;
+        self.notice = None;
+        if is_ours {
+            self.sessions.requests.hide();
+        }
+    }
+
+    pub(crate) fn panel_closed(&mut self) {
+        self.is_panel_open = false;
+        self.shows_options = false;
+        self.closing = None;
+        self.list = ListLayout::default();
+    }
+}
+
+fn ends_with_its_terminal(session: &Session) -> Option<u32> {
+    session.process.filter(|_| session.place == Place::Terminal)
+}
+
+fn end_of_the_limit(limits: &UsageLimits) -> Option<Timestamp> {
+    let weekly = limits
+        .weekly
+        .filter(|weekly| weekly.used.value() >= ALL_OF_IT);
+    weekly.or(limits.short)?.resets_at
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use refined_windows_core::claude::{
+        Choice, ClaudeOption, Mascot, News, Permission, Question, Report, Request,
+    };
+    use refined_windows_core::scene::Shape;
+    use refined_windows_core::usage::{Percent, UsageWindow};
+
+    use super::*;
+    use crate::account_view::tests::texts;
+    use crate::language::tests::SPANISH;
+    use crate::pill_scenes::tests::FixedWidthText;
+
+    pub(crate) const NOW: Timestamp = Timestamp::from_unix_seconds(1_900_000_000);
+    const DEAF: Duration = Duration::from_millis(500);
+
+    pub(crate) fn all_texts(shapes: &[Shape]) -> Vec<String> {
+        shapes
+            .iter()
+            .flat_map(|shape| match shape {
+                Shape::Text { text, .. } => vec![text.clone()],
+                Shape::Clipped { shapes, .. } | Shape::Reacting { still: shapes, .. } => {
+                    all_texts(shapes)
+                }
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn report(session: &str, news: News) -> Report {
+        Report {
+            session: SessionId::new(session),
+            folder: format!("C:/work/{session}"),
+            place: Place::Terminal,
+            process: Some(7),
+            title: Some(format!("Task of {session}")),
+            at_milliseconds: 1_900_000_000_000,
+            news,
+        }
+    }
+
+    pub(crate) fn works() -> News {
+        News::Prompted {
+            first_line: "Go".to_owned(),
+        }
+    }
+
+    pub(crate) fn finished() -> News {
+        News::Finished {
+            answer: "All the tests pass.".to_owned(),
+            goes_on: false,
+        }
+    }
+
+    pub(crate) fn command(text: &str) -> Request {
+        Request::Permission(Permission::RunCommand(text.to_owned()))
+    }
+
+    pub(crate) fn question(takes_several: bool) -> Question {
+        let choice = |label: &str| Choice {
+            label: label.to_owned(),
+            description: format!("About {label}"),
+        };
+        Question {
+            text: "Where do I keep it?".to_owned(),
+            choices: vec![choice("Memory"), choice("Disk")],
+            takes_several,
+        }
+    }
+
+    type Heard = Arc<Mutex<Option<Vec<u8>>>>;
+
+    struct Bar {
+        state: ClaudeState,
+        settings: ClaudeSettings,
+        now: Instant,
+        last_id: u64,
+    }
+
+    impl Bar {
+        fn new() -> Self {
+            Self {
+                state: ClaudeState::default(),
+                settings: ClaudeSettings::default(),
+                now: Instant::now(),
+                last_id: 0,
+            }
+        }
+
+        fn told(&mut self, session: &str, news: News) {
+            let told = Incoming::Told(report(session, news));
+            self.state.hear(told, &self.settings, self.now);
+        }
+
+        fn asked(&mut self, session: &str, request: Request) -> Heard {
+            self.last_id += 1;
+            let (reply, heard) = Reply::heard_by();
+            let asked = Incoming::Asked {
+                id: RequestId(self.last_id),
+                report: report(session, works()),
+                request,
+                reply,
+            };
+            self.state.hear(asked, &self.settings, self.now);
+            heard
+        }
+
+        fn does(&mut self, command: &ClaudeCommand) -> bool {
+            let at = (NOW, self.now);
+            self.state.run(command, &mut self.settings, at)
+        }
+
+        fn later(&mut self, time: Duration) {
+            self.now += time;
+            self.state.take(&self.settings, self.now);
+        }
+
+        fn on_card(&self) -> Option<&str> {
+            self.state.on_card().map(SessionId::as_str)
+        }
+
+        fn card(&mut self) -> Option<PillView> {
+            self.state.card_in_sight(self.now);
+            self.state.card(self.drawing(), 1000.0)
+        }
+
+        const fn drawing(&self) -> Drawing<'_> {
+            Drawing {
+                settings: &self.settings,
+                palette: &PALETTE,
+                metrics: &FixedWidthText,
+                locale: SPANISH,
+                now: NOW,
+            }
+        }
+    }
+
+    static PALETTE: Palette = Palette::dark();
+
+    fn answer_of(heard: &Heard) -> Option<String> {
+        let answer = heard.lock().expect("alive").clone()?;
+        Some(String::from_utf8(answer).expect("text"))
+    }
+
+    #[test]
+    fn a_new_request_waits_behind_the_one_on_the_card() {
+        let mut bar = Bar::new();
+        let first = bar.asked("a", command("npm test"));
+        let second = bar.asked("b", command("npm start"));
+        assert_eq!(bar.on_card(), Some("a"));
+        bar.later(DEAF);
+        bar.does(&ClaudeCommand::Allow(RequestId(1)));
+        assert_eq!(answer_of(&first).as_deref(), Some("\"allow\""));
+        assert_eq!(bar.on_card(), Some("b"));
+        bar.does(&ClaudeCommand::Allow(RequestId(2)));
+        assert_eq!(answer_of(&second), None, "the click was for the other card");
+        bar.later(DEAF);
+        bar.does(&ClaudeCommand::Deny(RequestId(2)));
+        assert_eq!(answer_of(&second).as_deref(), Some("\"deny\""));
+        assert_eq!(bar.on_card(), None);
+    }
+
+    #[test]
+    fn a_minimized_request_is_not_answered_and_a_new_one_opens_its_card() {
+        let mut bar = Bar::new();
+        let first = bar.asked("a", command("npm test"));
+        bar.does(&ClaudeCommand::HideCard);
+        bar.later(DEAF);
+        assert_eq!(bar.on_card(), None);
+        bar.does(&ClaudeCommand::Allow(RequestId(1)));
+        assert_eq!(answer_of(&first), None);
+        bar.asked("b", command("npm start"));
+        assert_eq!(bar.on_card(), Some("b"));
+        bar.does(&ClaudeCommand::ShowRequest(RequestId(1)));
+        assert_eq!(bar.on_card(), Some("a"));
+    }
+
+    #[test]
+    fn nothing_opens_over_the_list_nor_without_its_option() {
+        let mut bar = Bar::new();
+        bar.state.panel_opened(true);
+        bar.asked("a", command("npm test"));
+        bar.told("b", finished());
+        assert_eq!(bar.on_card(), None);
+        bar.state.panel_closed();
+        bar.does(&ClaudeCommand::Switch(ClaudeOption::Cards));
+        bar.does(&ClaudeCommand::Switch(ClaudeOption::FinishCards));
+        bar.asked("c", command("npm start"));
+        bar.told("d", finished());
+        assert_eq!(bar.on_card(), None);
+        assert_eq!(bar.state.sessions.requests.len(), 2);
+    }
+
+    #[test]
+    fn what_is_answered_in_claude_leaves_the_queue() {
+        let mut bar = Bar::new();
+        bar.asked("a", command("npm test"));
+        bar.asked("b", command("npm start"));
+        let withdrawn = Incoming::Withdrawn(RequestId(1));
+        bar.state.hear(withdrawn, &bar.settings, bar.now);
+        bar.later(Duration::ZERO);
+        assert_eq!(bar.on_card(), Some("b"));
+        assert_eq!(bar.state.replies.len(), 1);
+        let ended = Incoming::ProcessEnded(7);
+        bar.state.hear(ended, &bar.settings, bar.now);
+        bar.later(Duration::ZERO);
+        assert!(bar.state.sessions.is_empty());
+        assert!(bar.state.replies.is_empty());
+    }
+
+    #[test]
+    fn every_question_is_answered_before_anything_is_sent() {
+        let mut bar = Bar::new();
+        let questions = vec![question(false), question(true)];
+        let heard = bar.asked("a", Request::Questions(questions));
+        let id = RequestId(1);
+        bar.later(DEAF);
+        bar.does(&ClaudeCommand::Choose(id, 1));
+        assert_eq!(answer_of(&heard), None);
+        bar.later(DEAF);
+        bar.does(&ClaudeCommand::SendChoices(id));
+        assert_eq!(answer_of(&heard), None, "nothing is chosen yet");
+        for choice in [1, 0] {
+            bar.does(&ClaudeCommand::Choose(id, choice));
+        }
+        bar.does(&ClaudeCommand::SendChoices(id));
+        let answer = answer_of(&heard).expect("sent");
+        assert!(
+            answer.contains("Disk") && answer.contains("Memory"),
+            "{answer}"
+        );
+        assert_eq!(bar.on_card(), None);
+    }
+
+    #[test]
+    fn a_notice_goes_away_by_itself_but_not_under_the_pointer() {
+        let mut bar = Bar::new();
+        bar.told("a", works());
+        bar.told("a", finished());
+        bar.later(NOTICE_LASTS * 3);
+        assert_eq!(bar.on_card(), Some("a"), "nobody has seen it");
+        let card = bar.card().expect("a card");
+        assert!(texts(&card.scene).contains(&"All the tests pass.".to_owned()));
+        bar.later(NOTICE_LASTS / 2);
+        bar.state.hover_card(true, bar.now);
+        bar.card();
+        bar.later(NOTICE_LASTS * 3);
+        assert_eq!(bar.on_card(), Some("a"));
+        bar.state.hover_card(false, bar.now);
+        bar.card();
+        bar.later(NOTICE_LASTS / 4);
+        assert_eq!(bar.on_card(), Some("a"));
+        bar.later(NOTICE_LASTS / 4);
+        assert_eq!(bar.on_card(), None);
+    }
+
+    #[test]
+    fn a_notice_leaves_when_the_session_goes_on_or_another_one_asks() {
+        let mut bar = Bar::new();
+        bar.told("a", finished());
+        bar.told("a", works());
+        bar.later(Duration::ZERO);
+        assert_eq!(bar.on_card(), None);
+        bar.told("a", finished());
+        bar.asked("b", command("npm test"));
+        assert_eq!(bar.on_card(), Some("b"));
+        bar.does(&ClaudeCommand::HideCard);
+        assert_eq!(bar.on_card(), None);
+    }
+
+    #[test]
+    fn closing_one_that_works_is_asked_first() {
+        let mut bar = Bar::new();
+        bar.told("a", works());
+        bar.does(&ClaudeCommand::CloseSession(SessionId::new("a")));
+        let scene = |bar: &mut Bar| {
+            let mut state = std::mem::take(&mut bar.state);
+            let scene = state.panel(bar.drawing());
+            bar.state = state;
+            all_texts(&scene.shapes)
+        };
+        let asks = "Está trabajando. ¿La cierro?".to_owned();
+        assert!(scene(&mut bar).contains(&asks));
+        bar.does(&ClaudeCommand::KeepOpen);
+        assert!(!scene(&mut bar).contains(&asks));
+    }
+
+    #[test]
+    fn one_of_the_app_only_leaves_the_bar() {
+        let mut bar = Bar::new();
+        let mut told = report("a", works());
+        told.place = Place::App(Some("local_a".to_owned()));
+        let told = Incoming::Told(told);
+        bar.state.hear(told, &bar.settings, bar.now);
+        bar.does(&ClaudeCommand::CloseSession(SessionId::new("a")));
+        assert!(bar.state.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_limit_ends_when_the_reading_said() {
+        let window = |used: f64, seconds: i64| {
+            Some(UsageWindow {
+                used: Percent::new(used).expect("a number"),
+                length: Duration::from_hours(5),
+                resets_at: Some(Timestamp::from_unix_seconds(NOW.unix_seconds() + seconds)),
+            })
+        };
+        let at = |seconds: i64| Timestamp::from_unix_seconds(NOW.unix_seconds() + seconds);
+        let limits = |short, weekly| UsageLimits { short, weekly };
+        let mut bar = Bar::new();
+        bar.told("a", News::ReachedTheLimit);
+        let mood = |bar: &Bar| {
+            let session = bar.state.sessions.get(&SessionId::new("a")).expect("open");
+            bar.state.sessions.mood_of(session)
+        };
+        let old = limits(window(90.0, -600), window(30.0, 90_000));
+        bar.state.follow_the_limit(Some(&old), at(1));
+        assert_eq!(mood(&bar), Mood::OutOfLimit, "that window ended before");
+        let full = limits(window(100.0, 600), window(30.0, 90_000));
+        bar.state.follow_the_limit(Some(&full), at(2));
+        assert_eq!(bar.state.limit_is_back, Some(at(600)));
+        let next = limits(window(1.0, 18_600), window(31.0, 90_000));
+        bar.state.follow_the_limit(Some(&next), at(601));
+        assert_eq!(mood(&bar), Mood::Resting);
+
+        bar.told("a", News::ReachedTheLimit);
+        bar.state.limit_is_back = None;
+        let week = limits(window(40.0, 700), window(100.0, 90_000));
+        bar.state.follow_the_limit(Some(&week), at(602));
+        assert_eq!(bar.state.limit_is_back, Some(at(90_000)));
+    }
+
+    #[test]
+    fn another_mascot_starts_with_a_look_for_each_project() {
+        let mut bar = Bar::new();
+        assert!(bar.does(&ClaudeCommand::ChooseLook(Some(3))));
+        assert!(bar.does(&ClaudeCommand::ChooseMascot(Mascot::Cat)));
+        assert_eq!(bar.settings.mascot, Mascot::Cat);
+        assert_eq!(bar.settings.look, None);
+        assert!(!bar.does(&ClaudeCommand::ShowOptions));
+    }
+}

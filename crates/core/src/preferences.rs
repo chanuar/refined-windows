@@ -8,6 +8,7 @@ pub enum Preference {
     WindowsKeyOpensStart,
     ShowRecentFiles,
     CheckForUpdates,
+    ClaudeSessions,
     Language,
     ShowPill(usize),
 }
