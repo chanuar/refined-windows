@@ -1,7 +1,8 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use windows::Win32::Foundation::{
-    ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WIN32_ERROR,
+    ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+    WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES,
@@ -70,7 +71,7 @@ impl Line {
         });
         match connected {
             Ok(Transfer::Interrupted) => Ok(false),
-            Err(error) if error.code() != code_of(ERROR_PIPE_CONNECTED) => Err(error),
+            Err(error) if !came_early(&error) => Err(error),
             Ok(Transfer::Done(_)) | Err(_) => Ok(true),
         }
     }
@@ -152,6 +153,39 @@ impl Line {
     }
 }
 
+/// The hook was there before anyone waited for it, and maybe has ended too. What it wrote is still
+/// in the pipe.
+fn came_early(error: &Error) -> bool {
+    [ERROR_PIPE_CONNECTED, ERROR_NO_DATA]
+        .map(code_of)
+        .contains(&error.code())
+}
+
 fn code_of(error: WIN32_ERROR) -> HRESULT {
     error.to_hresult()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    #[test]
+    fn a_hook_that_has_ended_before_anyone_waits_is_heard() {
+        let name = format!(
+            r"\\.\pipe\refined-windows-test-early-{}",
+            std::process::id()
+        );
+        let line = Line::open(&name, true).expect("a pipe");
+        let mut hook = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&name)
+            .expect("the bar listens");
+        hook.write_all(b"done\n").expect("written");
+        drop(hook);
+        let stop = manual_reset_event().expect("an event");
+        assert!(line.wait_for_a_hook(&stop).expect("no failure"));
+        assert_eq!(line.read_line(&stop).as_deref(), Some(b"done\n".as_slice()));
+    }
 }
