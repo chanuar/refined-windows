@@ -15,6 +15,7 @@ pub mod debounce;
 pub mod dock;
 pub mod dock_drag;
 pub mod dock_order;
+pub mod figure;
 pub mod focus;
 pub mod freeze;
 pub mod freshness;

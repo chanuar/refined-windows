@@ -50,6 +50,7 @@ mod kept_copy;
 mod kernel;
 mod language;
 mod local_time;
+mod mascot;
 mod media;
 mod media_scenes;
 mod network;
