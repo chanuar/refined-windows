@@ -1,10 +1,14 @@
+use refined_windows_core::claude::ClaudeCommand;
+use refined_windows_core::claude_tasks::Failure;
 use refined_windows_core::corners;
-use refined_windows_core::scene::{Area, Color, Point, Scene, Shape, Weight};
+use refined_windows_core::scene::{Action, Area, Color, Point, Scene, Shape, TextMetrics, Weight};
+use refined_windows_core::time::Timestamp;
 
 use crate::format::weekday_short_name;
 use crate::language::Locale;
-use crate::local_time::Weekday;
+use crate::local_time::{LocalDateTime, Weekday};
 use crate::panel_scenes::{BAR_HEIGHT_DIPS, Column};
+use crate::text_box::named_hit;
 use crate::theme::{Palette, style};
 
 pub(crate) const ACTIVITY_PANEL_WIDTH: f32 = 772.0;
@@ -29,6 +33,21 @@ const REPOSITORY_NAME_WIDTH: f32 = 200.0;
 const REPOSITORY_COUNT_WIDTH: f32 = 40.0;
 const FAINT_ALPHA: u8 = 179;
 const COUNT_ALPHA: u8 = 191;
+const FIX_HEIGHT: f32 = 28.0;
+const FIX_PADDING: f32 = 12.0;
+const FIX_ALPHA: u8 = 26;
+
+/// What the panels of GitHub and GitLab are drawn with.
+#[derive(Clone, Copy)]
+pub(crate) struct ActivityLook<'a> {
+    pub(crate) now: Timestamp,
+    pub(crate) local: LocalDateTime,
+    pub(crate) palette: &'a Palette,
+    pub(crate) metrics: &'a dyn TextMetrics,
+    pub(crate) locale: Locale,
+    /// What failed can be given to Claude.
+    pub(crate) offers_fixes: bool,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ActivityPanel {
@@ -73,6 +92,7 @@ pub(crate) struct Row {
     pub(crate) meta: String,
     pub(crate) dot: Color,
     pub(crate) url: String,
+    pub(crate) fix: Option<Failure>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,7 +105,7 @@ pub(crate) struct RepositoryBar {
 pub(crate) fn activity_panel(
     panel: &ActivityPanel,
     palette: &Palette,
-    metrics: &dyn refined_windows_core::scene::TextMetrics,
+    metrics: &dyn TextMetrics,
     locale: Locale,
 ) -> Scene {
     let mut column = Column::new(metrics, palette, ACTIVITY_PANEL_WIDTH, PADDING_X, PADDING_Y);
@@ -97,7 +117,7 @@ pub(crate) fn activity_panel(
     column.gap(BLOCK_GAP);
     column.divider();
     column.gap(DIVIDER_GAP);
-    lists(&mut column, &panel.left_lists, &panel.right_lists);
+    lists(&mut column, &panel.left_lists, &panel.right_lists, locale);
     column.gap(BLOCK_GAP);
     column.divider();
     column.gap(DIVIDER_GAP);
@@ -214,7 +234,7 @@ fn week_offset(week: usize) -> f32 {
     f32::from(u16::try_from(week).unwrap_or(u16::MAX)) * CELL_STEP
 }
 
-fn lists(column: &mut Column<'_>, left: &[RowList], right: &[RowList]) {
+fn lists(column: &mut Column<'_>, left: &[RowList], right: &[RowList], locale: Locale) {
     let width = (column.width() - COLUMN_GAP) / 2.0;
     let top = column.y;
     let start = column.left;
@@ -224,7 +244,7 @@ fn lists(column: &mut Column<'_>, left: &[RowList], right: &[RowList]) {
         if index > 0 {
             column.gap(8.0);
         }
-        row_list(column, list);
+        row_list(column, list, locale);
     }
     let left_bottom = column.y;
     column.left = start + width + COLUMN_GAP;
@@ -234,13 +254,13 @@ fn lists(column: &mut Column<'_>, left: &[RowList], right: &[RowList]) {
         if index > 0 {
             column.gap(8.0);
         }
-        row_list(column, list);
+        row_list(column, list, locale);
     }
     column.y = column.y.max(left_bottom);
     column.left = start;
 }
 
-fn row_list(column: &mut Column<'_>, list: &RowList) {
+fn row_list(column: &mut Column<'_>, list: &RowList, locale: Locale) {
     let palette = column.palette;
     column.line(&list.title, style(13.0, Weight::Semibold, palette.text()));
     if list.rows.is_empty() {
@@ -253,7 +273,7 @@ fn row_list(column: &mut Column<'_>, list: &RowList) {
     }
     for row in &list.rows {
         column.gap(6.0);
-        draw_row(column, row);
+        draw_row(column, row, locale);
     }
     if let Some(more) = &list.more {
         column.gap(6.0);
@@ -270,7 +290,7 @@ fn row_list(column: &mut Column<'_>, list: &RowList) {
     }
 }
 
-fn draw_row(column: &mut Column<'_>, row: &Row) {
+fn draw_row(column: &mut Column<'_>, row: &Row, locale: Locale) {
     let palette = column.palette;
     let title_style = style(13.0, Weight::Regular, palette.text());
     let meta_style = style(12.0, Weight::Regular, palette.ink(FAINT_ALPHA));
@@ -279,7 +299,11 @@ fn draw_row(column: &mut Column<'_>, row: &Row) {
     let meta_height = column.measure(&row.meta, meta_style).height;
     let height = ROW_PADDING * 2.0 + title_height + meta_height;
     let text_left = column.left + DOT + 10.0;
-    let room = column.right - text_left;
+    let fix_width = row
+        .fix
+        .as_ref()
+        .map_or(0.0, |fix| draw_fix(column, row, fix, (top, height), locale));
+    let room = column.right - text_left - fix_width;
     column.shapes.push(Shape::Circle {
         center: Point {
             x: column.left + DOT / 2.0,
@@ -302,6 +326,38 @@ fn draw_row(column: &mut Column<'_>, row: &Row) {
         &row.url,
     );
     column.y = top + height;
+}
+
+/// Its room at the end of the row. It goes before the row, which is under it.
+fn draw_fix(
+    column: &mut Column<'_>,
+    row: &Row,
+    failure: &Failure,
+    (top, height): (f32, f32),
+    locale: Locale,
+) -> f32 {
+    let palette = column.palette;
+    let name = locale.pick("Arreglar", "Fix");
+    let name_style = style(12.0, Weight::Regular, palette.text());
+    let size = column.measure(name, name_style);
+    let width = size.width + FIX_PADDING * 2.0;
+    let area = Area::new(
+        column.right - width,
+        top + (height - FIX_HEIGHT) / 2.0,
+        width,
+        FIX_HEIGHT,
+    );
+    column.fill(area, corners::ROW, palette.ink(FIX_ALPHA));
+    column.y = area.top + (FIX_HEIGHT - size.height) / 2.0;
+    column.text_at(name, name_style, area.left + FIX_PADDING, None);
+    let spoken = locale.pick("Arreglar con Claude", "Fix with Claude");
+    named_hit(
+        column,
+        area,
+        format!("{spoken}: {}", row.title),
+        Action::Claude(ClaudeCommand::Fix(failure.clone())),
+    );
+    width + FIX_PADDING
 }
 
 fn repositories(column: &mut Column<'_>, panel: &ActivityPanel) {
@@ -372,9 +428,8 @@ fn share(part: u32, whole: u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use refined_windows_core::scene::{Action, Point};
-
     use super::*;
+    use crate::claude_tasks::tests::failure;
     use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
     use crate::theme::AMBER;
@@ -385,6 +440,7 @@ mod tests {
             meta: "chanuar/example #7".to_owned(),
             dot: AMBER,
             url: url.to_owned(),
+            fix: None,
         }
     }
 
@@ -470,6 +526,32 @@ mod tests {
         for hit in &scene.hits {
             assert_eq!(scene.hit(center(hit.area)), Some(hit));
         }
+    }
+
+    #[test]
+    fn what_failed_can_be_fixed_without_opening_its_page() {
+        let failed = Row {
+            fix: Some(failure()),
+            ..row("CI", "https://github.com/ana/shop/actions/runs/7")
+        };
+        let scene = activity_panel(
+            &panel(vec![failed]),
+            &Palette::dark(),
+            &FixedWidthText,
+            SPANISH,
+        );
+        let fix = Action::Claude(ClaudeCommand::Fix(failure()));
+        let button = scene
+            .hits
+            .iter()
+            .find(|hit| hit.action == fix)
+            .expect("a button");
+        assert_eq!(scene.hit(center(button.area)), Some(button));
+        let name = scene.labels.iter().find(|label| label.area == button.area);
+        assert_eq!(
+            name.map(|label| label.text.as_str()),
+            Some("Arreglar con Claude: CI")
+        );
     }
 
     #[test]

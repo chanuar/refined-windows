@@ -8,8 +8,9 @@ use super::{
     REEL_TIMER, State,
 };
 use crate::flight::{FLIGHT_MS, Flight};
+use crate::foreground::press_nothing;
 use crate::panel_visual::animations_enabled;
-use crate::panel_window::{Anchor, PanelWindow, room_for_panels};
+use crate::panel_window::{Anchor, PanelContent, PanelWindow, room_for_panels};
 use crate::pill_window::PillWindow;
 use crate::power_events;
 use crate::reels::BEAT_MS;
@@ -33,7 +34,10 @@ impl State {
             ClaudeCommand::ShowRequest(_)
                 | ClaudeCommand::OpenSession(_)
                 | ClaudeCommand::AnswerInClaude(_)
-        ) {
+                | ClaudeCommand::StartTaskIn(..)
+                | ClaudeCommand::Fix(_)
+        ) || (*command == ClaudeCommand::StartTask && self.offers_a_folder())
+        {
             self.close_panel();
         }
         self.presenter.act(&action);
@@ -44,8 +48,37 @@ impl State {
         if self.refresh_views() {
             self.relayout();
         }
+        if self.panel.is_none()
+            && let Some(pill) = self.presenter.claude_task_pill()
+        {
+            self.reveal_band();
+            self.open_panel(PanelContent::Pill(pill));
+        }
         self.refresh_panel();
         self.sync_request_card();
+    }
+
+    /// Without one the user is asked for it, and its dialog comes from the open panel.
+    fn offers_a_folder(&self) -> bool {
+        let starts =
+            |action: &Action| matches!(action, Action::Claude(ClaudeCommand::StartTaskIn(..)));
+        self.panel
+            .as_ref()
+            .is_some_and(|panel| panel.actions().any(starts))
+    }
+
+    pub(super) fn claude_hotkey_pressed(&mut self) {
+        if self.fullscreen {
+            return;
+        }
+        let ready = self.presenter.claude_task_pill();
+        if ready.is_some_and(|pill| self.panel_shows(PanelContent::Pill(pill))) {
+            self.dismiss_panel();
+            return;
+        }
+        press_nothing();
+        self.close_panel();
+        self.act_on_claude(&ClaudeCommand::ShowNewTask);
     }
 
     /// The place of the mascot in the bar changes along with the card.

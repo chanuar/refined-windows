@@ -65,6 +65,14 @@ pub trait Presenter {
 
     fn typed_in_connections(&mut self, edit: &TextEdit);
 
+    fn typed_in_claude(&mut self, edit: &TextEdit);
+
+    /// The pill whose panel is ready to start a task.
+    fn claude_task_pill(&self) -> Option<usize>;
+
+    /// The others stay free for the rest of the programs.
+    fn uses_shortcut(&self, shortcut: Shortcut) -> bool;
+
     /// Whether there was a step to undo before leaving the Start menu.
     fn step_back_in_start(&mut self) -> bool;
 

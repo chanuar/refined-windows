@@ -2,6 +2,7 @@ use std::io;
 use std::path::Path;
 
 use refined_windows_core::claude::{ClaudeOption, Mascot};
+use refined_windows_core::claude_tasks::TaskPlace;
 use refined_windows_core::hotkey::{Hotkey, Shortcut};
 use toml::{Table, Value};
 
@@ -28,13 +29,15 @@ const FLAGS: [&str; 16] = [
     "claude_finish_cards",
 ];
 const LISTS: [&str; 3] = ["hidden_pills", "pinned_apps", "start_pins"];
-const HOTKEYS: [(&str, Shortcut); 2] = [
+const HOTKEYS: [(&str, Shortcut); 3] = [
     ("hotkey", Shortcut::FirstPanel),
     ("clipboard_hotkey", Shortcut::Clipboard),
+    ("claude_hotkey", Shortcut::ClaudeTask),
 ];
 const LANGUAGE: &str = "language";
 const CLAUDE_MASCOT: &str = "claude_mascot";
 const CLAUDE_LOOK: &str = "claude_look";
+const CLAUDE_OPENS_IN: &str = "claude_opens_in";
 
 /// How the sessions of Claude are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +54,7 @@ pub(crate) struct ClaudeSettings {
     pub(crate) mascot: Mascot,
     /// Without one, each project has its own.
     pub(crate) look: Option<usize>,
+    pub(crate) opens_in: TaskPlace,
 }
 
 impl Default for ClaudeSettings {
@@ -63,6 +67,7 @@ impl Default for ClaudeSettings {
             finish_cards: true,
             mascot: Mascot::default(),
             look: None,
+            opens_in: TaskPlace::default(),
         }
     }
 }
@@ -89,13 +94,14 @@ impl ClaudeSettings {
 
     fn to_toml(self) -> String {
         format!(
-            "claude_sessions = {}\nclaude_mascots = {}\nclaude_motion = {}\nclaude_cards = {}\nclaude_finish_cards = {}\n{CLAUDE_MASCOT} = {}\n{}",
+            "claude_sessions = {}\nclaude_mascots = {}\nclaude_motion = {}\nclaude_cards = {}\nclaude_finish_cards = {}\n{CLAUDE_MASCOT} = {}\n{CLAUDE_OPENS_IN} = {}\n{}",
             self.is_on,
             self.mascots,
             self.motion,
             self.cards,
             self.finish_cards,
             quoted(self.mascot.id()),
+            quoted(id_of_place(self.opens_in)),
             self.look
                 .map_or_else(String::new, |look| format!("{CLAUDE_LOOK} = {look}\n")),
         )
@@ -114,6 +120,9 @@ impl ClaudeSettings {
         }
         if let Some(mascot) = table.get(CLAUDE_MASCOT).and_then(mascot_of) {
             settings.mascot = mascot;
+        }
+        if let Some(place) = table.get(CLAUDE_OPENS_IN).and_then(place_of) {
+            settings.opens_in = place;
         }
         settings.look = table
             .get(CLAUDE_LOOK)
@@ -141,6 +150,7 @@ pub(crate) struct Settings {
     pub(crate) language: LanguageChoice,
     pub(crate) hotkey: String,
     pub(crate) clipboard_hotkey: String,
+    pub(crate) claude_hotkey: String,
     pub(crate) hidden_pills: Vec<String>,
     pub(crate) pinned_apps: Option<Vec<String>>,
     pub(crate) windows_pins_pending: bool,
@@ -167,6 +177,7 @@ impl Default for Settings {
             language: LanguageChoice::default(),
             hotkey: Hotkey::DEFAULT.to_string(),
             clipboard_hotkey: Shortcut::Clipboard.default_hotkey().to_string(),
+            claude_hotkey: Shortcut::ClaudeTask.default_hotkey().to_string(),
             hidden_pills: Vec::new(),
             pinned_apps: None,
             windows_pins_pending: true,
@@ -214,6 +225,7 @@ impl Settings {
         let text = match shortcut {
             Shortcut::FirstPanel => &self.hotkey,
             Shortcut::Clipboard => &self.clipboard_hotkey,
+            Shortcut::ClaudeTask => &self.claude_hotkey,
         };
         Hotkey::parse(text).unwrap_or(shortcut.default_hotkey())
     }
@@ -229,6 +241,7 @@ impl Settings {
         match shortcut {
             Shortcut::FirstPanel => &mut self.hotkey,
             Shortcut::Clipboard => &mut self.clipboard_hotkey,
+            Shortcut::ClaudeTask => &mut self.claude_hotkey,
         }
     }
 
@@ -267,7 +280,7 @@ impl Settings {
             format!("start_pins = [{}]\n{pending}", pins.join(", "))
         });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\ncheck_for_updates = {}\nlanguage = {}\nhotkey = {}\nclipboard_hotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}{}{}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\ncheck_for_updates = {}\nlanguage = {}\nhotkey = {}\nclipboard_hotkey = {}\nclaude_hotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}{}{}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
@@ -280,6 +293,7 @@ impl Settings {
             quoted(self.language.id()),
             quoted(&self.hotkey),
             quoted(&self.clipboard_hotkey),
+            quoted(&self.claude_hotkey),
             hidden.join(", "),
             self.claude.to_toml(),
             self.unknown_lines
@@ -417,6 +431,7 @@ fn has_unusable_values(table: &Table) -> bool {
         || unusable(LANGUAGE, |value| language_choice(value).is_some())
         || unusable(CLAUDE_MASCOT, |value| mascot_of(value).is_some())
         || unusable(CLAUDE_LOOK, |value| look_of(value).is_some())
+        || unusable(CLAUDE_OPENS_IN, |value| place_of(value).is_some())
 }
 
 fn language_choice(value: &Value) -> Option<LanguageChoice> {
@@ -429,6 +444,19 @@ fn mascot_of(value: &Value) -> Option<Mascot> {
 
 fn look_of(value: &Value) -> Option<usize> {
     usize::try_from(value.as_integer()?).ok()
+}
+
+const fn id_of_place(place: TaskPlace) -> &'static str {
+    match place {
+        TaskPlace::App => "app",
+        TaskPlace::Terminal => "terminal",
+    }
+}
+
+fn place_of(value: &Value) -> Option<TaskPlace> {
+    [TaskPlace::App, TaskPlace::Terminal]
+        .into_iter()
+        .find(|place| value.as_str() == Some(id_of_place(*place)))
 }
 
 fn is_text_list(value: &Value) -> bool {
@@ -472,7 +500,7 @@ fn is_known(key: &str) -> bool {
     FLAGS.contains(&key)
         || LISTS.contains(&key)
         || HOTKEYS.iter().any(|(known, _)| *known == key)
-        || [LANGUAGE, CLAUDE_MASCOT, CLAUDE_LOOK].contains(&key)
+        || [LANGUAGE, CLAUDE_MASCOT, CLAUDE_LOOK, CLAUDE_OPENS_IN].contains(&key)
 }
 
 fn read_flag(table: &Table, key: &str, flag: &mut bool) {
@@ -544,6 +572,7 @@ mod tests {
             language: LanguageChoice::English,
             hotkey: "Ctrl+Shift+\"odd\\".to_owned(),
             clipboard_hotkey: "Ctrl+Alt+V".to_owned(),
+            claude_hotkey: "Ctrl+Alt+C".to_owned(),
             hidden_pills: Vec::new(),
             pinned_apps: Some(vec![
                 r"C:\Apps\Editor.lnk".to_owned(),
@@ -560,6 +589,7 @@ mod tests {
                 finish_cards: false,
                 mascot: Mascot::Cat,
                 look: Some(5),
+                opens_in: TaskPlace::Terminal,
             },
             unknown_lines: "clock_seconds = true\n".to_owned(),
         };
@@ -639,7 +669,7 @@ mod tests {
             ..Settings::default()
         };
         let table: Table = settings.to_toml().parse().expect("valid file");
-        assert_eq!(table.len(), FLAGS.len() + LISTS.len() + HOTKEYS.len() + 3);
+        assert_eq!(table.len(), FLAGS.len() + LISTS.len() + HOTKEYS.len() + 4);
         assert!(table.keys().all(|key| is_known(key)));
     }
 

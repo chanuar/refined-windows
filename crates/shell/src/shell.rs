@@ -45,6 +45,7 @@ use refined_windows_core::layout::{
     place_pills, room_in_center,
 };
 use refined_windows_core::notifications::NotificationCommand;
+use refined_windows_core::preferences::Preference;
 use refined_windows_core::scene::{Action, Area, ColorMode, Point, Scene};
 use refined_windows_core::slider::WheelTurns;
 
@@ -1144,12 +1145,15 @@ impl State {
                 self.close_panel();
                 launch_in_browser(url);
             }
-            Action::Toggle(_) => {
+            Action::Toggle(preference) => {
                 self.presenter.act(action);
                 self.turn_panel(action);
                 self.refresh_views();
                 self.relayout();
                 self.refresh_dock();
+                if *preference == Preference::ClaudeSessions {
+                    self.sync_claude_shortcut();
+                }
                 self.refresh_panel();
                 self.name_panel();
             }
@@ -1203,6 +1207,7 @@ impl State {
         match shortcut {
             Shortcut::FirstPanel => self.hotkey_pressed(),
             Shortcut::Clipboard => self.clipboard_hotkey_pressed(),
+            Shortcut::ClaudeTask => self.claude_hotkey_pressed(),
         }
     }
 
@@ -1421,6 +1426,7 @@ impl State {
             self.panel = Some(panel);
             self.schedule_tick();
             self.focus_search();
+            self.focus_field_of_a_task();
             self.name_panel();
             self.focus_panel_over_flyout();
             self.refresh_request_card();

@@ -345,6 +345,7 @@ impl Action {
             Self::Start(StartCommand::EditSearch)
                 | Self::Clipboard(ClipboardCommand::EditSearch)
                 | Self::Connections(ConnectionsCommand::EditText)
+                | Self::Claude(ClaudeCommand::EditTask)
         )
     }
 
@@ -353,6 +354,7 @@ impl Action {
             Self::Connections(ConnectionsCommand::EditText) => {
                 Some(Self::Connections(ConnectionsCommand::Submit))
             }
+            Self::Claude(ClaudeCommand::EditTask) => Some(Self::Claude(ClaudeCommand::StartTask)),
             _ => None,
         }
     }
@@ -369,6 +371,9 @@ impl Action {
             Self::Connections(ConnectionsCommand::EditText) => {
                 Some(Self::Connections(ConnectionsCommand::SetText(text)))
             }
+            Self::Claude(ClaudeCommand::EditTask) => {
+                Some(Self::Claude(ClaudeCommand::SetTask(text)))
+            }
             _ => None,
         }
     }
@@ -384,6 +389,7 @@ impl Action {
             Self::Connections(ConnectionsCommand::SetText(_)) => {
                 Self::Connections(ConnectionsCommand::EditText)
             }
+            Self::Claude(ClaudeCommand::SetTask(_)) => Self::Claude(ClaudeCommand::EditTask),
             Self::SetLevel(level, _) | Self::StepLevel(level, _) => Self::Slide(level.clone()),
             other => other.clone(),
         }

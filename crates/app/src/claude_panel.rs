@@ -15,7 +15,7 @@ use refined_windows_core::time::Timestamp;
 use crate::claude_pill::{Stage, draw_dot};
 use crate::claude_words::{activity, group, look_name, mascot_name, place};
 use crate::clipboard_scenes::{draw_button, glyph_of};
-use crate::language::Language;
+use crate::language::{Language, Locale};
 use crate::mascot::{Figure, color_of, height_for};
 use crate::panel_rows::{ROW_INSET, draw_switch, row_area};
 use crate::panel_scenes::{Column, LIMITS_PANEL_WIDTH};
@@ -23,10 +23,10 @@ use crate::scrolled_list::{ListLayout, ListView, Rows, Spot, draw_list};
 use crate::text_box::named_hit;
 use crate::theme::style;
 
-const WIDTH: f32 = LIMITS_PANEL_WIDTH;
-const PADDING_X: f32 = 22.0;
+pub(crate) const WIDTH: f32 = LIMITS_PANEL_WIDTH;
+pub(crate) const PADDING_X: f32 = 22.0;
 const PADDING_TOP: f32 = 14.0;
-const PADDING_BOTTOM: f32 = 14.0;
+pub(crate) const PADDING_BOTTOM: f32 = 14.0;
 const TITLE_HEIGHT: f32 = 32.0;
 const BUTTON: f32 = 30.0;
 const BUTTON_GLYPH: f32 = 14.0;
@@ -41,7 +41,7 @@ const END_WIDTH: f32 = 110.0;
 const CONFIRM_HEIGHT: f32 = 38.0;
 const ANSWER_HEIGHT: f32 = 28.0;
 const ANSWER_PADDING: f32 = 14.0;
-const NOTE_GAP: f32 = 8.0;
+pub(crate) const NOTE_GAP: f32 = 8.0;
 const CHOICE_ALPHA: u8 = 22;
 const CLOSES: Color = Color::rgb(0xB3, 0x28, 0x3B);
 
@@ -57,6 +57,10 @@ const OPTION_HEIGHT: f32 = 48.0;
 const GEAR: char = '\u{E713}';
 const BACK: char = '\u{E72B}';
 const CROSS: char = '\u{E711}';
+const ADD: char = '\u{E710}';
+
+const NEW_TASK_HEIGHT: f32 = 40.0;
+const NEW_TASK_GAP: f32 = 6.0;
 
 pub(crate) struct ClaudeList<'a> {
     pub(crate) stage: Stage<'a>,
@@ -69,12 +73,9 @@ pub(crate) struct ClaudeList<'a> {
 
 pub(crate) fn claude_list(list: &ClaudeList<'_>) -> (Scene, ListLayout) {
     let Stage {
-        palette,
-        metrics,
-        locale,
-        ..
+        palette, locale, ..
     } = list.stage;
-    let mut column = Column::new(metrics, palette, WIDTH, PADDING_X, PADDING_TOP);
+    let mut column = column_of(&list.stage);
     let gear = Area::new(
         column.right + ROW_INSET - BUTTON,
         PADDING_TOP,
@@ -108,8 +109,9 @@ pub(crate) fn claude_list(list: &ClaudeList<'_>) -> (Scene, ListLayout) {
             ),
             palette.secondary(),
         );
+        draw_new_task(&mut column, locale);
         return (
-            column.into_scene(WIDTH, PADDING_BOTTOM),
+            column.into_scene(WIDTH, NEW_TASK_GAP),
             ListLayout::default(),
         );
     }
@@ -126,7 +128,8 @@ pub(crate) fn claude_list(list: &ClaudeList<'_>) -> (Scene, ListLayout) {
         list.draw_rows(rows, &mut reels);
     });
     let seen = Area::new(0.0, view.top, WIDTH, layout.in_view);
-    let mut scene = column.into_scene(WIDTH, PADDING_BOTTOM);
+    draw_new_task(&mut column, locale);
+    let mut scene = column.into_scene(WIDTH, NEW_TASK_GAP);
     scene.list = layout.scroll;
     scene.reels = reels
         .into_inner()
@@ -328,22 +331,46 @@ impl ClaudeList<'_> {
     }
 }
 
-pub(crate) fn claude_options(stage: &Stage<'_>) -> Scene {
-    let locale = stage.locale;
-    let mut column = Column::new(stage.metrics, stage.palette, WIDTH, PADDING_X, PADDING_TOP);
+fn draw_new_task(column: &mut Column<'_>, locale: Locale) {
+    column.gap(NEW_TASK_GAP);
+    column.divider();
+    column.gap(NEW_TASK_GAP);
+    let top = column.y;
+    let palette = column.palette;
+    let area = row_area(column, top, NEW_TASK_HEIGHT);
+    let glyph = Area::new(column.left, top, BUTTON_GLYPH, NEW_TASK_HEIGHT);
+    glyph_of(column, ADD, BUTTON_GLYPH, glyph, palette.secondary());
+    let name = locale.pick("Nueva tarea para Claude", "New task for Claude");
+    let name_style = style(13.0, Weight::Regular, palette.text());
+    let height = column.measure(name, name_style).height;
+    column.y = top + (NEW_TASK_HEIGHT - height) / 2.0;
+    let left = column.left + BUTTON_GLYPH + LEAD_GAP;
+    column.text_at(name, name_style, left, None);
+    let show = Action::Claude(ClaudeCommand::ShowNewTask);
+    named_hit(column, area, name.to_owned(), show);
+    column.y = top + NEW_TASK_HEIGHT;
+}
+
+pub(crate) fn column_of<'a>(stage: &Stage<'a>) -> Column<'a> {
+    Column::new(stage.metrics, stage.palette, WIDTH, PADDING_X, PADDING_TOP)
+}
+
+pub(crate) fn draw_title_with_back(column: &mut Column<'_>, title: &str, locale: Locale) {
     let back = Area::new(PADDING_X - ROW_INSET, PADDING_TOP, BUTTON, BUTTON);
     icon_button(
-        &mut column,
+        column,
         back,
         (BACK, BUTTON_GLYPH),
         locale.pick("Volver", "Back"),
         ClaudeCommand::ShowList,
     );
-    draw_title(
-        &mut column,
-        locale.pick("Opciones", "Options"),
-        back.left + BUTTON + ROW_INSET,
-    );
+    draw_title(column, title, back.left + BUTTON + ROW_INSET);
+}
+
+pub(crate) fn claude_options(stage: &Stage<'_>) -> Scene {
+    let locale = stage.locale;
+    let mut column = column_of(stage);
+    draw_title_with_back(&mut column, locale.pick("Opciones", "Options"), locale);
     column.gap(NOTE_GAP);
     let mut reels = Vec::new();
     if stage.settings.mascots {
@@ -577,6 +604,16 @@ fn draw_option(
 }
 
 fn draw_two_lines(column: &mut Column<'_>, title: &str, detail: &str, top: f32) {
+    let left = column.left;
+    draw_two_lines_in(column, (title, detail), (left, None), (top, OPTION_HEIGHT));
+}
+
+pub(crate) fn draw_two_lines_in(
+    column: &mut Column<'_>,
+    (title, detail): (&str, &str),
+    (left, room): (f32, Option<f32>),
+    (top, height): (f32, f32),
+) {
     let palette = column.palette;
     let title_style = style(13.0, Weight::Regular, palette.label());
     let detail_style = style(12.0, Weight::Regular, palette.secondary());
@@ -584,13 +621,13 @@ fn draw_two_lines(column: &mut Column<'_>, title: &str, detail: &str, top: f32) 
         column.measure(title, title_style).height,
         column.measure(detail, detail_style).height,
     ];
-    column.y = top + (OPTION_HEIGHT - heights[0] - heights[1]) / 2.0;
-    column.text_at(title, title_style, column.left, None);
+    column.y = top + (height - heights[0] - heights[1]) / 2.0;
+    column.text_at(title, title_style, left, room);
     column.gap(heights[0]);
-    column.text_at(detail, detail_style, column.left, None);
+    column.text_at(detail, detail_style, left, room);
 }
 
-fn checked_hit(
+pub(crate) fn checked_hit(
     column: &mut Column<'_>,
     area: Area,
     name: &str,
@@ -647,7 +684,7 @@ mod tests {
     const fn stage<'a>(
         sessions: &'a Sessions,
         settings: &'a ClaudeSettings,
-        locale: crate::language::Locale,
+        locale: Locale,
     ) -> Stage<'a> {
         Stage {
             sessions,
@@ -695,6 +732,17 @@ mod tests {
         assert!(has(ClaudeCommand::ShowRequest(RequestId(1))));
         assert!(has(ClaudeCommand::OpenSession(SessionId::new("a"))));
         assert!(has(ClaudeCommand::CloseSession(SessionId::new("b"))));
+    }
+
+    #[test]
+    fn a_new_task_can_start_with_and_without_sessions() {
+        let mut sessions = Sessions::default();
+        for _ in 0..2 {
+            let (scene, _) = list_of(&sessions, 0.0);
+            let show = Action::Claude(ClaudeCommand::ShowNewTask);
+            assert!(scene.hits.iter().any(|hit| hit.action == show));
+            sessions.hear(report("a", works()));
+        }
     }
 
     #[test]

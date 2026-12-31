@@ -1,18 +1,25 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use refined_windows_core::claude::{Answer, ClaudeCommand, Mood, Place, RequestId, SessionId};
+use refined_windows_core::claude::{
+    Answer, ClaudeCommand, Mood, News, Place, Report, RequestId, SessionId,
+};
 use refined_windows_core::claude_requests::Progress;
 use refined_windows_core::claude_sessions::{Event, Session, Sessions};
+use refined_windows_core::claude_tasks::Failure;
 use refined_windows_core::scene::{Scene, TextMetrics};
+use refined_windows_core::text_field::TextEdit;
 use refined_windows_core::time::Timestamp;
 use refined_windows_core::usage::UsageLimits;
 use refined_windows_shell::PillView;
 
 use crate::claude_card::{finish_card, request_card};
+use crate::claude_folders::Job;
 use crate::claude_link::{self, ClaudeLink, Incoming, Reply};
 use crate::claude_panel::{ClaudeList, claude_list, claude_options};
 use crate::claude_pill::{Stage, claude_pill};
+use crate::claude_task_scenes::{ask_folder, new_task};
+use crate::claude_tasks::Tasks;
 use crate::format;
 use crate::language::Locale;
 use crate::local_time::to_local;
@@ -64,6 +71,16 @@ enum OpenPanel {
     Another,
 }
 
+/// What the panel shows.
+#[derive(Default, PartialEq, Eq)]
+enum View {
+    #[default]
+    List,
+    Options,
+    NewTask,
+    AskFolder(Failure),
+}
+
 #[derive(Default)]
 pub(crate) struct ClaudeState {
     link: OnDemand<ClaudeLink>,
@@ -71,7 +88,10 @@ pub(crate) struct ClaudeState {
     pub(crate) sessions: Sessions,
     replies: HashMap<RequestId, Reply>,
     pub(crate) hooks_failed: bool,
-    shows_options: bool,
+    view: View,
+    tasks: Tasks,
+    /// The link of a new session, for who can open it.
+    pub(crate) starts: Option<String>,
     closing: Option<SessionId>,
     notice: Option<Notice>,
     open_panel: OpenPanel,
@@ -140,6 +160,9 @@ impl ClaudeState {
 
     pub(crate) fn turn_off(&mut self) {
         let link = std::mem::take(&mut self.link);
+        if let Some(link) = &link.running {
+            link.ask(Job::Forget);
+        }
         let take_hooks_out = self.take_hooks_out.take();
         if let Some(take_out) = &take_hooks_out {
             take_out();
@@ -152,14 +175,20 @@ impl ClaudeState {
         self.link.run_while(false);
     }
 
-    pub(crate) fn take(&mut self, settings: &ClaudeSettings, now: Instant) {
+    fn ask(&self, job: Job) {
+        if let Some(link) = &self.link.running {
+            link.ask(job);
+        }
+    }
+
+    pub(crate) fn take(&mut self, settings: &ClaudeSettings, now: Instant, locale: Locale) {
         let news: Vec<Incoming> = self
             .link
             .running
             .as_ref()
             .map_or_default(|link| link.take().collect());
         for incoming in news {
-            self.hear(incoming, settings, now);
+            self.hear(incoming, settings, now, locale);
         }
         let requests = &self.sessions.requests;
         self.replies.retain(|id, _| requests.has(*id));
@@ -174,9 +203,16 @@ impl ClaudeState {
         }
     }
 
-    fn hear(&mut self, incoming: Incoming, settings: &ClaudeSettings, now: Instant) {
+    fn hear(
+        &mut self,
+        incoming: Incoming,
+        settings: &ClaudeSettings,
+        now: Instant,
+        locale: Locale,
+    ) {
         match incoming {
             Incoming::Told(report) => {
+                self.remember_folder(&report);
                 let is_free = self.open_panel != OpenPanel::Ours
                     && self.sessions.requests.on_card().is_none();
                 if let Some(Event::Finished(session)) = self.sessions.hear(report)
@@ -205,7 +241,87 @@ impl ClaudeState {
             }
             Incoming::ProcessEnded(process) => self.sessions.process_ended(process),
             Incoming::HooksReady(are_ready) => self.hooks_failed = !are_ready,
+            Incoming::Folders(known) => {
+                let has_newer = !self.tasks.folders.all().is_empty();
+                if self.tasks.folders.add_older(known) && has_newer {
+                    self.save_folders();
+                }
+            }
+            Incoming::Surveyed { places, gone } => {
+                self.tasks.places = places;
+                if self.tasks.folders.remove(&gone) {
+                    self.save_folders();
+                }
+            }
+            Incoming::Clones(found) => {
+                self.tasks.found_clones(found);
+                self.offer_the_clone_first();
+            }
+            Incoming::Chosen { folder, failure } => {
+                self.start(&folder, failure.as_ref(), settings, locale);
+            }
         }
+    }
+
+    /// It was found while the user was asked for it.
+    fn offer_the_clone_first(&mut self) {
+        let View::AskFolder(failure) = &self.view else {
+            return;
+        };
+        if let Some(folder) = self.tasks.clone_of(failure)
+            && self.tasks.folders.used(&folder)
+        {
+            self.save_folders();
+        }
+    }
+
+    fn remember_folder(&mut self, report: &Report) {
+        let folders = &mut self.tasks.folders;
+        let changed = match report.news {
+            News::Prompted { .. } => folders.used(&report.folder),
+            News::Ended => false,
+            _ => folders.add_older([report.folder.clone()]),
+        };
+        if changed {
+            self.save_folders();
+        }
+    }
+
+    fn save_folders(&self) {
+        self.ask(Job::Save(self.tasks.folders.all().to_vec()));
+    }
+
+    /// Before the user asks to fix something of them.
+    pub(crate) fn find_clones(&self, repositories: Vec<String>) {
+        if !repositories.is_empty() {
+            self.ask(Job::FindClones {
+                repositories,
+                folders: self.tasks.folders.all().to_vec(),
+            });
+        }
+    }
+
+    fn start(
+        &mut self,
+        folder: &str,
+        failure: Option<&Failure>,
+        settings: &ClaudeSettings,
+        locale: Locale,
+    ) {
+        if self.tasks.folders.used(folder) {
+            self.save_folders();
+        }
+        let link = self.tasks.start(folder, failure, settings.opens_in, locale);
+        self.starts = Some(link);
+    }
+
+    pub(crate) fn typed(&mut self, edit: &TextEdit) {
+        self.tasks.field.edit(edit);
+    }
+
+    /// Whether the panel is where a task starts.
+    pub(crate) fn is_about_a_task(&self) -> bool {
+        self.is_running() && matches!(self.view, View::NewTask | View::AskFolder(_))
     }
 
     fn show(&mut self, id: RequestId, now: Instant) {
@@ -270,8 +386,11 @@ impl ClaudeState {
 
     pub(crate) fn panel(&mut self, drawing: Drawing<'_>) -> Scene {
         let stage = drawing.on(&self.sessions, self.limit_is_back);
-        if self.shows_options {
-            return claude_options(&stage);
+        match &self.view {
+            View::List => {}
+            View::Options => return claude_options(&stage),
+            View::NewTask => return new_task(&stage, &self.tasks),
+            View::AskFolder(failure) => return ask_folder(&stage, &self.tasks, failure),
         }
         let (scene, list) = claude_list(&ClaudeList {
             stage,
@@ -290,12 +409,13 @@ impl ClaudeState {
         command: &ClaudeCommand,
         settings: &mut ClaudeSettings,
         at: (Timestamp, Instant),
+        locale: Locale,
     ) -> bool {
         let (now, instant) = at;
         match command {
-            ClaudeCommand::ShowList => self.shows_options = false,
+            ClaudeCommand::ShowList => self.view = View::List,
             ClaudeCommand::ShowOptions => {
-                self.shows_options = true;
+                self.view = View::Options;
                 self.closing = None;
             }
             ClaudeCommand::OpenSession(session) => self.open(session, now),
@@ -342,8 +462,56 @@ impl ClaudeState {
                 settings.switch(*option);
                 return true;
             }
+            ClaudeCommand::OpenTasksIn(place) => {
+                settings.opens_in = *place;
+                return true;
+            }
+            ClaudeCommand::ShowNewTask
+            | ClaudeCommand::EditTask
+            | ClaudeCommand::SetTask(_)
+            | ClaudeCommand::StartTask
+            | ClaudeCommand::StartTaskIn(..)
+            | ClaudeCommand::ChooseFolder(_)
+            | ClaudeCommand::Fix(_) => self.run_task(command, settings, locale),
         }
         false
+    }
+
+    fn run_task(&mut self, command: &ClaudeCommand, settings: &ClaudeSettings, locale: Locale) {
+        match command {
+            ClaudeCommand::ShowNewTask => {
+                self.view = View::NewTask;
+                self.closing = None;
+                self.ask(Job::Survey(self.tasks.folders.all().to_vec()));
+            }
+            ClaudeCommand::SetTask(text) => self.tasks.field.set(text),
+            ClaudeCommand::StartTask => match self.tasks.folders.all().first().cloned() {
+                Some(folder) => self.start(&folder, None, settings, locale),
+                None => self.choose_folder(None, locale),
+            },
+            ClaudeCommand::StartTaskIn(folder, failure) => {
+                self.start(folder, failure.as_ref(), settings, locale);
+            }
+            ClaudeCommand::ChooseFolder(failure) => self.choose_folder(failure.clone(), locale),
+            ClaudeCommand::Fix(failure) => {
+                if let Some(folder) = self.tasks.clone_of(failure) {
+                    self.start(&folder, Some(failure), settings, locale);
+                } else {
+                    self.view = View::AskFolder(failure.clone());
+                    self.ask(Job::Survey(self.tasks.folders.all().to_vec()));
+                    self.find_clones(vec![failure.repository.clone()]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_folder(&self, failure: Option<Failure>, locale: Locale) {
+        let title = locale.pick(
+            "Elige la carpeta para Claude",
+            "Choose the folder for Claude",
+        );
+        self.ask(Job::Choose { title, failure });
     }
 
     fn open(&mut self, session: &SessionId, now: Timestamp) {
@@ -433,7 +601,7 @@ impl ClaudeState {
 
     pub(crate) fn panel_closed(&mut self) {
         self.open_panel = OpenPanel::None;
-        self.shows_options = false;
+        self.view = View::List;
         self.closing = None;
         self.list = ListLayout::default();
     }
@@ -455,13 +623,15 @@ pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
     use refined_windows_core::claude::{
-        Choice, ClaudeOption, Mascot, News, Permission, Question, Report, Request,
+        Choice, ClaudeOption, Mascot, Permission, Question, Request,
     };
+    use refined_windows_core::claude_tasks::TaskPlace;
     use refined_windows_core::scene::Shape;
     use refined_windows_core::usage::{Percent, UsageWindow};
 
     use super::*;
     use crate::account_view::tests::texts;
+    use crate::claude_tasks::tests::failure;
     use crate::language::tests::SPANISH;
     use crate::pill_scenes::tests::FixedWidthText;
 
@@ -543,7 +713,7 @@ pub(crate) mod tests {
 
         fn told(&mut self, session: &str, news: News) {
             let told = Incoming::Told(report(session, news));
-            self.state.hear(told, &self.settings, self.now);
+            self.state.hear(told, &self.settings, self.now, SPANISH);
         }
 
         fn asked(&mut self, session: &str, request: Request) -> Heard {
@@ -555,18 +725,18 @@ pub(crate) mod tests {
                 request,
                 reply,
             };
-            self.state.hear(asked, &self.settings, self.now);
+            self.state.hear(asked, &self.settings, self.now, SPANISH);
             heard
         }
 
         fn does(&mut self, command: &ClaudeCommand) -> bool {
             let at = (NOW, self.now);
-            self.state.run(command, &mut self.settings, at)
+            self.state.run(command, &mut self.settings, at, SPANISH)
         }
 
         fn later(&mut self, time: Duration) {
             self.now += time;
-            self.state.take(&self.settings, self.now);
+            self.state.take(&self.settings, self.now, SPANISH);
         }
 
         fn on_card(&self) -> Option<&str> {
@@ -663,12 +833,12 @@ pub(crate) mod tests {
         bar.asked("a", command("npm test"));
         bar.asked("b", command("npm start"));
         let withdrawn = Incoming::Withdrawn(RequestId(1));
-        bar.state.hear(withdrawn, &bar.settings, bar.now);
+        bar.state.hear(withdrawn, &bar.settings, bar.now, SPANISH);
         bar.later(Duration::ZERO);
         assert_eq!(bar.on_card(), Some("b"));
         assert_eq!(bar.state.replies.len(), 1);
         let ended = Incoming::ProcessEnded(7);
-        bar.state.hear(ended, &bar.settings, bar.now);
+        bar.state.hear(ended, &bar.settings, bar.now, SPANISH);
         bar.later(Duration::ZERO);
         assert!(bar.state.sessions.is_empty());
         assert!(bar.state.replies.is_empty());
@@ -757,7 +927,7 @@ pub(crate) mod tests {
         let mut told = report("a", works());
         told.place = Place::App(Some("local_a".to_owned()));
         let told = Incoming::Told(told);
-        bar.state.hear(told, &bar.settings, bar.now);
+        bar.state.hear(told, &bar.settings, bar.now, SPANISH);
         bar.does(&ClaudeCommand::CloseSession(SessionId::new("a")));
         assert!(bar.state.sessions.is_empty());
     }
@@ -794,6 +964,60 @@ pub(crate) mod tests {
         let week = limits(window(40.0, 700), window(100.0, 90_000));
         bar.state.follow_the_limit(Some(&week), at(602));
         assert_eq!(bar.state.limit_is_back, Some(at(90_000)));
+    }
+
+    #[test]
+    fn a_task_starts_in_the_folder_used_last() {
+        let mut bar = Bar::new();
+        let known = Incoming::Folders(vec!["C:/work/old".to_owned()]);
+        bar.state.hear(known, &bar.settings, bar.now, SPANISH);
+        bar.told("b", News::Started);
+        bar.told("a", works());
+        bar.does(&ClaudeCommand::ShowNewTask);
+        bar.state.typed(&TextEdit::Insert("Go".to_owned()));
+        assert!(bar.does(&ClaudeCommand::OpenTasksIn(TaskPlace::Terminal)));
+        bar.does(&ClaudeCommand::StartTask);
+        assert_eq!(
+            bar.state.starts.take().as_deref(),
+            Some("claude-cli://open?cwd=C%3A%5Cwork%5Ca&q=Go")
+        );
+        let folders = bar.state.tasks.folders.all();
+        assert_eq!(folders, [r"C:\work\a", r"C:\work\old", r"C:\work\b"]);
+    }
+
+    #[test]
+    fn a_failure_asks_for_its_folder_only_once() {
+        let mut bar = Bar::new();
+        let fix = ClaudeCommand::Fix(failure());
+        bar.does(&fix);
+        assert_eq!(bar.state.starts, None);
+        assert!(bar.state.view == View::AskFolder(failure()));
+        let elsewhere = [("ana/other".to_owned(), r"C:\code\other".to_owned())];
+        let found = Incoming::Clones(elsewhere.into());
+        bar.state.hear(found, &bar.settings, bar.now, SPANISH);
+        assert_eq!(bar.state.tasks.folders.all(), [""; 0]);
+        let chosen = Incoming::Chosen {
+            folder: r"C:\code\shop".to_owned(),
+            failure: Some(failure()),
+        };
+        bar.state.hear(chosen, &bar.settings, bar.now, SPANISH);
+        let first = bar.state.starts.take().expect("a link");
+        bar.state.panel_closed();
+        bar.does(&fix);
+        assert_eq!(bar.state.starts, Some(first));
+        assert!(bar.state.view == View::List);
+    }
+
+    #[test]
+    fn folders_that_are_gone_leave_the_list() {
+        let mut bar = Bar::new();
+        bar.told("a", works());
+        let surveyed = Incoming::Surveyed {
+            places: bar.state.tasks.places,
+            gone: vec![r"C:\work\a".to_owned()],
+        };
+        bar.state.hear(surveyed, &bar.settings, bar.now, SPANISH);
+        assert_eq!(bar.state.tasks.folders.all(), [""; 0]);
     }
 
     #[test]

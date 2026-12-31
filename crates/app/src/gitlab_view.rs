@@ -1,3 +1,4 @@
+use refined_windows_core::claude_tasks::FailedPart;
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::scene::{Color, Scene, TextMetrics};
 use refined_windows_core::time::Timestamp;
@@ -6,16 +7,16 @@ use refined_windows_sources::github::{CheckState, WorkflowRun};
 use refined_windows_sources::gitlab::GitLabSnapshot;
 
 use crate::account_view::{
-    Site, check_color, conclusion_color, last_weeks, month_of, month_starts, pull_request_list,
-    run_meta, spoken_marks, tile, week_slots,
+    Site, check_color, failed_run_row, last_weeks, month_of, month_starts, pull_request_list,
+    run_row, spoken_marks, tile, week_slots,
 };
 use crate::activity_panel::{
-    ActivityPanel, MAX_ROWS, RepositoryBar, Row, RowList, Tile, activity_panel,
+    ActivityLook, ActivityPanel, MAX_ROWS, RepositoryBar, Row, RowList, Tile, activity_panel,
 };
 use crate::failure::Cause;
 use crate::format;
 use crate::language::Locale;
-use crate::local_time::{LocalDateTime, to_local};
+use crate::local_time::to_local;
 use crate::pill_scenes::{ActivityIcon, ActivityPill, activity_pill};
 use crate::theme::Palette;
 
@@ -74,12 +75,16 @@ pub(crate) fn pill(
 pub(crate) fn panel(
     reading: &Reading<GitLabSnapshot>,
     failure: Option<Cause>,
-    now: Timestamp,
-    local: LocalDateTime,
-    palette: &Palette,
-    metrics: &dyn TextMetrics,
-    locale: Locale,
+    look: &ActivityLook<'_>,
 ) -> Option<Scene> {
+    let ActivityLook {
+        now,
+        local,
+        palette,
+        metrics,
+        locale,
+        ..
+    } = *look;
     let snapshot = &reading.value;
     let stale = reading.freshness(Source::GitLab, now) == Freshness::Stale;
     let read = format::last_read(
@@ -94,10 +99,6 @@ pub(crate) fn panel(
     } else {
         ""
     };
-    let unread = locale.pick(
-        "GitLab no ha dejado leerlas todas",
-        "GitLab did not give all of them",
-    );
     let month = month_of(reading);
     let panel = ActivityPanel {
         title: title(locale),
@@ -131,39 +132,7 @@ pub(crate) fn panel(
                 locale,
             ),
         ],
-        right_lists: vec![
-            pipeline_list(
-                locale.pick("Pipelines fallidas", "Failed pipelines"),
-                &snapshot.pipelines.failed_runs,
-                if snapshot.is_partial {
-                    unread
-                } else {
-                    locale.pick("Ninguna de tus ramas falla", "None of your branches fail")
-                },
-                now,
-                palette,
-                locale,
-            ),
-            pipeline_list(
-                locale.pick("Última pipeline", "Latest pipeline"),
-                snapshot
-                    .pipelines
-                    .latest_run
-                    .as_deref()
-                    .map_or(&[], std::slice::from_ref),
-                if snapshot.is_partial {
-                    unread
-                } else {
-                    locale.pick(
-                        "Ninguna tuya en los últimos 7 días",
-                        "None of yours in the last 7 days",
-                    )
-                },
-                now,
-                palette,
-                locale,
-            ),
-        ],
+        right_lists: pipeline_lists(snapshot, look),
         repositories_title: format::most_active_projects(month, locale),
         no_repositories: format::no_contributions(month, locale),
         repositories: snapshot
@@ -227,12 +196,53 @@ fn merge_requests_url(snapshot: &GitLabSnapshot, role: &str) -> String {
     )
 }
 
+fn pipeline_lists(snapshot: &GitLabSnapshot, look: &ActivityLook<'_>) -> Vec<RowList> {
+    let locale = look.locale;
+    let unread = locale.pick(
+        "GitLab no ha dejado leerlas todas",
+        "GitLab did not give all of them",
+    );
+    vec![
+        pipeline_list(
+            locale.pick("Pipelines fallidas", "Failed pipelines"),
+            &snapshot.pipelines.failed_runs,
+            if snapshot.is_partial {
+                unread
+            } else {
+                locale.pick("Ninguna de tus ramas falla", "None of your branches fail")
+            },
+            |run| {
+                let branch = run.workflow.clone();
+                failed_run_row(run, FailedPart::Pipeline { branch }, look)
+            },
+            locale,
+        ),
+        pipeline_list(
+            locale.pick("Última pipeline", "Latest pipeline"),
+            snapshot
+                .pipelines
+                .latest_run
+                .as_deref()
+                .map_or(&[], std::slice::from_ref),
+            if snapshot.is_partial {
+                unread
+            } else {
+                locale.pick(
+                    "Ninguna tuya en los últimos 7 días",
+                    "None of yours in the last 7 days",
+                )
+            },
+            |run| run_row(run, look),
+            locale,
+        ),
+    ]
+}
+
 fn pipeline_list(
     title: &'static str,
     runs: &[WorkflowRun],
     empty: &'static str,
-    now: Timestamp,
-    palette: &Palette,
+    row: impl Fn(&WorkflowRun) -> Row,
     locale: Locale,
 ) -> RowList {
     let shown = runs.len().min(MAX_ROWS);
@@ -246,16 +256,7 @@ fn pipeline_list(
         } else {
             title.to_owned()
         },
-        rows: runs
-            .iter()
-            .take(shown)
-            .map(|run| Row {
-                title: run.workflow.clone(),
-                meta: run_meta(run, now, locale),
-                dot: conclusion_color(run.conclusion, palette),
-                url: run.url.clone(),
-            })
-            .collect(),
+        rows: runs.iter().take(shown).map(row).collect(),
         empty,
         more: None,
     }
@@ -381,11 +382,14 @@ pub(crate) mod tests {
             panel(
                 reading,
                 failure,
-                now,
-                local,
-                &palette,
-                &FixedWidthText,
-                locale,
+                &ActivityLook {
+                    now,
+                    local,
+                    palette: &palette,
+                    metrics: &FixedWidthText,
+                    locale,
+                    offers_fixes: true,
+                },
             )
             .expect("panel"),
         )
@@ -416,7 +420,7 @@ pub(crate) mod tests {
             "MR tuya abierta",
             "lantern/app !42 · pipeline fallida · hace 1 h",
             "Pipelines fallidas",
-            "lantern/app · falló hace 2 h",
+            "app · falló hace 2 h",
             "Última pipeline",
             "Proyectos con más actividad en diciembre",
         ] {

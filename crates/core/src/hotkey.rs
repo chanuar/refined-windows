@@ -5,19 +5,25 @@ use std::fmt;
 pub enum Shortcut {
     FirstPanel,
     Clipboard,
+    ClaudeTask,
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 2] = [Self::FirstPanel, Self::Clipboard];
+    pub const ALL: [Self; 3] = [Self::FirstPanel, Self::Clipboard, Self::ClaudeTask];
 
     pub const fn default_hotkey(self) -> Hotkey {
         match self {
             Self::FirstPanel => Hotkey::DEFAULT,
-            Self::Clipboard => Hotkey {
-                modifiers: Modifiers::WINDOWS.with(Modifiers::ALT),
-                key: Key::Letter('V'),
-            },
+            Self::Clipboard => windows_and_alt('V'),
+            Self::ClaudeTask => windows_and_alt('C'),
         }
+    }
+}
+
+const fn windows_and_alt(letter: char) -> Hotkey {
+    Hotkey {
+        modifiers: Modifiers::WINDOWS.with(Modifiers::ALT),
+        key: Key::Letter(letter),
     }
 }
 
