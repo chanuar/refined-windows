@@ -1,4 +1,4 @@
-const LONGEST: usize = 200;
+const LONGEST_LINE: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextEdit {
@@ -14,14 +14,30 @@ pub enum TextEdit {
 }
 
 /// One line of text with a caret. The only selection is the whole text.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextField {
     text: String,
     caret: usize,
     all_selected: bool,
+    longest: usize,
+}
+
+impl Default for TextField {
+    fn default() -> Self {
+        Self::with_room_for(LONGEST_LINE)
+    }
 }
 
 impl TextField {
+    pub const fn with_room_for(characters: usize) -> Self {
+        Self {
+            text: String::new(),
+            caret: 0,
+            all_selected: false,
+            longest: characters,
+        }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -42,6 +58,7 @@ impl TextField {
             text: hidden(&self.text),
             caret: hidden(self.before_caret()).len(),
             all_selected: self.all_selected,
+            longest: self.longest,
         }
     }
 
@@ -50,7 +67,7 @@ impl TextField {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self::with_room_for(self.longest);
     }
 
     pub fn set(&mut self, text: &str) {
@@ -89,7 +106,7 @@ impl TextField {
     }
 
     fn insert(&mut self, text: &str) {
-        let room = LONGEST.saturating_sub(self.text.chars().count());
+        let room = self.longest.saturating_sub(self.text.chars().count());
         let line: String = text
             .chars()
             .map(|character| {
@@ -203,7 +220,16 @@ mod tests {
         let mut field = TextField::default();
         field.edit(&TextEdit::Insert("one\r\ntwo\u{7}".to_owned()));
         assert_eq!(field.text(), "one  two");
-        field.edit(&TextEdit::Insert("x".repeat(LONGEST * 2)));
-        assert_eq!(field.text().chars().count(), LONGEST);
+        field.edit(&TextEdit::Insert("x".repeat(LONGEST_LINE * 2)));
+        assert_eq!(field.text().chars().count(), LONGEST_LINE);
+    }
+
+    #[test]
+    fn a_field_keeps_its_room_when_its_text_is_replaced() {
+        let mut field = TextField::with_room_for(3);
+        for _ in 0..2 {
+            field.set("shop");
+            assert_eq!(field.text(), "sho");
+        }
     }
 }
