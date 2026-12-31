@@ -1,3 +1,4 @@
+use crate::claude_tasks::{Failure, TaskPlace};
 use crate::time::Timestamp;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -226,6 +227,15 @@ pub enum ClaudeCommand {
     /// Without one, each project has its own.
     ChooseLook(Option<usize>),
     Switch(ClaudeOption),
+    ShowNewTask,
+    EditTask,
+    SetTask(String),
+    /// In the folder used last.
+    StartTask,
+    StartTaskIn(String, Option<Failure>),
+    ChooseFolder(Option<Failure>),
+    OpenTasksIn(TaskPlace),
+    Fix(Failure),
 }
 
 const WORKTREES: &str = "/.claude/worktrees/";

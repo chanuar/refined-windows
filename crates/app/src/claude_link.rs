@@ -1,16 +1,20 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use refined_windows_core::claude::{Answer, Place, Report, Request, RequestId, SessionId};
 use refined_windows_core::claude_sessions::Session;
+use refined_windows_core::claude_tasks::Failure;
 use refined_windows_sources::claude::{locate_cli, read_message, read_open_sessions, write_answer};
 use windows::core::Result;
 
 use crate::ancestors::is_run_by_the_app;
+use crate::claude_folders::{self, Job};
 use crate::claude_hooks;
 use crate::claude_pipe::{Line, pipe_name};
+use crate::claude_tasks::Places;
 use crate::claude_terminal;
 use crate::error_log::ErrorLog;
 use crate::kernel::{self, OwnedHandle, manual_reset_event, signal, wait_for_any};
@@ -34,6 +38,19 @@ pub(crate) enum Incoming {
     Withdrawn(RequestId),
     ProcessEnded(u32),
     HooksReady(bool),
+    /// The ones known before the bar started.
+    Folders(Vec<String>),
+    Surveyed {
+        places: Places,
+        gone: Vec<String>,
+    },
+    /// The folder of each repository found.
+    Clones(HashMap<String, String>),
+    /// The user chose a folder for a new session.
+    Chosen {
+        folder: String,
+        failure: Option<Failure>,
+    },
 }
 
 /// The hook that waits for an answer. Without one, only Claude can give it.
@@ -67,16 +84,26 @@ impl Reply {
 pub(crate) struct ClaudeLink {
     stop: Arc<OwnedHandle>,
     incoming: Receiver<Incoming>,
+    jobs: Sender<Job>,
 }
 
 impl ClaudeLink {
     pub(crate) fn start(
         log: ErrorLog,
+        folders: PathBuf,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> Option<Self> {
         let started = Self::listen(&pipe_name(), log.clone(), wake.clone())
             .inspect_err(|error| log.write_aside(LOG_NAME, error.code()));
-        let (link, teller) = started.ok()?;
+        let (link, teller, jobs) = started.ok()?;
+        let about_folders = teller.clone();
+        let _started = thread::Builder::new()
+            .name("claude-folders".to_owned())
+            .spawn(move || {
+                claude_folders::attend(&folders, &jobs, move |incoming| {
+                    about_folders.tell(incoming);
+                });
+            });
         let hooks = teller.clone();
         claude_hooks::apply_aside(true, log, move |are_ready| {
             hooks.tell(Incoming::HooksReady(are_ready));
@@ -91,8 +118,9 @@ impl ClaudeLink {
         name: &str,
         log: ErrorLog,
         wake: impl Fn() + Clone + Send + Sync + 'static,
-    ) -> Result<(Self, Teller)> {
+    ) -> Result<(Self, Teller, Receiver<Job>)> {
         let stop = Arc::new(manual_reset_event()?);
+        let (jobs, asked) = mpsc::channel();
         let (sender, incoming) = mpsc::channel();
         let teller = Teller {
             stop: Arc::clone(&stop),
@@ -109,7 +137,16 @@ impl ClaudeLink {
                     log.write(LOG_NAME, error.code());
                 }
             })?;
-        Ok((Self { stop, incoming }, teller))
+        let link = Self {
+            stop,
+            incoming,
+            jobs,
+        };
+        Ok((link, teller, asked))
+    }
+
+    pub(crate) fn ask(&self, job: Job) {
+        let _its_thread_may_have_ended = self.jobs.send(job);
     }
 
     pub(crate) fn take(&self) -> impl Iterator<Item = Incoming> {
@@ -295,7 +332,7 @@ mod tests {
                 wake.lock().expect("alive").send(()).ok();
             });
             let log = ErrorLog::in_folder(&std::env::temp_dir());
-            let (link, _) = ClaudeLink::listen(&name, log, move || wake()).expect("listening");
+            let (link, ..) = ClaudeLink::listen(&name, log, move || wake()).expect("listening");
             Self { link, woken, name }
         }
 

@@ -99,6 +99,17 @@ impl State {
         }
     }
 
+    pub(super) fn focus_field_of_a_task(&mut self) {
+        let opens_with_a_field = !self.panel_searches()
+            && self
+                .panel
+                .as_ref()
+                .is_some_and(crate::panel_window::PanelWindow::has_field);
+        if opens_with_a_field {
+            self.focus_field();
+        }
+    }
+
     pub(super) fn focus_field(&mut self) {
         if let Some(panel) = self.panel.as_mut() {
             panel.focus_first(&self.glass, Action::is_field);
@@ -117,8 +128,10 @@ impl State {
             self.presenter.typed_in_start(edit);
         } else if self.panel_shows(PanelContent::Clipboard) {
             self.presenter.typed_in_clipboard(edit);
-        } else {
+        } else if self.panel_shows(PanelContent::Connections) {
             self.presenter.typed_in_connections(edit);
+        } else {
+            self.presenter.typed_in_claude(edit);
         }
         self.refresh_panel();
         self.focus_search();

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use refined_windows_core::claude_tasks::{FailedPart, Failure};
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::scene::{Color, Scene, TextMetrics};
 use refined_windows_core::time::Timestamp;
@@ -12,7 +13,8 @@ use refined_windows_sources::github::{
 use refined_windows_sources::gitlab::GitLabSnapshot;
 
 use crate::activity_panel::{
-    ActivityPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile, activity_panel,
+    ActivityLook, ActivityPanel, MAX_ROWS, MonthStart, RepositoryBar, Row, RowList, Tile,
+    activity_panel,
 };
 use crate::data_thread::Update;
 use crate::failure::Cause;
@@ -196,14 +198,33 @@ impl AccountView {
         Some(limits_panel(&sections, palette, metrics, locale))
     }
 
-    pub(crate) fn github_panel(
-        &self,
-        now: Timestamp,
-        local: LocalDateTime,
-        palette: &Palette,
-        metrics: &dyn TextMetrics,
-        locale: Locale,
-    ) -> Option<Scene> {
+    pub(crate) fn failing_in_github(&self) -> Vec<String> {
+        self.github.as_ref().map_or_default(|reading| {
+            let snapshot = &reading.value;
+            let runs = snapshot.actions.failed_runs.iter();
+            let branches = snapshot.failing_default_branches();
+            runs.map(|run| run.repository.clone())
+                .chain(branches.map(|branch| branch.repository.clone()))
+                .collect()
+        })
+    }
+
+    pub(crate) fn failing_in_gitlab(&self) -> Vec<String> {
+        self.gitlab.as_ref().map_or_default(|reading| {
+            let runs = reading.value.pipelines.failed_runs.iter();
+            runs.map(|run| run.repository.clone()).collect()
+        })
+    }
+
+    pub(crate) fn github_panel(&self, look: &ActivityLook<'_>) -> Option<Scene> {
+        let ActivityLook {
+            now,
+            local,
+            palette,
+            metrics,
+            locale,
+            ..
+        } = *look;
         let reading = self.github.as_ref()?;
         let snapshot = &reading.value;
         let stale = reading.freshness(Source::GitHub, now) == Freshness::Stale;
@@ -224,37 +245,11 @@ impl AccountView {
             ""
         };
         let month = month_of(reading);
-        let profile = format!("https://github.com/{}", snapshot.login);
         let panel = ActivityPanel {
             title: locale.pick("Actividad en GitHub", "GitHub activity"),
             status: format!("{}{scope} · {read}", snapshot.login),
             status_warning: stale || partial,
-            tiles: vec![
-                tile(
-                    snapshot.calendar.total,
-                    format::contributions_in_a_year(snapshot.calendar.total, locale).to_owned(),
-                    &profile,
-                    false,
-                ),
-                tile(
-                    snapshot.month_commits.total,
-                    format::commits_this_month(snapshot.month_commits.total, month, locale),
-                    &profile,
-                    false,
-                ),
-                tile(
-                    snapshot.authored_pull_requests.total,
-                    format::open_pull_requests(snapshot.authored_pull_requests.total, locale),
-                    PULLS_URL,
-                    false,
-                ),
-                tile(
-                    snapshot.review_requests.total,
-                    format::pending_reviews(snapshot.review_requests.total, locale),
-                    REVIEWS_URL,
-                    snapshot.review_requests.total > 0,
-                ),
-            ],
+            tiles: github_tiles(snapshot, month, locale),
             weeks: snapshot.calendar.weeks.iter().map(week_slots).collect(),
             months: month_starts(&snapshot.calendar.weeks, locale),
             left_lists: vec![
@@ -282,10 +277,7 @@ impl AccountView {
                     locale,
                 ),
             ],
-            right_lists: vec![
-                failure_list(snapshot, now, palette, locale),
-                last_run_list(snapshot, now, palette, locale),
-            ],
+            right_lists: vec![failure_list(snapshot, look), last_run_list(snapshot, look)],
             repositories_title: format::repositories_with_most_commits(month, locale),
             no_repositories: format::no_commits(month, locale),
             repositories: snapshot
@@ -302,17 +294,8 @@ impl AccountView {
         Some(activity_panel(&panel, palette, metrics, locale))
     }
 
-    pub(crate) fn gitlab_panel(
-        &self,
-        now: Timestamp,
-        local: LocalDateTime,
-        palette: &Palette,
-        metrics: &dyn TextMetrics,
-        locale: Locale,
-    ) -> Option<Scene> {
-        let reading = self.gitlab.as_ref()?;
-        let failure = self.gitlab_failure;
-        gitlab_view::panel(reading, failure, now, local, palette, metrics, locale)
+    pub(crate) fn gitlab_panel(&self, look: &ActivityLook<'_>) -> Option<Scene> {
+        gitlab_view::panel(self.gitlab.as_ref()?, self.gitlab_failure, look)
     }
 
     pub(crate) fn gitlab_pill(
@@ -673,6 +656,7 @@ pub(crate) fn pull_request_list(
                 meta: pull_request_meta(site, pull, checks, now, locale),
                 dot,
                 url: pull.url.clone(),
+                fix: None,
             }
         })
         .collect();
@@ -687,6 +671,7 @@ pub(crate) fn pull_request_list(
             meta: String::new(),
             dot: TRANSPARENT,
             url: all_url.to_owned(),
+            fix: None,
         }),
         rows,
         empty: locale.pick("Ninguna", "None"),
@@ -717,22 +702,49 @@ fn pull_request_meta(
     .join(" · ")
 }
 
-fn failure_list(
-    snapshot: &GitHubSnapshot,
-    now: Timestamp,
-    palette: &Palette,
-    locale: Locale,
-) -> RowList {
+fn github_tiles(snapshot: &GitHubSnapshot, month: u8, locale: Locale) -> Vec<Tile> {
+    let profile = format!("https://github.com/{}", snapshot.login);
+    vec![
+        tile(
+            snapshot.calendar.total,
+            format::contributions_in_a_year(snapshot.calendar.total, locale).to_owned(),
+            &profile,
+            false,
+        ),
+        tile(
+            snapshot.month_commits.total,
+            format::commits_this_month(snapshot.month_commits.total, month, locale),
+            &profile,
+            false,
+        ),
+        tile(
+            snapshot.authored_pull_requests.total,
+            format::open_pull_requests(snapshot.authored_pull_requests.total, locale),
+            PULLS_URL,
+            false,
+        ),
+        tile(
+            snapshot.review_requests.total,
+            format::pending_reviews(snapshot.review_requests.total, locale),
+            REVIEWS_URL,
+            snapshot.review_requests.total > 0,
+        ),
+    ]
+}
+
+fn failure_list(snapshot: &GitHubSnapshot, look: &ActivityLook<'_>) -> RowList {
+    let locale = look.locale;
     let runs: Vec<Row> = snapshot
         .actions
         .failed_runs
         .iter()
         .take(MAX_ROWS)
-        .map(|run| Row {
-            title: run.workflow.clone(),
-            meta: run_meta(run, now, locale),
-            dot: palette.red,
-            url: run.url.clone(),
+        .map(|run| {
+            let part = FailedPart::Workflow {
+                name: run.workflow.clone(),
+                job: run.failed_job.clone(),
+            };
+            failed_run_row(run, part, look)
         })
         .collect();
     let failed = if runs.is_empty() {
@@ -747,8 +759,13 @@ fn failure_list(
             .map(|branch| Row {
                 title: branch.repository.clone(),
                 meta: format!("{} {}", locale.pick("falló en", "failed on"), branch.branch),
-                dot: palette.red,
+                dot: look.palette.red,
                 url: format!("{}/actions", branch.repository_url),
+                fix: look.offers_fixes.then(|| Failure {
+                    part: FailedPart::DefaultBranch(branch.branch.clone()),
+                    repository: branch.repository.clone(),
+                    url: format!("{}/actions", branch.repository_url),
+                }),
             })
             .collect()
     } else {
@@ -778,31 +795,51 @@ const fn none_in_recent_repositories(locale: Locale) -> &'static str {
     )
 }
 
-fn last_run_list(
-    snapshot: &GitHubSnapshot,
-    now: Timestamp,
-    palette: &Palette,
-    locale: Locale,
-) -> RowList {
+fn last_run_list(snapshot: &GitHubSnapshot, look: &ActivityLook<'_>) -> RowList {
+    let locale = look.locale;
     RowList {
         title: locale.pick("Última ejecución", "Latest run").to_owned(),
         rows: snapshot
             .actions
             .latest_run
             .iter()
-            .map(|run| Row {
-                title: run.workflow.clone(),
-                meta: run_meta(run, now, locale),
-                dot: conclusion_color(run.conclusion, palette),
-                url: run.url.clone(),
-            })
+            .map(|run| run_row(run, look))
             .collect(),
         empty: none_in_recent_repositories(locale),
         more: None,
     }
 }
 
-pub(crate) fn run_meta(run: &WorkflowRun, now: Timestamp, locale: Locale) -> String {
+pub(crate) fn run_row(run: &WorkflowRun, look: &ActivityLook<'_>) -> Row {
+    Row {
+        title: run.workflow.clone(),
+        meta: run_meta(run, &run.repository, look),
+        dot: conclusion_color(run.conclusion, look.palette),
+        url: run.url.clone(),
+        fix: None,
+    }
+}
+
+/// The button takes the room of the owner.
+pub(crate) fn failed_run_row(run: &WorkflowRun, part: FailedPart, look: &ActivityLook<'_>) -> Row {
+    let row = run_row(run, look);
+    if !look.offers_fixes {
+        return row;
+    }
+    let failure = Failure {
+        part,
+        repository: run.repository.clone(),
+        url: run.url.clone(),
+    };
+    Row {
+        meta: run_meta(run, failure.project(), look),
+        fix: Some(failure),
+        ..row
+    }
+}
+
+fn run_meta(run: &WorkflowRun, repository: &str, look: &ActivityLook<'_>) -> String {
+    let ActivityLook { now, locale, .. } = *look;
     let when = format::ago(
         now.elapsed_since(Timestamp::from_unix_seconds(run.updated_at)),
         locale,
@@ -822,7 +859,7 @@ pub(crate) fn run_meta(run: &WorkflowRun, now: Timestamp, locale: Locale) -> Str
     let job = failed_job.map_or_else(String::new, |job| {
         format!(" {} {job}", locale.pick("en", "in"))
     });
-    format!("{} · {outcome}{job} {when}", run.repository)
+    format!("{repository} · {outcome}{job} {when}")
 }
 
 pub(crate) fn conclusion_color(conclusion: RunConclusion, palette: &Palette) -> Color {
@@ -1151,7 +1188,14 @@ pub(crate) mod tests {
             .github_pill(now, &palette, &FixedWidthText, SPANISH)
             .expect("pill");
         let panel = view
-            .github_panel(now, local, &palette, &FixedWidthText, SPANISH)
+            .github_panel(&ActivityLook {
+                now,
+                local,
+                palette: &palette,
+                metrics: &FixedWidthText,
+                locale: SPANISH,
+                offers_fixes: false,
+            })
             .expect("panel");
         (texts(&pill.scene), texts(&panel))
     }
@@ -1216,21 +1260,32 @@ pub(crate) mod tests {
             conclusion: RunConclusion::Failure,
             updated_at: NOW,
             url: "https://github.com/ana-sample/lantern/actions/runs/1".to_owned(),
-            failed_job: None,
+            failed_job: Some("test".to_owned()),
         };
-        let title = |snapshot: &GitHubSnapshot| {
+        let list = |snapshot: &GitHubSnapshot| {
             failure_list(
                 snapshot,
-                Timestamp::from_unix_seconds(NOW),
-                &Palette::default(),
-                SPANISH,
+                &ActivityLook {
+                    now: now(),
+                    local: to_local(now()).expect("local time"),
+                    palette: &Palette::default(),
+                    metrics: &FixedWidthText,
+                    locale: SPANISH,
+                    offers_fixes: true,
+                },
             )
-            .title
         };
         snapshot.actions.failed_runs = vec![run.clone(); MAX_ROWS];
-        assert_eq!(title(&snapshot), "GitHub Actions fallidas");
+        let shown = list(&snapshot);
+        assert_eq!(shown.title, "GitHub Actions fallidas");
+        assert_eq!(
+            shown.rows[0].meta,
+            "lantern · falló en test hace menos de 1 min"
+        );
+        let fix = shown.rows[0].fix.as_ref().expect("Claude can fix it");
+        assert_eq!(fix.repository, "ana-sample/lantern");
         snapshot.actions.failed_runs.push(run);
-        assert_eq!(title(&snapshot), "GitHub Actions fallidas: 4 de 5");
+        assert_eq!(list(&snapshot).title, "GitHub Actions fallidas: 4 de 5");
     }
 
     #[test]

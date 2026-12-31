@@ -288,6 +288,10 @@ fn hotkey_row(column: &mut Column<'_>, row: &HotkeyRow, locale: Locale) {
     let label = match row.shortcut {
         Shortcut::FirstPanel => locale.pick("Atajo del primer panel", "First panel shortcut"),
         Shortcut::Clipboard => locale.pick("Atajo del portapapeles", "Clipboard shortcut"),
+        Shortcut::ClaudeTask => locale.pick(
+            "Atajo de nueva tarea para Claude",
+            "New task for Claude shortcut",
+        ),
     };
     row_label(column, label, top);
     let (chip_text, chip_color) = match &row.state {

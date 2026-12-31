@@ -15,6 +15,7 @@ mod cache;
 mod calendar;
 mod card_scenes;
 mod claude_card;
+mod claude_folders;
 mod claude_hook;
 mod claude_hooks;
 mod claude_link;
@@ -22,6 +23,8 @@ mod claude_panel;
 mod claude_pill;
 mod claude_pipe;
 mod claude_setup;
+mod claude_task_scenes;
+mod claude_tasks;
 mod claude_terminal;
 mod claude_usage;
 mod claude_view;
@@ -111,6 +114,7 @@ mod wifi_events;
 mod wifi_profile;
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
@@ -161,6 +165,7 @@ fn main() -> ExitCode {
             claude_terminal::print_window(session)
         }
         (Some(claude_terminal::CLOSE_COMMAND), Some(session)) => claude_terminal::close(session),
+        (Some(claude_folders::CHOOSE_COMMAND), Some(title)) => claude_folders::choose(title),
         (Some(default_output::COMMAND), Some(device)) => default_output::run(device),
         (Some(do_not_disturb::COMMAND), Some(wanted)) => do_not_disturb::run(wanted),
         (Some("restore-taskbar"), None) => taskbar_guard::restore(),
@@ -267,13 +272,21 @@ fn starts_connections(
     move || Connections::start(Incidents::new(log.clone()), wake.clone())
 }
 
+fn starts_taskbar_reader(
+    log: ErrorLog,
+    wake: impl Fn() + Clone + Send + Sync + 'static,
+) -> impl Fn() -> Option<TaskbarReader> {
+    move || TaskbarReader::start(Incidents::new(log.clone()), wake.clone())
+}
+
 fn follows_claude(
     log: ErrorLog,
+    folders: PathBuf,
     wake: impl Fn() + Clone + Send + Sync + 'static,
 ) -> (impl Fn() -> Option<ClaudeLink>, impl Fn()) {
     let log_of_hooks = log.clone();
     (
-        move || ClaudeLink::start(log.clone(), wake.clone()),
+        move || ClaudeLink::start(log.clone(), folders.clone(), wake.clone()),
         move || claude_hooks::apply_aside(false, log_of_hooks.clone(), |_| ()),
     )
 }
@@ -317,11 +330,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     let dock_loader = DockLoader::start(redraws_dock(&wake_when_ready));
     let start_notifications = starts(wakes(&wake_when_ready), NotificationWatcher::start);
     let start_do_not_disturb = starts(wakes(&wake_when_ready), DoNotDisturb::start);
-    let start_taskbar_reader = {
-        let wake = redraws_dock(&wake_when_ready);
-        let log = log.clone();
-        move || TaskbarReader::start(Incidents::new(log.clone()), wake.clone())
-    };
+    let start_taskbar_reader = starts_taskbar_reader(log.clone(), redraws_dock(&wake_when_ready));
     let start_sound = {
         let wake = wakes(&wake_when_ready);
         let log = log.clone();
@@ -333,8 +342,11 @@ fn start() -> Result<(), Box<dyn Error>> {
         let log = log.clone();
         move || StartLoader::start(&log, wake.clone())
     };
-    let (start_claude, take_claude_hooks_out) =
-        follows_claude(log.clone(), wakes(&wake_when_ready));
+    let (start_claude, take_claude_hooks_out) = follows_claude(
+        log.clone(),
+        folder.join(claude_folders::FILE_NAME),
+        wakes(&wake_when_ready),
+    );
     let start_clipboard = starts_clipboard(log.clone(), wakes(&wake_when_ready));
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);

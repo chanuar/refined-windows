@@ -22,14 +22,27 @@ pub(crate) fn answer(arguments: [&str; 2]) -> Option<String> {
     Some(printed)
 }
 
-fn run(arguments: [&str; 2], output: Stdio) -> Option<Child> {
-    let mut child = Command::new(std::env::current_exe().ok()?)
+/// The same for one that asks the user, who may take any time.
+pub(crate) fn answer_of_the_user(arguments: [&str; 2]) -> Option<String> {
+    let output = start(arguments, Stdio::piped())?.wait_with_output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).ok())?
+}
+
+fn start(arguments: [&str; 2], output: Stdio) -> Option<Child> {
+    Command::new(std::env::current_exe().ok()?)
         .args(arguments)
         .stdin(Stdio::null())
         .stdout(output)
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
+        .ok()
+}
+
+fn run(arguments: [&str; 2], output: Stdio) -> Option<Child> {
+    let mut child = start(arguments, output)?;
     let deadline = Instant::now() + LONGEST_WAIT;
     while Instant::now() < deadline {
         match child.try_wait() {

@@ -26,6 +26,7 @@ use refined_windows_core::time::{Clock, Timestamp};
 use refined_windows_shell::{PillView, Pills, Presenter, WindowNames};
 
 use crate::account_view::{AccountView, long_label, short_label};
+use crate::activity_panel::ActivityLook;
 use crate::app_updates::{self, AppUpdates};
 use crate::card_scenes::{accessible_name, card_scene};
 use crate::claude_link::ClaudeLink;
@@ -44,7 +45,7 @@ use crate::dock_loader::DockLoader;
 use crate::dock_scenes::band_menu_scene;
 use crate::format;
 use crate::language::{Language, Locale};
-use crate::local_time::to_local;
+use crate::local_time::{LocalDateTime, to_local};
 use crate::media::MediaWatcher;
 use crate::media_scenes::{self, media_panel, media_pill};
 use crate::network::Network;
@@ -143,6 +144,7 @@ struct OwnTaskbar {
 struct HotkeyStates {
     first_panel: HotkeyState,
     clipboard: HotkeyState,
+    claude_task: HotkeyState,
 }
 
 impl HotkeyStates {
@@ -150,6 +152,7 @@ impl HotkeyStates {
         match shortcut {
             Shortcut::FirstPanel => &mut self.first_panel,
             Shortcut::Clipboard => &mut self.clipboard,
+            Shortcut::ClaudeTask => &mut self.claude_task,
         }
     }
 }
@@ -424,17 +427,47 @@ impl<C: Clock> AppPresenter<C> {
         self
     }
 
+    const fn activity_look<'a>(
+        &'a self,
+        now: Timestamp,
+        local: LocalDateTime,
+        metrics: &'a dyn TextMetrics,
+    ) -> ActivityLook<'a> {
+        ActivityLook {
+            now,
+            local,
+            palette: &self.palette,
+            metrics,
+            locale: self.locale(),
+            offers_fixes: self.settings.claude.is_on,
+        }
+    }
+
+    fn open_new_session(&mut self) {
+        if let Some(link) = self.claude.starts.take() {
+            refined_windows_shell::launch(move || Some(link));
+        }
+    }
+
     fn follow_claude(&mut self, now: Timestamp) {
-        self.claude.take(&self.settings.claude, Instant::now());
+        let locale = self.locale();
+        self.claude
+            .take(&self.settings.claude, Instant::now(), locale);
+        self.open_new_session();
         let limits = self.view.claude.as_ref().map(|reading| &reading.value);
         self.claude.follow_the_limit(limits, now);
     }
 
     fn act_on_claude(&mut self, command: &ClaudeCommand) {
         let at = (self.clock.now(), Instant::now());
-        if self.claude.run(command, &mut self.settings.claude, at) {
+        let locale = self.locale();
+        if self
+            .claude
+            .run(command, &mut self.settings.claude, at, locale)
+        {
             self.save_settings();
         }
+        self.open_new_session();
     }
 
     fn load_start_if_replaced(&mut self) {
@@ -980,8 +1013,10 @@ impl<C: Clock> AppPresenter<C> {
             hotkeys: [
                 (Shortcut::FirstPanel, &self.hotkey_states.first_panel),
                 (Shortcut::Clipboard, &self.hotkey_states.clipboard),
+                (Shortcut::ClaudeTask, &self.hotkey_states.claude_task),
             ]
             .into_iter()
+            .filter(|(shortcut, _)| self.uses_shortcut(*shortcut))
             .map(|(shortcut, state)| HotkeyRow {
                 shortcut,
                 hotkey: format::hotkey(self.settings.hotkey(shortcut), locale),
@@ -1402,6 +1437,18 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.start_menu.typed(edit);
     }
 
+    fn typed_in_claude(&mut self, edit: &TextEdit) {
+        self.claude.typed(edit);
+    }
+
+    fn claude_task_pill(&self) -> Option<usize> {
+        self.claude.is_about_a_task().then_some(CLAUDE_PILL)
+    }
+
+    fn uses_shortcut(&self, shortcut: Shortcut) -> bool {
+        shortcut != Shortcut::ClaudeTask || self.settings.claude.is_on
+    }
+
     fn typed_in_connections(&mut self, edit: &TextEdit) {
         if let Some(connections) = self.connections.running.as_mut() {
             connections.typed(edit);
@@ -1558,6 +1605,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     fn panel_opened(&mut self, pill: Option<usize>, elapsed: std::time::Duration) {
         self.open_pill = pill;
         self.claude.panel_opened(pill == Some(CLAUDE_PILL));
+        self.claude.find_clones(match pill {
+            Some(GITHUB_PILL) => self.view.failing_in_github(),
+            Some(GITLAB_PILL) => self.view.failing_in_gitlab(),
+            _ => Vec::new(),
+        });
         if let Some(demand) = &self.demand {
             demand.set_limits_panel_open(pill == Some(LIMITS_PILL));
             demand.set_gitlab_panel_open(pill == Some(GITLAB_PILL));
@@ -1607,14 +1659,12 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.view
                     .limits_panel(now, local, &self.palette, metrics, self.locale())
             }
-            GITHUB_PILL => {
-                self.view
-                    .github_panel(now, local, &self.palette, metrics, self.locale())
-            }
-            GITLAB_PILL => {
-                self.view
-                    .gitlab_panel(now, local, &self.palette, metrics, self.locale())
-            }
+            GITHUB_PILL => self
+                .view
+                .github_panel(&self.activity_look(now, local, metrics)),
+            GITLAB_PILL => self
+                .view
+                .gitlab_panel(&self.activity_look(now, local, metrics)),
             CLAUDE_PILL => self.claude.is_running().then(|| {
                 self.claude.panel(Drawing {
                     settings: &self.settings.claude,

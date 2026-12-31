@@ -9,11 +9,13 @@ use super::State;
 
 const FIRST_PANEL_ID: i32 = 1;
 const CLIPBOARD_ID: i32 = 5;
+const CLAUDE_TASK_ID: i32 = 7;
 
 const fn id_of(shortcut: Shortcut) -> i32 {
     match shortcut {
         Shortcut::FirstPanel => FIRST_PANEL_ID,
         Shortcut::Clipboard => CLIPBOARD_ID,
+        Shortcut::ClaudeTask => CLAUDE_TASK_ID,
     }
 }
 
@@ -47,21 +49,33 @@ impl Shortcuts {
         self.used.push((shortcut, hotkey));
     }
 
-    fn register_all(&self, control: HWND) {
-        for (shortcut, hotkey) in &self.used {
-            let _registered = register(control, *shortcut, *hotkey);
-        }
-    }
-
     pub(super) const fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
 }
 
 impl State {
+    fn register_all(&self) {
+        for (shortcut, hotkey) in &self.shortcuts.used {
+            if self.presenter.uses_shortcut(*shortcut) {
+                let _registered = register(self.control, *shortcut, *hotkey);
+            }
+        }
+    }
+
+    pub(super) fn sync_claude_shortcut(&mut self) {
+        let shortcut = Shortcut::ClaudeTask;
+        if !self.presenter.uses_shortcut(shortcut) {
+            unregister(self.control, shortcut);
+        } else if let Some(hotkey) = self.shortcuts.of(shortcut) {
+            self.use_hotkey(shortcut, hotkey);
+        }
+    }
+
     pub(super) fn use_hotkey(&mut self, shortcut: Shortcut, hotkey: Hotkey) -> bool {
         let registered = !self.shortcuts.is_taken_from(shortcut, hotkey)
-            && register(self.control, shortcut, hotkey);
+            && (!self.presenter.uses_shortcut(shortcut)
+                || register(self.control, shortcut, hotkey));
         if registered {
             self.shortcuts.set(shortcut, hotkey);
         } else if let Some(previous) = self.shortcuts.of(shortcut) {
@@ -83,7 +97,7 @@ impl State {
 
     pub(super) fn stop_recording(&mut self) {
         if self.shortcuts.recording.take().is_some() {
-            self.shortcuts.register_all(self.control);
+            self.register_all();
             self.presenter.hotkey_recording(None);
         }
     }
@@ -93,7 +107,7 @@ impl State {
             return;
         };
         if let Some(shortcut) = self.shortcuts.recording.take() {
-            self.shortcuts.register_all(self.control);
+            self.register_all();
             self.use_hotkey(shortcut, hotkey);
             self.refresh_panel();
         }

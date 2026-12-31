@@ -40,6 +40,7 @@ impl Action {
             | Self::Start(StartCommand::ShowAllApps)
             | Self::Claude(
                 ClaudeCommand::ShowOptions
+                | ClaudeCommand::ShowNewTask
                 | ClaudeCommand::ShowNeighbor(Neighbor::Next)
                 | ClaudeCommand::SendChoices(_),
             ) => Some(Turn::Forward),

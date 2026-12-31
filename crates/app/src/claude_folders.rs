@@ -1,0 +1,209 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::mpsc::Receiver;
+use std::thread;
+
+use refined_windows_core::claude_tasks::Failure;
+use refined_windows_sources::find_clones;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
+use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::UI::Shell::{
+    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+};
+use windows::core::{HSTRING, Result, w};
+
+use crate::claude_link::Incoming;
+use crate::claude_tasks::Places;
+use crate::durable_file;
+use crate::own_process;
+use crate::terminal;
+
+pub(crate) const FILE_NAME: &str = "claude-folders.json";
+pub(crate) const CHOOSE_COMMAND: &str = "choose-folder";
+
+/// What needs the disk, asked from the thread that draws.
+pub(crate) enum Job {
+    Save(Vec<String>),
+    /// Whether these folders are still there, and what can open a session.
+    Survey(Vec<String>),
+    FindClones {
+        repositories: Vec<String>,
+        folders: Vec<String>,
+    },
+    Choose {
+        title: &'static str,
+        failure: Option<Failure>,
+    },
+    Forget,
+}
+
+pub(crate) fn attend(
+    file: &Path,
+    jobs: &Receiver<Job>,
+    tell: impl Fn(Incoming) + Clone + Send + 'static,
+) {
+    let known: Vec<String> = fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    tell(Incoming::Folders(known));
+    for job in jobs {
+        match job {
+            Job::Save(folders) => {
+                if let Ok(bytes) = serde_json::to_vec(&folders) {
+                    let _only_a_help = durable_file::replace(file, &bytes);
+                }
+            }
+            Job::Survey(folders) => tell(Incoming::Surveyed {
+                places: places(),
+                gone: folders
+                    .into_iter()
+                    .filter(|folder| !Path::new(folder).is_dir())
+                    .collect(),
+            }),
+            Job::FindClones {
+                repositories,
+                folders,
+            } => tell(Incoming::Clones(as_text(find_clones(
+                &repositories,
+                &folders,
+            )))),
+            Job::Choose { title, failure } => {
+                let tell = tell.clone();
+                let _started = thread::Builder::new()
+                    .name("claude-folder".to_owned())
+                    .spawn(move || {
+                        let chosen = own_process::answer_of_the_user([CHOOSE_COMMAND, title]);
+                        if let Some(folder) = chosen {
+                            let folder = folder.trim_end_matches(['\r', '\n']).to_owned();
+                            tell(Incoming::Chosen { folder, failure });
+                        }
+                    });
+            }
+            Job::Forget => {
+                let _it_may_not_exist = fs::remove_file(file);
+            }
+        }
+    }
+}
+
+fn as_text(clones: HashMap<String, PathBuf>) -> HashMap<String, String> {
+    clones
+        .into_iter()
+        .filter_map(|(repository, folder)| Some((repository, folder.to_str()?.to_owned())))
+        .collect()
+}
+
+fn places() -> Places {
+    Places {
+        app: opens_links("claude"),
+        terminal: opens_links("claude-cli"),
+    }
+}
+
+fn opens_links(scheme: &str) -> bool {
+    // SAFETY: the names outlive the call, which only says whether the value is there.
+    unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            &HSTRING::from(scheme),
+            w!("URL Protocol"),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            None,
+        )
+    }
+    .is_ok()
+}
+
+/// The dialog brings what other programs add to it, so it has a process of its own.
+pub(crate) fn choose(title: &str) -> ExitCode {
+    match ask_for_a_folder(title) {
+        Ok(folder) if terminal::print(&folder).is_ok() => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
+
+fn ask_for_a_folder(title: &str) -> Result<String> {
+    // SAFETY: this process ends right after, so COM is never uninitialized by hand.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+    // SAFETY: COM is initialized on this thread.
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }?;
+    // SAFETY: `dialog` is a valid interface of this thread.
+    unsafe { dialog.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM) }?;
+    // SAFETY: `dialog` is a valid interface of this thread and the title outlives the call.
+    unsafe { dialog.SetTitle(&HSTRING::from(title)) }?;
+    // SAFETY: `dialog` is a valid interface of this thread, and it needs no owner.
+    unsafe { dialog.Show(None) }?;
+    // SAFETY: `dialog` is a valid interface of this thread.
+    let chosen = unsafe { dialog.GetResult() }?;
+    // SAFETY: `chosen` is a valid interface, and its text is freed below.
+    let path = unsafe { chosen.GetDisplayName(SIGDN_FILESYSPATH) }?;
+    // SAFETY: Windows gave a text that ends in zero.
+    let folder = unsafe { path.to_string() };
+    // SAFETY: the text came from this allocator and nothing uses it after.
+    unsafe { CoTaskMemFree(Some(path.0.cast())) };
+    Ok(folder?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn the_folders_come_back_until_they_are_forgotten() {
+        let file = std::env::temp_dir().join(format!(
+            "refined-windows-folders-{}.json",
+            std::process::id()
+        ));
+        let known = |jobs: Vec<Job>| {
+            let (sender, receiver) = mpsc::channel();
+            for job in jobs {
+                sender.send(job).expect("it waits");
+            }
+            drop(sender);
+            let (told, heard) = mpsc::channel();
+            attend(&file, &receiver, move |incoming| {
+                told.send(incoming).expect("heard");
+            });
+            match heard.recv() {
+                Ok(Incoming::Folders(folders)) => folders,
+                _ => panic!("the folders go first"),
+            }
+        };
+        let folders = vec![r"C:\año".to_owned(), r"C:\shop".to_owned()];
+        assert_eq!(known(vec![Job::Save(folders.clone())]), [""; 0]);
+        assert_eq!(known(vec![Job::Forget]), folders);
+        assert_eq!(known(Vec::new()), [""; 0]);
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_survey_tells_which_folders_are_gone() {
+        let (sender, receiver) = mpsc::channel();
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let missing = r"C:\refined-windows\missing".to_owned();
+        sender
+            .send(Job::Survey(vec![here, missing.clone()]))
+            .expect("it waits");
+        drop(sender);
+        let (told, heard) = mpsc::channel();
+        attend(Path::new(r"C:\refined-windows\none.json"), &receiver, {
+            move |incoming| told.send(incoming).expect("heard")
+        });
+        let gone = heard.iter().find_map(|incoming| match incoming {
+            Incoming::Surveyed { gone, .. } => Some(gone),
+            _ => None,
+        });
+        assert_eq!(gone, Some(vec![missing]));
+        assert!(!opens_links("refined-windows-none"));
+    }
+}
