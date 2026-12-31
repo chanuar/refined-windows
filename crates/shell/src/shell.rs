@@ -1423,7 +1423,7 @@ impl State {
             self.focus_search();
             self.name_panel();
             self.focus_panel_over_flyout();
-            self.sync_request_card();
+            self.refresh_request_card();
         }
     }
 
@@ -2038,7 +2038,7 @@ fn timer_fired(control: HWND, timer: usize) {
         ISLANDS_TIMER => with_state(State::refresh_merge),
         PANEL_CLOSE_TIMER => with_state(|state| {
             state.closing_panel = None;
-            state.sync_request_card();
+            state.refresh_request_card();
         }),
         PANEL_TURN_TIMER => with_state(State::settle_panel),
         SPARE_MEMORY_TIMER => with_state(|state| {

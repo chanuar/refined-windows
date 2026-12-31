@@ -55,6 +55,15 @@ impl<'a> Drawing<'a> {
     }
 }
 
+/// While any panel is open the card waits, and its mascot is back in the bar.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum OpenPanel {
+    #[default]
+    None,
+    Ours,
+    Another,
+}
+
 #[derive(Default)]
 pub(crate) struct ClaudeState {
     link: OnDemand<ClaudeLink>,
@@ -65,7 +74,7 @@ pub(crate) struct ClaudeState {
     shows_options: bool,
     closing: Option<SessionId>,
     notice: Option<Notice>,
-    is_panel_open: bool,
+    open_panel: OpenPanel,
     limit_is_back: Option<Timestamp>,
     pub(crate) list: ListLayout,
 }
@@ -168,7 +177,8 @@ impl ClaudeState {
     fn hear(&mut self, incoming: Incoming, settings: &ClaudeSettings, now: Instant) {
         match incoming {
             Incoming::Told(report) => {
-                let is_free = !self.is_panel_open && self.sessions.requests.on_card().is_none();
+                let is_free = self.open_panel != OpenPanel::Ours
+                    && self.sessions.requests.on_card().is_none();
                 if let Some(Event::Finished(session)) = self.sessions.hear(report)
                     && settings.finish_cards
                     && is_free
@@ -184,7 +194,8 @@ impl ClaudeState {
             } => {
                 self.sessions.ask(id, report, request);
                 self.replies.insert(id, reply);
-                let is_free = !self.is_panel_open && self.sessions.requests.on_card().is_none();
+                let is_free = self.open_panel != OpenPanel::Ours
+                    && self.sessions.requests.on_card().is_none();
                 if settings.cards && is_free {
                     self.show(id, now);
                 }
@@ -221,7 +232,12 @@ impl ClaudeState {
     pub(crate) fn pill(&self, drawing: Drawing<'_>) -> Option<PillView> {
         self.link.running.as_ref()?;
         let stage = drawing.on(&self.sessions, self.limit_is_back);
-        Some(claude_pill(&stage, self.on_card()))
+        Some(claude_pill(&stage, self.away_from_the_bar()))
+    }
+
+    fn away_from_the_bar(&self) -> Option<&SessionId> {
+        self.on_card()
+            .filter(|_| self.open_panel == OpenPanel::None)
     }
 
     pub(crate) fn on_card(&self) -> Option<&SessionId> {
@@ -390,7 +406,7 @@ impl ClaudeState {
         if self.notice.is_some() {
             return Some(NOTICE_EVERY);
         }
-        if self.is_panel_open {
+        if self.open_panel == OpenPanel::Ours {
             return Some(PANEL_EVERY);
         }
         let changes_by_itself = self.sessions.in_order().iter().any(|session| {
@@ -404,7 +420,11 @@ impl ClaudeState {
 
     /// The list already says what the card said.
     pub(crate) fn panel_opened(&mut self, is_ours: bool) {
-        self.is_panel_open = is_ours;
+        self.open_panel = if is_ours {
+            OpenPanel::Ours
+        } else {
+            OpenPanel::Another
+        };
         self.notice = None;
         if is_ours {
             self.sessions.requests.hide();
@@ -412,7 +432,7 @@ impl ClaudeState {
     }
 
     pub(crate) fn panel_closed(&mut self) {
-        self.is_panel_open = false;
+        self.open_panel = OpenPanel::None;
         self.shows_options = false;
         self.closing = None;
         self.list = ListLayout::default();
@@ -623,6 +643,18 @@ pub(crate) mod tests {
         bar.told("d", finished());
         assert_eq!(bar.on_card(), None);
         assert_eq!(bar.state.sessions.requests.len(), 2);
+    }
+
+    #[test]
+    fn the_mascot_is_back_in_the_bar_while_another_panel_covers_its_card() {
+        let mut bar = Bar::new();
+        bar.asked("a", command("npm test"));
+        let away = |bar: &Bar| bar.state.away_from_the_bar().is_some();
+        assert!(away(&bar));
+        bar.state.panel_opened(false);
+        assert!(!away(&bar));
+        bar.state.panel_closed();
+        assert!(away(&bar));
     }
 
     #[test]

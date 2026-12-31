@@ -48,6 +48,14 @@ impl State {
         self.sync_request_card();
     }
 
+    /// The place of the mascot in the bar changes along with the card.
+    pub(super) fn refresh_request_card(&mut self) {
+        if self.refresh_views() {
+            self.relayout();
+        }
+        self.sync_request_card();
+    }
+
     /// The card gives way to a panel, and comes back when it closes.
     pub(super) fn sync_request_card(&mut self) {
         let has_room = !self.fullscreen
