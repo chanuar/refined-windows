@@ -115,6 +115,6 @@ mod tests {
 
     #[test]
     fn this_test_runs_below_another_program() {
-        assert!(!ancestors_of(std::process::id()).is_empty());
+        assert_ne!(ancestors_of(std::process::id()), Vec::<u32>::new());
     }
 }

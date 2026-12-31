@@ -246,7 +246,7 @@ mod tests {
         };
         assert!(events(LATEST).contains(&"Interrupt"));
         assert!(!events(Some([2, 1, 300])).contains(&"Interrupt"));
-        assert!(events(Some([2, 0, 5])).is_empty());
+        assert_eq!(events(Some([2, 0, 5])), [""; 0]);
     }
 
     #[test]
