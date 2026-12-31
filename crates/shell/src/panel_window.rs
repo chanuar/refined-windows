@@ -443,6 +443,8 @@ impl PanelWindow {
     fn light(&mut self, glass: &Glass, client: Option<(i32, i32)>) {
         let bar_was_lit = self.lights_bar();
         self.pointer = client;
+        let point = client.map(|client| self.to_scene(client));
+        self.visual.reels().look_at(point);
         let hovered = client.and_then(|client| self.hit_at(client));
         let presses = hovered.is_some_and(|hit| !self.scene.hits[hit].action.closes_a_menu());
         OVER_ACTION.with(|cell| cell.set(presses));
@@ -785,6 +787,14 @@ impl PanelWindow {
         self.scene.wheel(self.to_scene(client), notches).cloned()
     }
 
+    pub(crate) fn has_moving_reels(&self) -> bool {
+        self.visual.has_moving_reels()
+    }
+
+    pub(crate) fn move_reels(&mut self, glass: &Glass) {
+        self.visual.reels().go_on(glass);
+    }
+
     pub(crate) fn sent(&self, wparam: WPARAM) -> bool {
         self.hwnd.0 as usize == wparam.0
     }
@@ -939,7 +949,7 @@ fn band_of(screen: &Screen) -> Rect {
     clippy::cast_possible_truncation,
     reason = "panel geometry is a few thousand pixels at most"
 )]
-fn window_rect(width: f32, height: f32, anchor: &Anchor, dpi: u32) -> Rect {
+pub(crate) fn window_rect(width: f32, height: f32, anchor: &Anchor, dpi: u32) -> Rect {
     let scale = scale_of(dpi);
     let margin = (MARGIN_DIPS * scale).round() as i32;
     let width = (width * scale).ceil() as i32;

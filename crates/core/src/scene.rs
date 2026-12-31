@@ -1,8 +1,10 @@
 use crate::accessibility::Label;
+use crate::claude::ClaudeCommand;
 use crate::clipboard::ClipboardCommand;
 use crate::clock_panel::ClockPanelCommand;
 use crate::connections::ConnectionsCommand;
 use crate::dock::DockCommand;
+use crate::figure::Reel;
 use crate::grid_drag::TileGrid;
 use crate::hotkey::Shortcut;
 use crate::media::{Artwork, MediaCommand};
@@ -269,6 +271,7 @@ pub enum Action {
     Media(MediaCommand),
     Dock(DockCommand),
     Start(StartCommand),
+    Claude(ClaudeCommand),
     Scroll(ListName, ScrollMove),
 }
 
@@ -431,6 +434,8 @@ pub struct Scene {
     pub wheels: Vec<WheelArea>,
     pub hover_layers: Vec<HoverLayer>,
     pub tiles: Vec<Tile>,
+    /// What moves on its own, over everything else.
+    pub reels: Vec<Reel>,
     pub labels: Vec<Label>,
     pub sliders: Vec<Slider>,
     pub list: Option<ScrollList>,
@@ -456,6 +461,7 @@ impl Scene {
             wheels: Vec::new(),
             hover_layers: Vec::new(),
             tiles: Vec::new(),
+            reels: Vec::new(),
             labels: Vec::new(),
             sliders: Vec::new(),
             list: None,
@@ -466,6 +472,14 @@ impl Scene {
             hides_text: false,
             lights_itself: false,
         }
+    }
+
+    /// How far its figures stand above its upper edge.
+    pub fn rises(&self) -> f32 {
+        self.reels
+            .iter()
+            .map(|reel| -reel.area.top)
+            .fold(0.0, f32::max)
     }
 
     pub fn label(&mut self, area: Area, text: impl Into<String>) {

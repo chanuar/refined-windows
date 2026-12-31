@@ -164,13 +164,18 @@ pub struct Reel {
     /// The frame it starts with, so that several together do not move as one.
     pub first: usize,
     pub gaze: Option<Gaze>,
+    /// Where it can be seen, when it is a row of a list.
+    pub view: Option<Area>,
     /// Draws a frame from the upper left corner of the area.
     pub draw: Arc<dyn Fn(usize) -> Drawing>,
 }
 
 impl PartialEq for Reel {
     fn eq(&self, other: &Self) -> bool {
-        self.area == other.area && self.id == other.id && self.first == other.first
+        self.area == other.area
+            && self.id == other.id
+            && self.first == other.first
+            && self.view == other.view
     }
 }
 

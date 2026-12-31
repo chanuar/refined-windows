@@ -98,6 +98,17 @@ pub(crate) fn moment(today: LocalDateTime, at: LocalDateTime, locale: Locale) ->
     }
 }
 
+pub(crate) fn on_moment(today: LocalDateTime, at: LocalDateTime, locale: Locale) -> String {
+    let moment = moment(today, at, locale);
+    let is_today = at.days_until(today) == 0;
+    match (locale.language, is_today) {
+        (Language::Spanish, true) => at_time(&moment),
+        (Language::Spanish, false) => format!("el {moment}"),
+        (Language::English, true) => format!("at {moment}"),
+        (Language::English, false) => format!("on {moment}"),
+    }
+}
+
 pub(crate) fn short_date(local: LocalDateTime, locale: Locale) -> String {
     let weekday = weekday_short_name(local.weekday(), locale);
     let day = local.day();

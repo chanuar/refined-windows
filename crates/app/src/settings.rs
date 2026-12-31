@@ -1,6 +1,7 @@
 use std::io;
 use std::path::Path;
 
+use refined_windows_core::claude::{ClaudeOption, Mascot};
 use refined_windows_core::hotkey::{Hotkey, Shortcut};
 use toml::{Table, Value};
 
@@ -8,7 +9,7 @@ use crate::durable_file;
 use crate::language::LanguageChoice;
 
 const MAX_BROKEN_COPIES: u32 = 100;
-const FLAGS: [&str; 11] = [
+const FLAGS: [&str; 16] = [
     "start_with_windows",
     "usage_alerts",
     "own_taskbar",
@@ -20,6 +21,11 @@ const FLAGS: [&str; 11] = [
     "check_for_updates",
     "windows_pins_pending",
     "start_pins_pending",
+    "claude_sessions",
+    "claude_mascots",
+    "claude_motion",
+    "claude_cards",
+    "claude_finish_cards",
 ];
 const LISTS: [&str; 3] = ["hidden_pills", "pinned_apps", "start_pins"];
 const HOTKEYS: [(&str, Shortcut); 2] = [
@@ -27,6 +33,95 @@ const HOTKEYS: [(&str, Shortcut); 2] = [
     ("clipboard_hotkey", Shortcut::Clipboard),
 ];
 const LANGUAGE: &str = "language";
+const CLAUDE_MASCOT: &str = "claude_mascot";
+const CLAUDE_LOOK: &str = "claude_look";
+
+/// How the sessions of Claude are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent on or off setting in the file"
+)]
+pub(crate) struct ClaudeSettings {
+    pub(crate) is_on: bool,
+    pub(crate) mascots: bool,
+    pub(crate) motion: bool,
+    pub(crate) cards: bool,
+    pub(crate) finish_cards: bool,
+    pub(crate) mascot: Mascot,
+    /// Without one, each project has its own.
+    pub(crate) look: Option<usize>,
+}
+
+impl Default for ClaudeSettings {
+    fn default() -> Self {
+        Self {
+            is_on: false,
+            mascots: true,
+            motion: true,
+            cards: true,
+            finish_cards: true,
+            mascot: Mascot::default(),
+            look: None,
+        }
+    }
+}
+
+impl ClaudeSettings {
+    pub(crate) const fn has(&self, option: ClaudeOption) -> bool {
+        match option {
+            ClaudeOption::Mascots => self.mascots,
+            ClaudeOption::Motion => self.motion,
+            ClaudeOption::Cards => self.cards,
+            ClaudeOption::FinishCards => self.finish_cards,
+        }
+    }
+
+    pub(crate) const fn switch(&mut self, option: ClaudeOption) {
+        let flag = match option {
+            ClaudeOption::Mascots => &mut self.mascots,
+            ClaudeOption::Motion => &mut self.motion,
+            ClaudeOption::Cards => &mut self.cards,
+            ClaudeOption::FinishCards => &mut self.finish_cards,
+        };
+        *flag = !*flag;
+    }
+
+    fn to_toml(self) -> String {
+        format!(
+            "claude_sessions = {}\nclaude_mascots = {}\nclaude_motion = {}\nclaude_cards = {}\nclaude_finish_cards = {}\n{CLAUDE_MASCOT} = {}\n{}",
+            self.is_on,
+            self.mascots,
+            self.motion,
+            self.cards,
+            self.finish_cards,
+            quoted(self.mascot.id()),
+            self.look
+                .map_or_else(String::new, |look| format!("{CLAUDE_LOOK} = {look}\n")),
+        )
+    }
+
+    fn from_table(table: &Table) -> Self {
+        let mut settings = Self::default();
+        for (key, flag) in [
+            ("claude_sessions", &mut settings.is_on),
+            ("claude_mascots", &mut settings.mascots),
+            ("claude_motion", &mut settings.motion),
+            ("claude_cards", &mut settings.cards),
+            ("claude_finish_cards", &mut settings.finish_cards),
+        ] {
+            read_flag(table, key, flag);
+        }
+        if let Some(mascot) = table.get(CLAUDE_MASCOT).and_then(mascot_of) {
+            settings.mascot = mascot;
+        }
+        settings.look = table
+            .get(CLAUDE_LOOK)
+            .and_then(look_of)
+            .filter(|look| *look < settings.mascot.looks());
+        settings
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -52,6 +147,7 @@ pub(crate) struct Settings {
     pub(crate) start_pins_pending: bool,
     /// The apps of the Start menu. `None` until those of Windows have been read.
     pub(crate) start_pins: Option<Vec<String>>,
+    pub(crate) claude: ClaudeSettings,
     /// The lines of a newer version, written back so that going back to an older one loses nothing.
     pub(crate) unknown_lines: String,
 }
@@ -76,6 +172,7 @@ impl Default for Settings {
             windows_pins_pending: true,
             start_pins_pending: true,
             start_pins: None,
+            claude: ClaudeSettings::default(),
             unknown_lines: String::new(),
         }
     }
@@ -170,7 +267,7 @@ impl Settings {
             format!("start_pins = [{}]\n{pending}", pins.join(", "))
         });
         format!(
-            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\ncheck_for_updates = {}\nlanguage = {}\nhotkey = {}\nclipboard_hotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}{}",
+            "start_with_windows = {}\nusage_alerts = {}\nown_taskbar = {}\ntaskbar_islands = {}\ncount_notifications = {}\nshow_calendar = {}\nwindows_key_opens_start = {}\nshow_recent_files = {}\ncheck_for_updates = {}\nlanguage = {}\nhotkey = {}\nclipboard_hotkey = {}\nhidden_pills = [{}]\n{pinned}{start_pins}{}{}",
             self.start_with_windows,
             self.usage_alerts,
             self.own_taskbar,
@@ -184,6 +281,7 @@ impl Settings {
             quoted(&self.hotkey),
             quoted(&self.clipboard_hotkey),
             hidden.join(", "),
+            self.claude.to_toml(),
             self.unknown_lines
         )
     }
@@ -267,6 +365,7 @@ impl Settings {
                 &mut settings.windows_pins_pending,
             );
         }
+        settings.claude = ClaudeSettings::from_table(table);
         settings
     }
 }
@@ -316,10 +415,20 @@ fn has_unusable_values(table: &Table) -> bool {
         || LISTS.iter().any(|key| unusable(key, is_text_list))
         || HOTKEYS.iter().any(|(key, _)| unusable(key, is_hotkey))
         || unusable(LANGUAGE, |value| language_choice(value).is_some())
+        || unusable(CLAUDE_MASCOT, |value| mascot_of(value).is_some())
+        || unusable(CLAUDE_LOOK, |value| look_of(value).is_some())
 }
 
 fn language_choice(value: &Value) -> Option<LanguageChoice> {
     LanguageChoice::from_id(value.as_str()?)
+}
+
+fn mascot_of(value: &Value) -> Option<Mascot> {
+    Mascot::from_id(value.as_str()?)
+}
+
+fn look_of(value: &Value) -> Option<usize> {
+    usize::try_from(value.as_integer()?).ok()
 }
 
 fn is_text_list(value: &Value) -> bool {
@@ -363,7 +472,7 @@ fn is_known(key: &str) -> bool {
     FLAGS.contains(&key)
         || LISTS.contains(&key)
         || HOTKEYS.iter().any(|(known, _)| *known == key)
-        || key == LANGUAGE
+        || [LANGUAGE, CLAUDE_MASCOT, CLAUDE_LOOK].contains(&key)
 }
 
 fn read_flag(table: &Table, key: &str, flag: &mut bool) {
@@ -443,6 +552,15 @@ mod tests {
             windows_pins_pending: true,
             start_pins_pending: true,
             start_pins: Some(vec!["Example.App_abc!Main".to_owned()]),
+            claude: ClaudeSettings {
+                is_on: true,
+                mascots: false,
+                motion: false,
+                cards: false,
+                finish_cards: false,
+                mascot: Mascot::Cat,
+                look: Some(5),
+            },
             unknown_lines: "clock_seconds = true\n".to_owned(),
         };
         settings.set_pill_shown("github", false);
@@ -514,11 +632,27 @@ mod tests {
         let settings = Settings {
             pinned_apps: Some(Vec::new()),
             start_pins: Some(Vec::new()),
+            claude: ClaudeSettings {
+                look: Some(1),
+                ..ClaudeSettings::default()
+            },
             ..Settings::default()
         };
         let table: Table = settings.to_toml().parse().expect("valid file");
-        assert_eq!(table.len(), FLAGS.len() + LISTS.len() + HOTKEYS.len() + 1);
+        assert_eq!(table.len(), FLAGS.len() + LISTS.len() + HOTKEYS.len() + 3);
         assert!(table.keys().all(|key| is_known(key)));
+    }
+
+    #[test]
+    fn a_mascot_only_takes_a_look_it_has() {
+        let look = |mascot: &str| {
+            parsed(&format!("claude_mascot = \"{mascot}\"\nclaude_look = 5"))
+                .claude
+                .look
+        };
+        assert_eq!(look("cat"), Some(5));
+        assert_eq!(look("fox"), None);
+        assert!(Settings::parse("claude_mascot = \"dragon\"").broken);
     }
 
     #[test]

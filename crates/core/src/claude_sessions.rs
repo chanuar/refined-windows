@@ -251,7 +251,9 @@ impl Sessions {
         for session in &mut self.open {
             let is_over = match session.mood {
                 Mood::Finished => now.elapsed_since(session.since) >= FINISHED_LASTS,
-                Mood::OutOfLimit => limit_is_back.is_some_and(|back| back <= now),
+                Mood::OutOfLimit => {
+                    limit_is_back.is_some_and(|back| back <= now && back > session.since)
+                }
                 _ => false,
             };
             if is_over {

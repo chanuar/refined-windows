@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use refined_windows_core::alerts::{AlertMemory, Service, WindowKind};
+use refined_windows_core::claude::ClaudeCommand;
 use refined_windows_core::clipboard::ClipboardCommand;
 use refined_windows_core::clock_panel::ClockPanelCommand;
 use refined_windows_core::dock::{AppId, DockCommand, DockMenu, DockPreview, DockSpace};
@@ -27,6 +28,8 @@ use refined_windows_shell::{PillView, Pills, Presenter, WindowNames};
 use crate::account_view::{AccountView, long_label, short_label};
 use crate::app_updates::{self, AppUpdates};
 use crate::card_scenes::{accessible_name, card_scene};
+use crate::claude_link::ClaudeLink;
+use crate::claude_view::{ClaudeState, Drawing};
 use crate::clipboard_history::ClipboardHistory;
 use crate::clipboard_panel::ClipboardPanelState;
 use crate::clipboard_preview::clipboard_preview;
@@ -74,11 +77,12 @@ use crate::usage_alerts::AlertSender;
 pub(crate) const GITHUB_PILL: usize = 0;
 pub(crate) const GITLAB_PILL: usize = 1;
 pub(crate) const LIMITS_PILL: usize = 2;
-pub(crate) const SYSTEM_PILL: usize = 3;
-pub(crate) const MEDIA_PILL: usize = 4;
+pub(crate) const CLAUDE_PILL: usize = 3;
+pub(crate) const SYSTEM_PILL: usize = 4;
+pub(crate) const MEDIA_PILL: usize = 5;
 
 type DrawPill = fn(&AccountView, Timestamp, &Palette, &dyn TextMetrics, Locale) -> Option<PillView>;
-pub(crate) const PILL_PRIORITIES: [u8; 5] = [4, 3, 5, 2, 1];
+pub(crate) const PILL_PRIORITIES: [u8; 6] = [4, 3, 5, 6, 2, 1];
 const SYSTEM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 const SYSTEM_RESAMPLE_AFTER: std::time::Duration = std::time::Duration::from_millis(1900);
 const PLAYBACK_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -172,6 +176,7 @@ pub(crate) struct AppPresenter<C> {
     start_menu: StartMenuState,
     start_start_loader: Option<StartStartLoader>,
     clipboard: ClipboardPanelState,
+    claude: ClaudeState,
     own_taskbar: OwnTaskbar,
     flashing: Vec<u64>,
     alerts: AlertMemory,
@@ -223,6 +228,7 @@ impl<C: Clock> AppPresenter<C> {
             start_menu: StartMenuState::default(),
             start_start_loader: None,
             clipboard: ClipboardPanelState::default(),
+            claude: ClaudeState::default(),
             own_taskbar: OwnTaskbar::default(),
             flashing: Vec::new(),
             alerts: AlertMemory::default(),
@@ -408,6 +414,29 @@ impl<C: Clock> AppPresenter<C> {
         self
     }
 
+    pub(crate) fn with_claude(
+        mut self,
+        start: impl Fn() -> Option<ClaudeLink> + 'static,
+        take_hooks_out: impl Fn() + 'static,
+    ) -> Self {
+        self.claude = ClaudeState::started_by(start, take_hooks_out);
+        self.claude.run_while(self.settings.claude.is_on);
+        self
+    }
+
+    fn follow_claude(&mut self, now: Timestamp) {
+        self.claude.take(&self.settings.claude, Instant::now());
+        let limits = self.view.claude.as_ref().map(|reading| &reading.value);
+        self.claude.follow_the_limit(limits, now);
+    }
+
+    fn act_on_claude(&mut self, command: &ClaudeCommand) {
+        let at = (self.clock.now(), Instant::now());
+        if self.claude.run(command, &mut self.settings.claude, at) {
+            self.save_settings();
+        }
+    }
+
     fn load_start_if_replaced(&mut self) {
         if !self.settings.own_taskbar {
             self.start_menu = StartMenuState::default();
@@ -473,6 +502,14 @@ impl<C: Clock> AppPresenter<C> {
                 self.settings.check_for_updates = !self.settings.check_for_updates;
                 if self.settings.check_for_updates {
                     self.updates.asked();
+                }
+            }
+            Preference::ClaudeSessions => {
+                self.settings.claude.is_on = !self.settings.claude.is_on;
+                if self.settings.claude.is_on {
+                    self.claude.run_while(true);
+                } else {
+                    self.claude.turn_off();
                 }
             }
             Preference::Language => self.settings.language = self.settings.language.next(),
@@ -918,6 +955,8 @@ impl<C: Clock> AppPresenter<C> {
             windows_key_opens_start: self.settings.windows_key_opens_start,
             show_recent_files: self.settings.show_recent_files,
             check_for_updates: self.settings.check_for_updates,
+            claude_sessions: self.settings.claude.is_on,
+            claude_hooks_failed: self.claude.hooks_failed,
             version: self.version_rows(),
             notifications_denied: self
                 .notifications
@@ -989,6 +1028,15 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 .flatten();
             pills.set(pill, drawn);
         }
+        self.follow_claude(now);
+        let claude = self.claude.pill(Drawing {
+            settings: &self.settings.claude,
+            palette: &self.palette,
+            metrics: pills.metrics(),
+            locale,
+            now,
+        });
+        pills.set(CLAUDE_PILL, claude);
         self.check_alerts(now);
         self.sample_system();
         pills.set(SYSTEM_PILL, self.system_pill(pills.metrics()));
@@ -1007,13 +1055,32 @@ impl<C: Clock> Presenter for AppPresenter<C> {
             .collect()
     }
 
+    fn request_card(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<(usize, PillView)> {
+        self.claude.card_in_sight(Instant::now());
+        let drawing = Drawing {
+            settings: &self.settings.claude,
+            palette: &self.palette,
+            metrics,
+            locale: self.locale(),
+            now: self.clock.now(),
+        };
+        Some((CLAUDE_PILL, self.claude.card(drawing, room)?))
+    }
+
+    fn request_card_hovered(&mut self, hovered: bool) {
+        self.claude.hover_card(hovered, Instant::now());
+    }
+
     fn tick(&self) -> Option<std::time::Duration> {
         let progress = self.open_pill == Some(MEDIA_PILL)
             && self.now_playing().is_some_and(|playing| playing.playing);
         let progress = progress.then_some(PLAYBACK_EVERY);
         let system = self.shows(SYSTEM_PILL).then_some(SYSTEM_EVERY);
         let status = self.settings.own_taskbar.then_some(STATUS_EVERY);
-        progress.into_iter().chain(system).chain(status).min()
+        [progress, system, status, self.claude.tick()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn space_action(&self, pill: usize) -> Option<Action> {
@@ -1349,6 +1416,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.start_menu.reveal(action);
         self.clock_panel.reveal(action);
         self.clipboard.list.reveal(action);
+        self.claude.list.reveal(action);
     }
 
     fn clipboard_panel(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<Scene> {
@@ -1440,6 +1508,8 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                     list.scroll(*step);
                 }
             }
+            Action::Scroll(ListName::ClaudeSessions, step) => self.claude.list.scroll(*step),
+            Action::Claude(command) => self.act_on_claude(command),
             Action::Scroll(ListName::Start, step) => self.start_menu.list.scroll(*step),
             Action::Scroll(ListName::Notifications, step) => self.clock_panel.list.scroll(*step),
             Action::SetLevel(level, percent) => self.set_level(level, *percent),
@@ -1478,6 +1548,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
     fn panel_closed(&mut self) {
         self.clock_panel = ClockPanelState::default();
         self.open_pill = None;
+        self.claude.panel_closed();
         if let Some(demand) = &self.demand {
             demand.set_limits_panel_open(false);
             demand.set_gitlab_panel_open(false);
@@ -1486,6 +1557,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
 
     fn panel_opened(&mut self, pill: Option<usize>, elapsed: std::time::Duration) {
         self.open_pill = pill;
+        self.claude.panel_opened(pill == Some(CLAUDE_PILL));
         if let Some(demand) = &self.demand {
             demand.set_limits_panel_open(pill == Some(LIMITS_PILL));
             demand.set_gitlab_panel_open(pill == Some(GITLAB_PILL));
@@ -1543,6 +1615,15 @@ impl<C: Clock> Presenter for AppPresenter<C> {
                 self.view
                     .gitlab_panel(now, local, &self.palette, metrics, self.locale())
             }
+            CLAUDE_PILL => self.claude.is_running().then(|| {
+                self.claude.panel(Drawing {
+                    settings: &self.settings.claude,
+                    palette: &self.palette,
+                    metrics,
+                    locale: self.windows_locale.with(self.settings.language),
+                    now,
+                })
+            }),
             SYSTEM_PILL => self.usage.as_ref().map(|usage| {
                 system_panel(
                     &system_scenes::panel(usage, &self.palette, self.locale()),

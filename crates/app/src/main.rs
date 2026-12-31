@@ -14,13 +14,18 @@ mod brightness;
 mod cache;
 mod calendar;
 mod card_scenes;
+mod claude_card;
 mod claude_hook;
 mod claude_hooks;
 mod claude_link;
+mod claude_panel;
+mod claude_pill;
 mod claude_pipe;
 mod claude_setup;
 mod claude_terminal;
 mod claude_usage;
+mod claude_view;
+mod claude_words;
 mod clipboard_history;
 mod clipboard_panel;
 mod clipboard_preview;
@@ -116,6 +121,7 @@ use refined_windows_shell::{Material, Notifier, Shell};
 use refined_windows_core::hotkey::Shortcut;
 use refined_windows_core::time::SystemClock;
 
+use crate::claude_link::ClaudeLink;
 use crate::clipboard_history::ClipboardHistory;
 use crate::connections::Connections;
 use crate::data_thread::{DataThread, Demand};
@@ -254,6 +260,24 @@ fn starts_media(
     }
 }
 
+fn starts_connections(
+    log: ErrorLog,
+    wake: impl Fn() + Clone + Send + Sync + 'static,
+) -> impl Fn() -> Option<Connections> {
+    move || Connections::start(Incidents::new(log.clone()), wake.clone())
+}
+
+fn follows_claude(
+    log: ErrorLog,
+    wake: impl Fn() + Clone + Send + Sync + 'static,
+) -> (impl Fn() -> Option<ClaudeLink>, impl Fn()) {
+    let log_of_hooks = log.clone();
+    (
+        move || ClaudeLink::start(log.clone(), wake.clone()),
+        move || claude_hooks::apply_aside(false, log_of_hooks.clone(), |_| ()),
+    )
+}
+
 fn start() -> Result<(), Box<dyn Error>> {
     let folder = paths::data_folder()?;
     let log = ErrorLog::in_folder(&folder);
@@ -303,16 +327,14 @@ fn start() -> Result<(), Box<dyn Error>> {
         let log = log.clone();
         move || SoundMixer::start(Incidents::new(log.clone()), wake.clone())
     };
-    let start_connections = {
-        let wake = wakes(&wake_when_ready);
-        let log = log.clone();
-        move || Connections::start(Incidents::new(log.clone()), wake.clone())
-    };
+    let start_connections = starts_connections(log.clone(), wakes(&wake_when_ready));
     let start_loader = {
         let wake = wakes(&wake_when_ready);
         let log = log.clone();
         move || StartLoader::start(&log, wake.clone())
     };
+    let (start_claude, take_claude_hooks_out) =
+        follows_claude(log.clone(), wakes(&wake_when_ready));
     let start_clipboard = starts_clipboard(log.clone(), wakes(&wake_when_ready));
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);
@@ -329,6 +351,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_sound(start_sound)
                 .with_connections(start_connections)
                 .with_start_menu(start_loader)
+                .with_claude(start_claude, take_claude_hooks_out)
                 .with_clipboard(start_clipboard)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),

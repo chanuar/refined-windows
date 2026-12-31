@@ -45,6 +45,20 @@ impl Reply {
     }
 }
 
+#[cfg(test)]
+impl Reply {
+    /// With the answer that would go to the hook.
+    pub(crate) fn heard_by() -> (Self, Arc<Mutex<Option<Vec<u8>>>>) {
+        let answer = Arc::default();
+        let given = Arc::new(manual_reset_event().expect("an event"));
+        let reply = Self {
+            answer: Arc::clone(&answer),
+            given,
+        };
+        (reply, answer)
+    }
+}
+
 /// What the sessions of Claude Code tell the bar while it runs.
 pub(crate) struct ClaudeLink {
     stop: Arc<OwnedHandle>,

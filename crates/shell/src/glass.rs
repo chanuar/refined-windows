@@ -10,7 +10,7 @@ use windows::UI::Composition::{
     CompositionNineGridBrush, CompositionObject, CompositionStretch, Compositor, ContainerVisual,
     RectangleClip, SpriteVisual,
 };
-use windows::Win32::Foundation::{HMODULE, HWND, POINT};
+use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
     ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
@@ -42,6 +42,7 @@ use crate::motion::Glide;
 use crate::paint::Painter;
 use crate::pointer_light::PointerLight;
 use crate::radial::RadialBrush;
+use crate::reels::{ReelLayer, Stage, Strips};
 use crate::saturation::saturated;
 use crate::slide::{Slide, slide};
 use crate::spare_memory::SpareMemory;
@@ -67,6 +68,7 @@ pub(crate) struct Glass {
     text_percent: u32,
     text: Text,
     pub(crate) spare_memory: SpareMemory,
+    pub(crate) strips: Strips,
     _queue: DispatcherQueueController,
 }
 
@@ -96,6 +98,7 @@ impl Glass {
             text_percent: appearance::text_percent(),
             text: Text::new()?,
             spare_memory,
+            strips: Strips::default(),
             graphics,
             compositor,
             _queue: queue,
@@ -195,6 +198,7 @@ pub(crate) struct PillVisual {
     size: Vector2,
     light: Option<PointerLight>,
     tiles: Option<TileLayer>,
+    reels: Option<ReelLayer>,
     surface: CompositionDrawingSurface,
     scene: Option<Scene>,
     hovered_layers: Vec<usize>,
@@ -257,6 +261,7 @@ impl PillVisual {
             size: Vector2::new(0.0, 0.0),
             light: None,
             tiles: None,
+            reels: None,
             surface,
             scene: None,
             hovered_layers: Vec::new(),
@@ -341,7 +346,8 @@ impl PillVisual {
         true
     }
 
-    pub(crate) fn redraw(&self, glass: &Glass, dpi: Dpi) -> Result<()> {
+    pub(crate) fn redraw(&mut self, glass: &Glass, dpi: Dpi) -> Result<()> {
+        self.update_reels(glass, to_f32_dpi(dpi.value()))?;
         self.draw(glass, self.size, to_f32_dpi(dpi.value()))
     }
 
@@ -368,6 +374,7 @@ impl PillVisual {
         })?;
         self.stretch(glass, window.x, scale, fit.moving)?;
         self.update_tiles(glass, window, scale, fit.moving)?;
+        self.update_reels(glass, dpi)?;
         self.draw(glass, self.size, dpi)
     }
 
@@ -440,6 +447,43 @@ impl PillVisual {
         match self.tiles.as_mut() {
             Some(tiles) => tiles.update(glass, &scene.tiles, Ground { origin, scale }, moving),
             None => Ok(()),
+        }
+    }
+
+    fn update_reels(&mut self, glass: &Glass, dpi: f32) -> Result<()> {
+        let Some(scene) = &self.scene else {
+            return Ok(());
+        };
+        if self.reels.is_none() && !scene.reels.is_empty() {
+            let reels = ReelLayer::new(glass)?;
+            self.body.Children()?.InsertAtTop(reels.visual())?;
+            self.reels = Some(reels);
+        }
+        let Some(reels) = &mut self.reels else {
+            return Ok(());
+        };
+        let scale = dpi / STANDARD_DPI;
+        let Point { x, y } = centered(scene, self.size.x / scale, self.size.y / scale);
+        let origin = Point {
+            x: x - self.size.x / scale / 2.0,
+            y,
+        };
+        reels.update(glass, &scene.reels, Stage { origin, dpi }, None)
+    }
+
+    pub(crate) fn has_moving_reels(&self) -> bool {
+        self.reels.as_ref().is_some_and(ReelLayer::moves)
+    }
+
+    pub(crate) fn move_reels(&self, glass: &Glass) {
+        if let Some(reels) = &self.reels {
+            reels.go_on(glass);
+        }
+    }
+
+    pub(crate) fn look_at(&mut self, pointer: Option<Point>) {
+        if let Some(reels) = &mut self.reels {
+            reels.look_at(pointer);
         }
     }
 
@@ -589,11 +633,22 @@ pub(crate) fn draw_on(
     dpi: f32,
     paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
 ) -> Result<()> {
+    draw_part(surface, None, dpi, paint)
+}
+
+/// Paints from the corner of that part, in pixels, and leaves the rest as it is.
+pub(crate) fn draw_part(
+    surface: &CompositionDrawingSurface,
+    part: Option<RECT>,
+    dpi: f32,
+    paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
+) -> Result<()> {
     let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
     let mut offset = POINT::default();
-    // SAFETY: the surface belongs to this thread's graphics device and `offset` is a valid out
-    // pointer; every successful BeginDraw is paired with the EndDraw below.
-    let context: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &raw mut offset) }?;
+    let part = part.as_ref().map(std::ptr::from_ref);
+    // SAFETY: the surface belongs to this thread's graphics device, and `part` and `offset` outlive
+    // the call; every successful BeginDraw is paired with the EndDraw below.
+    let context: ID2D1DeviceContext = unsafe { interop.BeginDraw(part, &raw mut offset) }?;
     let scale = dpi / STANDARD_DPI;
     let shift = Matrix3x2::translation(to_f32(offset.x) / scale, to_f32(offset.y) / scale);
     // SAFETY: `context` was returned by BeginDraw and stays valid until EndDraw.

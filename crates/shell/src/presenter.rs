@@ -95,6 +95,12 @@ pub trait Presenter {
 
     fn take_cards(&mut self, metrics: &dyn TextMetrics) -> Vec<PillView>;
 
+    /// The card of a session that waits, and the pill it comes from. `room` is the height there is
+    /// above the bar.
+    fn request_card(&mut self, metrics: &dyn TextMetrics, room: f32) -> Option<(usize, PillView)>;
+
+    fn request_card_hovered(&mut self, hovered: bool);
+
     fn tick(&self) -> Option<Duration>;
 
     fn color_mode_changed(&mut self, mode: ColorMode);

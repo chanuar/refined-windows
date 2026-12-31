@@ -5,6 +5,7 @@ mod dragging;
 mod flyouts;
 mod keyboard;
 mod previews;
+mod requests;
 mod screen_reader;
 mod shortcuts;
 mod sliding;
@@ -121,6 +122,9 @@ const START_KEY_TIMER: usize = 18;
 const PASTE_TIMER: usize = 19;
 const CARET_TIMER: usize = 20;
 const DOCK_SETTLE_TIMER: usize = 21;
+const REEL_TIMER: usize = 22;
+const CARD_TURN_TIMER: usize = 23;
+const CARD_LEAVES_TIMER: usize = 24;
 const PANEL_TURN_MS: u32 = 260;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -228,6 +232,7 @@ struct State {
     shell_hook_message: u32,
     fullscreen: bool,
     ticks_since_full_check: u32,
+    ticks_every: Option<Duration>,
     presenter: Box<dyn Presenter>,
     panel: Option<PanelWindow>,
     closing_panel: Option<PanelWindow>,
@@ -244,6 +249,7 @@ struct State {
     shortcuts: shortcuts::Shortcuts,
     autohide: Option<autohiding::AutoHiding>,
     cards: CardWindows,
+    requests: requests::RequestState,
     clicked_status: Option<HWND>,
     icon_drag: dragging::IconDrag,
 }
@@ -259,6 +265,7 @@ impl State {
         self.keep_drag_in_step();
         self.schedule_tick();
         self.sync_start_keys();
+        self.sync_request_card();
     }
 
     fn schedule_tick(&mut self) {
@@ -270,7 +277,11 @@ impl State {
             || self.secondaries.iter().any(SecondaryBand::shows_status);
         let visible = any_bar_shown && power_events::display_is_on();
         self.presenter.shown_changed(visible);
-        match self.presenter.tick().filter(|_| visible) {
+        let every = self.presenter.tick().filter(|_| visible);
+        if std::mem::replace(&mut self.ticks_every, every) == every {
+            return;
+        }
+        match every {
             Some(every) => {
                 let milliseconds = u32::try_from(every.as_millis())
                     .unwrap_or(u32::MAX)
@@ -655,7 +666,7 @@ impl State {
 
     fn highlight_hovered(&mut self, sender: WPARAM, lparam: LPARAM) {
         let client = (lparam.0 != -1).then(|| client_point(lparam));
-        if self.hover_card(sender, client) {
+        if self.hover_card(sender, client) || self.hover_request_card(sender, client) {
             return;
         }
         if let Some(preview) = self.preview.as_mut().filter(|preview| preview.sent(sender)) {
@@ -888,6 +899,8 @@ impl State {
         self.follow_search();
         self.paste_if_ready();
         self.show_new_cards();
+        self.sync_request_card();
+        self.schedule_tick();
     }
 
     /// Says whether a pill needs another place.
@@ -956,10 +969,12 @@ impl State {
         self.refresh_views();
         self.refresh_dock();
         self.refresh_status();
+        self.dress_request_card();
     }
 
     fn pill_clicked(&mut self, sender: WPARAM, lparam: LPARAM) {
-        if self.click_card(sender, client_point(lparam)) {
+        let client = client_point(lparam);
+        if self.click_card(sender, client) || self.click_request_card(sender, client) {
             return;
         }
         if let Some(preview) = self.preview.as_ref().filter(|preview| preview.sent(sender)) {
@@ -1174,6 +1189,7 @@ impl State {
                 self.refresh_panel();
             }
             Action::Start(command) => self.act_on_start(command),
+            Action::Claude(command) => self.act_on_claude(command),
             Action::Quit => {
                 // SAFETY: `control` is this thread's window; closing it ends the message loop.
                 let _closed =
@@ -1406,6 +1422,7 @@ impl State {
             self.focus_search();
             self.name_panel();
             self.focus_panel_over_flyout();
+            self.sync_request_card();
         }
     }
 
@@ -1516,13 +1533,14 @@ impl State {
             self.schedule(SPARE_MEMORY_TIMER, SPARE_MEMORY_MS);
         }
         self.stop_following_tray_menu();
+        self.keep_reels_moving();
     }
 
     fn let_panel_fade(&mut self, panel: PanelWindow) {
         if animations_enabled() && panel.fade_away(&self.glass).is_ok() {
             self.closing_panel = Some(panel);
-            self.schedule(PANEL_CLOSE_TIMER, PANEL_CLOSE_MS);
         }
+        self.schedule(PANEL_CLOSE_TIMER, PANEL_CLOSE_MS);
     }
 
     fn close_panel_from(&mut self, sender: WPARAM) {
@@ -1615,6 +1633,7 @@ impl State {
             let _applied = panel.apply_look(&self.glass, look);
         }
         self.cards.apply_look(&self.glass, look);
+        self.dress_request_card();
         let secondaries_applied = self
             .secondaries
             .iter()
@@ -1626,6 +1645,7 @@ impl State {
         let open = self.panel.as_ref().map(|panel| panel.content);
         self.close_panel();
         self.cards.clear();
+        self.forget_request_card();
         self.reset_autohide();
         self.pills.clear();
         self.stop_watching_windows();
@@ -1817,6 +1837,7 @@ impl Shell {
             shell_hook_message,
             fullscreen: false,
             ticks_since_full_check: 0,
+            ticks_every: None,
             presenter,
             panel: None,
             closing_panel: None,
@@ -1833,6 +1854,7 @@ impl Shell {
             shortcuts: shortcuts::Shortcuts::default(),
             autohide: None,
             cards: CardWindows::default(),
+            requests: requests::RequestState::default(),
             clicked_status: None,
             icon_drag: dragging::IconDrag::default(),
         };
@@ -2013,10 +2035,14 @@ fn timer_fired(control: HWND, timer: usize) {
         }
         DOCK_SETTLE_TIMER => with_state(State::settle_docks),
         ISLANDS_TIMER => with_state(State::refresh_merge),
-        PANEL_CLOSE_TIMER => with_state(|state| state.closing_panel = None),
+        PANEL_CLOSE_TIMER => with_state(|state| {
+            state.closing_panel = None;
+            state.sync_request_card();
+        }),
         PANEL_TURN_TIMER => with_state(State::settle_panel),
         SPARE_MEMORY_TIMER => with_state(|state| {
             if state.panel.is_none() {
+                state.glass.strips.forget_unused();
                 state.glass.spare_memory.give_back();
             }
         }),
@@ -2027,6 +2053,9 @@ fn timer_fired(control: HWND, timer: usize) {
         PASTE_TIMER => with_state(State::follow_paste),
         CARET_TIMER => with_state(State::stop_waiting_for_caret),
         FLYOUT_TIMER => with_state(State::follow_closing_flyout),
+        REEL_TIMER => with_state(State::move_reels),
+        CARD_TURN_TIMER => with_state(State::settle_request_card),
+        CARD_LEAVES_TIMER => with_state(State::request_card_left),
         _ => {}
     }
 }
