@@ -81,7 +81,6 @@ pub(crate) fn claude_list(list: &ClaudeList<'_>) -> (Scene, ListLayout) {
         BUTTON,
         BUTTON,
     );
-    draw_title(&mut column, "Claude", PADDING_X);
     icon_button(
         &mut column,
         gear,
@@ -89,6 +88,7 @@ pub(crate) fn claude_list(list: &ClaudeList<'_>) -> (Scene, ListLayout) {
         locale.pick("Opciones", "Options"),
         ClaudeCommand::ShowOptions,
     );
+    draw_title(&mut column, "Claude", PADDING_X);
     if list.hooks_failed {
         note(
             &mut column,
@@ -370,7 +370,7 @@ fn options(stage: &Stage<'_>) -> Vec<(ClaudeOption, &'static str, &'static str)>
         ClaudeOption::Mascots,
         pick("Mascotas", "Mascots"),
         pick(
-            "Si la quitas, cada sesión es un punto de color",
+            "Si las quitas, cada sesión es un punto de color",
             "Without them each session is a colored dot",
         ),
     );
