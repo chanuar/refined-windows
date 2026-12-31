@@ -17,6 +17,7 @@ use crate::{durable_file, paths, statusline, terminal};
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
 const BACKUP_SUFFIX: &str = ".refined-windows-backup";
+const HOOKS_BACKUP_SUFFIX: &str = ".refined-windows-hooks-backup";
 const PREVIOUS_FILE_NAME: &str = "statusline-previous.json";
 const PREVIOUS_VERSION: u32 = 1;
 const STATUS_LINE_KEY: &str = "statusLine";
@@ -600,14 +601,23 @@ pub(crate) fn write_settings(
         .map_err(SetupError::WriteSettings)
 }
 
-pub(crate) fn back_up(settings: &Path, bytes: &[u8]) -> Result<(), SetupError> {
-    let mut name = settings.as_os_str().to_os_string();
-    name.push(BACKUP_SUFFIX);
-    let backup = PathBuf::from(name);
+fn back_up(settings: &Path, bytes: &[u8]) -> Result<(), SetupError> {
+    let backup = beside(settings, BACKUP_SUFFIX);
     if backup.try_exists().map_err(SetupError::Backup)? {
         return Ok(());
     }
     durable_file::replace(&backup, bytes).map_err(SetupError::Backup)
+}
+
+/// The settings as they were the last time the hooks were added.
+pub(crate) fn back_up_before_hooks(settings: &Path, bytes: &[u8]) -> Result<(), SetupError> {
+    durable_file::replace(&beside(settings, HOOKS_BACKUP_SUFFIX), bytes).map_err(SetupError::Backup)
+}
+
+fn beside(settings: &Path, suffix: &str) -> PathBuf {
+    let mut name = settings.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 fn read_previous(path: &Path) -> Result<Option<PreviousRecord>, SetupError> {

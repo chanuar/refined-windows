@@ -10,7 +10,8 @@ use serde_json::{Map, Value, json};
 
 use crate::claude_hook;
 use crate::claude_setup::{
-    SetupError, back_up, read_settings, settings_of_claude, while_settings_change, write_settings,
+    SetupError, back_up_before_hooks, read_settings, settings_of_claude, while_settings_change,
+    write_settings,
 };
 use crate::error_log::ErrorLog;
 
@@ -88,8 +89,8 @@ fn write_hooks(path: &Path, ours: &[(&'static str, Value)]) -> Result<(), SetupE
     if after == before {
         return Ok(());
     }
-    if let Some(existing) = &existing {
-        back_up(path, &existing.bytes)?;
+    if let Some(existing) = existing.as_ref().filter(|_| !have_ours(&before)) {
+        back_up_before_hooks(path, &existing.bytes)?;
     }
     write_settings(path, existing.as_ref(), &after)
 }
@@ -105,7 +106,7 @@ fn with_hooks(
         Some(_) => return Err(SetupError::InvalidSettings),
         None => Map::new(),
     };
-    let had_ours = hooks.values().any(holds_ours);
+    let had_ours = have_ours(&settings);
     hooks.retain(|_, groups| {
         let was_ours = holds_ours(groups);
         take_out_ours(groups);
@@ -132,6 +133,11 @@ fn hooks_of(group: &Value) -> impl Iterator<Item = &Value> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+}
+
+fn have_ours(settings: &Map<String, Value>) -> bool {
+    let hooks = settings.get(HOOKS_KEY).and_then(Value::as_object);
+    hooks.is_some_and(|hooks| hooks.values().any(holds_ours))
 }
 
 fn holds_ours(groups: &Value) -> bool {
@@ -211,6 +217,29 @@ mod tests {
         let stop = &installed(&users_own())[HOOKS_KEY]["Stop"];
         assert_eq!(stop[0]["hooks"][0]["command"], "notify");
         assert_eq!(stop.as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn the_copy_is_the_last_one_without_our_hooks() {
+        let folder = std::env::temp_dir().join(format!("refined-hooks-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let path = folder.join("settings.json");
+        let copy = folder.join("settings.json.refined-windows-hooks-backup");
+        let hooks = |program: &str| our_hooks(Path::new(program), LATEST);
+        for theme in ["dark", "light"] {
+            let original = format!("{{\"theme\": \"{theme}\"}}");
+            std::fs::write(&path, &original).expect("written");
+            for program in [
+                r"C:\App\refined-windows.exe",
+                r"D:\Other\refined-windows.exe",
+            ] {
+                write_hooks(&path, &hooks(program)).expect("installed");
+                assert_eq!(std::fs::read_to_string(&copy).expect("a copy"), original);
+            }
+            write_hooks(&path, &[]).expect("taken out");
+            assert_eq!(std::fs::read_to_string(&copy).expect("a copy"), original);
+        }
+        std::fs::remove_dir_all(&folder).expect("removed");
     }
 
     #[test]
