@@ -14,7 +14,7 @@ use refined_windows_core::text_field::TextEdit;
 use super::State;
 use crate::clipboard;
 use crate::notifier::Notifier;
-use crate::panel_window::PanelContent;
+use crate::panel_window::{PanelContent, PanelWindow};
 
 /// A text that takes longer would land in whatever the user is doing by then.
 const LONGEST_PASTE: Duration = Duration::from_secs(2);
@@ -35,6 +35,9 @@ struct Paste {
 impl State {
     /// Whether the key belongs to the field that has the focus.
     pub(super) fn field_key(&mut self, key: VIRTUAL_KEY, modifiers: Modifiers) -> bool {
+        if writes_text(key, modifiers) {
+            self.return_to_field();
+        }
         let writing = self.has_focused_field();
         self.typing.pressed_with_space = key == VK_SPACE && !writing;
         if !writing {
@@ -83,7 +86,7 @@ impl State {
             .as_ref()
             .is_some_and(|panel| panel.sent(sender) && !panel.is_preview())
             && !self.is_dragging_tile()
-            && (self.panel_searches() || self.has_focused_field());
+            && (self.panel_searches() || self.panel_has_field());
         let Ok(unit) = u16::try_from(unit.0) else {
             return;
         };
@@ -95,19 +98,26 @@ impl State {
         };
         let already_pressed = character == ' ' && self.typing.pressed_with_space;
         if !character.is_control() && !already_pressed {
+            self.return_to_field();
             self.write(&TextEdit::Insert(character.to_string()));
         }
     }
 
     pub(super) fn focus_field_of_a_task(&mut self) {
-        let opens_with_a_field = !self.panel_searches()
-            && self
-                .panel
-                .as_ref()
-                .is_some_and(crate::panel_window::PanelWindow::has_field);
-        if opens_with_a_field {
+        if !self.panel_searches() && self.panel_has_field() {
             self.focus_field();
         }
+    }
+
+    /// The user writes while the keyboard is on another control.
+    fn return_to_field(&mut self) {
+        if !self.has_focused_field() {
+            self.focus_field_of_a_task();
+        }
+    }
+
+    fn panel_has_field(&self) -> bool {
+        self.panel.as_ref().is_some_and(PanelWindow::has_field)
     }
 
     pub(super) fn focus_field(&mut self) {
@@ -168,6 +178,11 @@ impl State {
     }
 }
 
+fn writes_text(key: VIRTUAL_KEY, modifiers: Modifiers) -> bool {
+    let shortcut = modifiers.contains(Modifiers::CONTROL) && !modifiers.contains(Modifiers::ALT);
+    key == VK_BACK || (shortcut && matches!(key, VK_V | VK_A))
+}
+
 /// Windows sends characters such as emoji in two halves.
 fn whole_character(high: &mut Option<u16>, unit: u16) -> Option<char> {
     if (0xD800..0xDC00).contains(&unit) {
@@ -181,6 +196,16 @@ fn whole_character(high: &mut Option<u16>, unit: u16) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_keys_that_write_go_back_to_the_field() {
+        assert!(writes_text(VK_BACK, Modifiers::from_bits(0)));
+        assert!(writes_text(VK_V, Modifiers::CONTROL));
+        assert!(!writes_text(VK_V, Modifiers::CONTROL.with(Modifiers::ALT)));
+        assert!(!writes_text(VK_V, Modifiers::from_bits(0)));
+        assert!(!writes_text(VK_RETURN, Modifiers::from_bits(0)));
+        assert!(!writes_text(VK_SPACE, Modifiers::from_bits(0)));
+    }
 
     #[test]
     fn a_character_in_two_halves_is_put_together() {
