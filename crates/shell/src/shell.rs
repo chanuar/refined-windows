@@ -125,6 +125,7 @@ const DOCK_SETTLE_TIMER: usize = 21;
 const REEL_TIMER: usize = 22;
 const CARD_TURN_TIMER: usize = 23;
 const CARD_LEAVES_TIMER: usize = 24;
+const FIGURE_LANDS_TIMER: usize = 25;
 const PANEL_TURN_MS: u32 = 260;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2056,6 +2057,7 @@ fn timer_fired(control: HWND, timer: usize) {
         REEL_TIMER => with_state(State::move_reels),
         CARD_TURN_TIMER => with_state(State::settle_request_card),
         CARD_LEAVES_TIMER => with_state(State::request_card_left),
+        FIGURE_LANDS_TIMER => with_state(State::land_figure),
         _ => {}
     }
 }

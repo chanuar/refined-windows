@@ -1,9 +1,13 @@
-use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Foundation::{HWND, WPARAM};
 
 use refined_windows_core::claude::ClaudeCommand;
 use refined_windows_core::scene::Action;
 
-use super::{CARD_LEAVES_TIMER, CARD_TURN_TIMER, PANEL_CLOSE_MS, PANEL_TURN_MS, REEL_TIMER, State};
+use super::{
+    CARD_LEAVES_TIMER, CARD_TURN_TIMER, FIGURE_LANDS_TIMER, PANEL_CLOSE_MS, PANEL_TURN_MS,
+    REEL_TIMER, State,
+};
+use crate::flight::{FLIGHT_MS, Flight};
 use crate::panel_visual::animations_enabled;
 use crate::panel_window::{Anchor, PanelWindow, room_for_panels};
 use crate::pill_window::PillWindow;
@@ -16,6 +20,8 @@ use crate::taskbar::Band;
 pub(super) struct RequestState {
     card: Option<RequestCard>,
     leaving: Option<RequestCard>,
+    /// The figure of the card, while it comes from the bar.
+    flight: Option<Flight>,
     reels_move: bool,
 }
 
@@ -84,13 +90,43 @@ impl State {
         let card =
             RequestCard::open(self.instance, owner, &self.glass, look, view, &anchor).ok()?;
         self.requests.card = Some(card);
+        self.bring_figure_from_the_bar(pill, owner);
         Some(())
+    }
+
+    fn bring_figure_from_the_bar(&mut self, pill: usize, owner: HWND) {
+        let place_in_the_bar = Action::Claude(ClaudeCommand::HideCard);
+        let from = self
+            .pills
+            .get(pill)
+            .and_then(|pill| pill.place_on_screen(&place_in_the_bar));
+        let (Some(from), Some(card), true) =
+            (from, self.requests.card.as_mut(), animations_enabled())
+        else {
+            return;
+        };
+        let started = card.standing_figure().and_then(|(reel, to, dpi)| {
+            Flight::start(self.instance, owner, &self.glass, reel, (from, to), dpi).ok()
+        });
+        if started.is_some() {
+            card.show_figure(false);
+            self.schedule(FIGURE_LANDS_TIMER, FLIGHT_MS);
+        }
+        self.requests.flight = started;
+    }
+
+    pub(super) fn land_figure(&mut self) {
+        if let Some(card) = self.requests.card.as_mut() {
+            card.show_figure(true);
+        }
+        self.requests.flight = None;
     }
 
     fn put_request_card_away(&mut self) {
         let Some(card) = self.requests.card.take() else {
             return;
         };
+        self.requests.flight = None;
         self.presenter.request_card_hovered(false);
         if !self.fullscreen && animations_enabled() && card.fade_away(&self.glass).is_ok() {
             self.requests.leaving = Some(card);
@@ -111,8 +147,10 @@ impl State {
     }
 
     pub(super) fn forget_request_card(&mut self) {
-        self.requests.card = None;
-        self.requests.leaving = None;
+        self.requests = RequestState {
+            reels_move: self.requests.reels_move,
+            ..RequestState::default()
+        };
     }
 
     pub(super) fn dress_request_card(&mut self) {
@@ -200,6 +238,9 @@ impl State {
         }
         if let Some(card) = self.requests.card.as_mut() {
             card.move_reels(&self.glass);
+        }
+        if let Some(flight) = &self.requests.flight {
+            flight.move_reel(&self.glass);
         }
         self.keep_reels_moving();
     }

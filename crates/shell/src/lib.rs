@@ -11,6 +11,7 @@ mod control;
 mod deferred;
 mod event_hook;
 mod fade;
+mod flight;
 mod foreground;
 mod frames;
 mod fullscreen;
