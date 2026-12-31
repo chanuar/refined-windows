@@ -371,14 +371,33 @@ impl PillWindow {
     }
 
     pub(crate) fn center_of(&self, action: &Action) -> Option<(i32, i32)> {
+        let place = self.place_of(action)?;
+        Some((place.center_x(), place.top + place.height() / 2))
+    }
+
+    /// Where the control that does this is in the window.
+    fn place_of(&self, action: &Action) -> Option<Rect> {
         let hits = &self.visual.scene()?.hits;
         let area = hits.iter().find(|hit| hit.action == *action)?.area;
         let (origin_x, origin_y) = self.scene_origin()?;
         let scale = scale_of(self.shown_at?.dpi);
-        Some((
-            whole_pixels(origin_x + (area.left + area.width / 2.0) * scale),
-            whole_pixels(origin_y + (area.top + area.height / 2.0) * scale),
-        ))
+        Some(Rect {
+            left: whole_pixels(origin_x + area.left * scale),
+            top: whole_pixels(origin_y + area.top * scale),
+            right: whole_pixels(origin_x + (area.left + area.width) * scale),
+            bottom: whole_pixels(origin_y + (area.top + area.height) * scale),
+        })
+    }
+
+    pub(crate) fn place_on_screen(&self, action: &Action) -> Option<Rect> {
+        let window = self.shown_rect()?;
+        let place = self.place_of(action)?;
+        Some(Rect {
+            left: window.left + place.left,
+            top: window.top + place.top,
+            right: window.left + place.right,
+            bottom: window.top + place.bottom,
+        })
     }
 
     pub(crate) fn sent(&self, wparam: WPARAM) -> bool {

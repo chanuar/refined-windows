@@ -7,6 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SetWindowPos, SetWi
 use windows::core::{HSTRING, Result};
 
 use refined_windows_core::corners;
+use refined_windows_core::figure::Reel;
 use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Action, Area, Point, Scene, Size};
 use refined_windows_core::scene_change::{Turn, common_ends};
@@ -85,6 +86,24 @@ impl RequestCard {
         card.place()?;
         card.visual.animate_open(glass, card.source())?;
         Ok(card)
+    }
+
+    /// A figure that moves, where it stands on the screen, to bring it from the bar.
+    pub(crate) fn standing_figure(&self) -> Option<(&Reel, Rect, u32)> {
+        let reel = self.scene.reels.first().filter(|reel| reel.frames > 1)?;
+        let window = self.rect();
+        let place = self.on_window(reel.area);
+        let on_screen = Rect {
+            left: window.left + place.left,
+            top: window.top + place.top,
+            right: window.left + place.right,
+            bottom: window.top + place.bottom,
+        };
+        Some((reel, on_screen, self.dpi))
+    }
+
+    pub(crate) fn show_figure(&mut self, is_shown: bool) {
+        self.visual.reels().show(is_shown);
     }
 
     pub(crate) const fn turn_next(&mut self, turn: Option<Turn>) {
@@ -276,28 +295,31 @@ impl RequestCard {
         }
     }
 
-    /// The clicks around the card belong to the window behind it.
-    fn leave_out_what_is_empty(&self, height: i32) {
+    fn on_window(&self, area: Area) -> Rect {
         let scale = scale_of(self.dpi);
         let (left, top) = self.corner();
-        let on_window = |area: Area| Rect {
+        Rect {
             left: whole_pixels((left + area.left * scale).floor()),
             top: whole_pixels((top + area.top * scale).floor()),
             right: whole_pixels((left + (area.left + area.width) * scale).ceil()),
             bottom: whole_pixels((top + (area.top + area.height) * scale).ceil()),
-        };
+        }
+    }
+
+    /// The clicks around the card belong to the window behind it.
+    fn leave_out_what_is_empty(&self, height: i32) {
         let Size {
             width,
             height: tall,
         } = self.scene.size;
-        let mut glass = on_window(Area::new(0.0, 0.0, width, tall));
+        let mut glass = self.on_window(Area::new(0.0, 0.0, width, tall));
         let turning = self.visual.is_turning();
         if turning {
             glass.top = 0;
         }
         let whole = rect_region(glass);
         for reel in &self.scene.reels {
-            let mut figure = on_window(reel.area);
+            let mut figure = self.on_window(reel.area);
             if turning {
                 figure.top = 0;
                 figure.bottom = height;

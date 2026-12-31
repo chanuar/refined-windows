@@ -290,6 +290,10 @@ impl ReelLayer {
         &self.layer
     }
 
+    pub(crate) fn show(&self, is_shown: bool) {
+        let _changed = self.layer.SetIsVisible(is_shown);
+    }
+
     pub(crate) fn moves(&self) -> bool {
         self.figures.iter().any(Figure::moves)
     }
