@@ -7,6 +7,7 @@ pub mod cards;
 pub mod claude;
 pub mod claude_requests;
 pub mod claude_sessions;
+pub mod claude_tasks;
 pub mod clipboard;
 pub mod clock_panel;
 pub mod connections;
