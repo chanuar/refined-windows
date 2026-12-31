@@ -348,7 +348,7 @@ impl ClaudeState {
 
     fn open(&mut self, session: &SessionId, now: Timestamp) {
         if let Some(open) = self.sessions.get(session) {
-            claude_link::open(&open.place, open.process);
+            claude_link::open(open);
         }
         self.sessions.seen(session, now);
         self.notice = None;

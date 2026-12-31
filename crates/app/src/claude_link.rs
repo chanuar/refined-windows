@@ -3,10 +3,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use refined_windows_core::claude::{Answer, Place, Report, Request, RequestId};
+use refined_windows_core::claude::{Answer, Place, Report, Request, RequestId, SessionId};
+use refined_windows_core::claude_sessions::Session;
 use refined_windows_sources::claude::{locate_cli, read_message, read_open_sessions, write_answer};
 use windows::core::Result;
 
+use crate::ancestors::is_run_by_the_app;
 use crate::claude_hooks;
 use crate::claude_pipe::{Line, pipe_name};
 use crate::claude_terminal;
@@ -16,6 +18,8 @@ use crate::own_process;
 
 const LOG_NAME: &str = "Claude sessions";
 const APP_LINK: &str = "claude://claude.ai/epitaxy/";
+/// The desktop app goes to the session when it is one of its own.
+const APP_LINK_BY_ID: &str = "claude://resume?session=";
 const APP_SESSION_PREFIX: &str = "local_";
 
 pub(crate) enum Incoming {
@@ -211,35 +215,46 @@ impl Teller {
     }
 
     fn tell_open_sessions(&self) {
-        for report in locate_cli().map_or_default(|claude| read_open_sessions(&claude)) {
+        for mut report in locate_cli().map_or_default(|claude| read_open_sessions(&claude)) {
+            if report.process.is_some_and(is_run_by_the_app) {
+                report.place = Place::App(None);
+            }
             self.watch(report.process);
             self.tell(Incoming::Told(report));
         }
     }
 }
 
-pub(crate) fn open(place: &Place, process: Option<u32>) {
-    if let Place::App(Some(session)) = place
-        && is_app_session(session)
-    {
-        let link = format!("{APP_LINK}{session}");
+pub(crate) fn open(session: &Session) {
+    if let Some(link) = link_to(&session.place, &session.id) {
         return refined_windows_shell::launch(move || Some(link));
     }
-    if let Some(process) = process {
+    if let Some(process) = session.process {
         let _started = thread::Builder::new()
             .name("claude-window".to_owned())
             .spawn(move || claude_terminal::bring_to_front(process));
     }
 }
 
-/// It goes into a link, so nothing else may come with it.
-fn is_app_session(name: &str) -> bool {
-    name.strip_prefix(APP_SESSION_PREFIX).is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || "-_".contains(character))
-    })
+fn link_to(place: &Place, id: &SessionId) -> Option<String> {
+    let Place::App(name) = place else {
+        return None;
+    };
+    let name = name.as_deref().filter(|name| {
+        name.strip_prefix(APP_SESSION_PREFIX)
+            .is_some_and(fits_in_a_link)
+    });
+    if let Some(name) = name {
+        return Some(format!("{APP_LINK}{name}"));
+    }
+    let id = Some(id.as_str()).filter(|id| fits_in_a_link(id))?;
+    Some(format!("{APP_LINK_BY_ID}{id}"))
+}
+
+/// Nothing else may come with it.
+fn fits_in_a_link(id: &str) -> bool {
+    let is_plain = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
+    !id.is_empty() && id.chars().all(is_plain)
 }
 
 pub(crate) fn close(process: u32) {
@@ -354,9 +369,20 @@ mod tests {
 
     #[test]
     fn only_the_name_of_a_session_goes_into_the_link() {
-        assert!(is_app_session("local_0a1b-2c"));
+        let id = SessionId::new("0a1b-2c");
+        let link = |name: Option<&str>| link_to(&Place::App(name.map(str::to_owned)), &id);
+        let by_name = link(Some("local_7f"));
+        assert_eq!(
+            by_name.as_deref(),
+            Some("claude://claude.ai/epitaxy/local_7f")
+        );
+        let by_id = Some("claude://resume?session=0a1b-2c".to_owned());
+        assert_eq!(link(None), by_id);
         for other in ["local_", "remote_1", "local_1/../x", "local_1?q=x"] {
-            assert!(!is_app_session(other), "{other}");
+            assert_eq!(link(Some(other)), by_id, "{other}");
         }
+        let strange = SessionId::new("0a&prompt=x");
+        assert_eq!(link_to(&Place::App(None), &strange), None);
+        assert_eq!(link_to(&Place::Terminal, &id), None);
     }
 }

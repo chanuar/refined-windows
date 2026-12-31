@@ -22,6 +22,17 @@ pub(crate) fn claude_above(process: u32) -> Option<u32> {
         .map(|above| above.id)
 }
 
+/// The desktop app starts Claude Code itself, and a terminal has its shell in between.
+pub(crate) fn is_run_by_the_app(process: u32) -> bool {
+    has_the_app_above(&running(), process)
+}
+
+fn has_the_app_above(running: &[Process], process: u32) -> bool {
+    above(running, process)
+        .first()
+        .is_some_and(|parent| parent.program.eq_ignore_ascii_case(CLAUDE_PROGRAMS[0]))
+}
+
 /// From its parent up.
 pub(crate) fn ancestors_of(process: u32) -> Vec<u32> {
     let running = running();
@@ -111,6 +122,20 @@ mod tests {
         assert_eq!(ids(5), [4, 3, 2, 1]);
         assert_eq!(ids(9), [0; 0]);
         assert!(is_claude(above(&running, 5)[0]));
+    }
+
+    #[test]
+    fn a_terminal_inside_the_app_is_still_a_terminal() {
+        let running = [
+            process(1, 0, "explorer.exe"),
+            process(2, 1, "Claude.exe"),
+            process(3, 2, "claude.exe"),
+            process(4, 2, "pwsh.exe"),
+            process(5, 4, "claude.exe"),
+        ];
+        assert!(has_the_app_above(&running, 3));
+        assert!(!has_the_app_above(&running, 5));
+        assert!(!has_the_app_above(&running, 2));
     }
 
     #[test]
