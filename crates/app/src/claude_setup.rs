@@ -161,7 +161,7 @@ impl UninstallOutcome {
 }
 
 #[derive(Debug)]
-enum SetupError {
+pub(crate) enum SetupError {
     NoConfigFolder,
     NoDataFolder(io::Error),
     NoExecutablePath(io::Error),
@@ -174,6 +174,21 @@ enum SetupError {
 }
 
 impl SetupError {
+    /// The kind of failure, for the log.
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::NoConfigFolder => "no folder of Claude Code",
+            Self::NoDataFolder(_) => "no data folder",
+            Self::NoExecutablePath(_) => "no path of the program",
+            Self::ReadSettings(_) => "its settings could not be read",
+            Self::InvalidSettings => "its settings are not valid",
+            Self::SettingsChanged => "its settings keep changing",
+            Self::WriteSettings(_) => "its settings could not be saved",
+            Self::Backup(_) => "no copy of its settings",
+            Self::Previous(_) => "the previous status line failed",
+        }
+    }
+
     fn text(&self, locale: Locale) -> String {
         let (what, cause) = match self {
             Self::NoConfigFolder => (
@@ -284,6 +299,10 @@ fn show_as_toast(message: String, locale: Locale) {
         )
     })
     .join();
+}
+
+pub(crate) fn settings_of_claude() -> Result<PathBuf, SetupError> {
+    locations().map(|locations| locations.settings)
 }
 
 fn locations() -> Result<Locations, SetupError> {
@@ -449,7 +468,9 @@ fn start_of_path(before: &str, quote: Option<char>) -> usize {
 }
 
 /// Claude Code writes the same file, so a change made meanwhile is read again and kept.
-fn while_settings_change<T>(attempt: impl Fn() -> Result<T, SetupError>) -> Result<T, SetupError> {
+pub(crate) fn while_settings_change<T>(
+    attempt: impl Fn() -> Result<T, SetupError>,
+) -> Result<T, SetupError> {
     let mut outcome = attempt();
     for _ in 1..WRITE_ATTEMPTS {
         if !matches!(outcome, Err(SetupError::SettingsChanged)) {
@@ -534,12 +555,12 @@ fn uninstall_once(locations: &Locations) -> Result<UninstallOutcome, SetupError>
     Ok(outcome)
 }
 
-struct ExistingSettings {
-    bytes: Vec<u8>,
-    values: Map<String, Value>,
+pub(crate) struct ExistingSettings {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) values: Map<String, Value>,
 }
 
-fn read_settings(path: &Path) -> Result<Option<ExistingSettings>, SetupError> {
+pub(crate) fn read_settings(path: &Path) -> Result<Option<ExistingSettings>, SetupError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -557,7 +578,7 @@ fn read_settings(path: &Path) -> Result<Option<ExistingSettings>, SetupError> {
     Ok(Some(ExistingSettings { bytes, values }))
 }
 
-fn write_settings(
+pub(crate) fn write_settings(
     path: &Path,
     existing: Option<&ExistingSettings>,
     settings: &Map<String, Value>,
@@ -579,7 +600,7 @@ fn write_settings(
         .map_err(SetupError::WriteSettings)
 }
 
-fn back_up(settings: &Path, bytes: &[u8]) -> Result<(), SetupError> {
+pub(crate) fn back_up(settings: &Path, bytes: &[u8]) -> Result<(), SetupError> {
     let mut name = settings.as_os_str().to_os_string();
     name.push(BACKUP_SUFFIX);
     let backup = PathBuf::from(name);

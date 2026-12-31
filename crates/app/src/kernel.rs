@@ -7,8 +7,8 @@ use windows::Win32::Storage::FileSystem::{
     FindFirstChangeNotificationW, FindNextChangeNotification,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateWaitableTimerExW, INFINITE, SetEvent, SetWaitableTimer, TIMER_ALL_ACCESS,
-    WaitForMultipleObjects,
+    CreateEventW, CreateWaitableTimerExW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, SetEvent,
+    SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
@@ -28,6 +28,13 @@ pub(crate) struct OwnedHandle(HANDLE);
 unsafe impl Send for OwnedHandle {}
 // SAFETY: SetEvent, SetWaitableTimer and waits are thread-safe on the same handle.
 unsafe impl Sync for OwnedHandle {}
+
+impl OwnedHandle {
+    /// The handle must be open, and nothing else may close it.
+    pub(crate) const fn owning(handle: HANDLE) -> Self {
+        Self(handle)
+    }
+}
 
 impl Waitable for OwnedHandle {
     fn raw_handle(&self) -> HANDLE {
@@ -79,6 +86,19 @@ pub(crate) fn manual_reset_event() -> Result<OwnedHandle> {
     // SAFETY: an unnamed event with default security, created non-signaled.
     let handle = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }?;
     Ok(OwnedHandle(handle))
+}
+
+/// It is signaled when the process ends.
+pub(crate) fn process(id: u32) -> Result<OwnedHandle> {
+    // SAFETY: the call takes no pointers.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }?;
+    Ok(OwnedHandle(handle))
+}
+
+pub(crate) fn ends_within(object: &OwnedHandle, wait: Duration) -> bool {
+    let milliseconds = u32::try_from(wait.as_millis()).unwrap_or(INFINITE);
+    // SAFETY: the handle belongs to an object borrowed for the whole wait.
+    unsafe { WaitForSingleObject(object.0, milliseconds) == WAIT_OBJECT_0 }
 }
 
 pub(crate) fn auto_reset_event() -> Result<OwnedHandle> {
@@ -136,8 +156,6 @@ mod tests {
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::path::PathBuf;
-
-    use windows::Win32::System::Threading::WaitForSingleObject;
 
     use super::*;
 

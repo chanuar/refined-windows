@@ -1,4 +1,5 @@
-use std::process::{Command, Stdio};
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -8,27 +9,36 @@ const LOOK_EVERY: Duration = Duration::from_millis(15);
 /// What uses an internal interface of Windows runs in a short process of its own, so a change in
 /// Windows cannot reach the bar.
 pub(crate) fn succeeds(arguments: [&str; 2]) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let Ok(mut child) = Command::new(exe)
+    run(arguments, Stdio::null()).is_some()
+}
+
+/// The few bytes it prints, when it succeeds.
+pub(crate) fn answer(arguments: [&str; 2]) -> Option<String> {
+    let mut printed = String::new();
+    run(arguments, Stdio::piped())?
+        .stdout?
+        .read_to_string(&mut printed)
+        .ok()?;
+    Some(printed)
+}
+
+fn run(arguments: [&str; 2], output: Stdio) -> Option<Child> {
+    let mut child = Command::new(std::env::current_exe().ok()?)
         .args(arguments)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(output)
         .stderr(Stdio::null())
         .spawn()
-    else {
-        return false;
-    };
+        .ok()?;
     let deadline = Instant::now() + LONGEST_WAIT;
     while Instant::now() < deadline {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => return status.success().then_some(child),
             Ok(None) => thread::sleep(LOOK_EVERY),
             Err(_) => break,
         }
     }
     let _killed = child.kill();
     let _ended = child.wait();
-    false
+    None
 }

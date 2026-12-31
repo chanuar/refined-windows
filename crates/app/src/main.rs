@@ -2,6 +2,7 @@
 
 mod account_view;
 mod activity_panel;
+mod ancestors;
 mod app_icons;
 mod app_names;
 mod app_search;
@@ -13,7 +14,12 @@ mod brightness;
 mod cache;
 mod calendar;
 mod card_scenes;
+mod claude_hook;
+mod claude_hooks;
+mod claude_link;
+mod claude_pipe;
 mod claude_setup;
+mod claude_terminal;
 mod claude_usage;
 mod clipboard_history;
 mod clipboard_panel;
@@ -143,6 +149,11 @@ fn main() -> ExitCode {
         (Some("statusline"), None) => statusline::run(),
         (Some("statusline"), Some("install")) => claude_setup::install_command(),
         (Some("statusline"), Some("uninstall")) => claude_setup::uninstall_command(),
+        (Some(claude_hook::COMMAND), None) => claude_hook::run(),
+        (Some(claude_terminal::WINDOW_COMMAND), Some(session)) => {
+            claude_terminal::print_window(session)
+        }
+        (Some(claude_terminal::CLOSE_COMMAND), Some(session)) => claude_terminal::close(session),
         (Some(default_output::COMMAND), Some(device)) => default_output::run(device),
         (Some(do_not_disturb::COMMAND), Some(wanted)) => do_not_disturb::run(wanted),
         (Some("restore-taskbar"), None) => taskbar_guard::restore(),
