@@ -794,7 +794,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn command(text: &str) -> Request {
-        Request::Permission(Permission::RunCommand(text.to_owned()))
+        Request::Permission(Permission::RunCommand {
+            command: text.to_owned(),
+            leaves_the_sandbox: false,
+        })
     }
 
     pub(crate) fn question(takes_several: bool) -> Question {

@@ -413,7 +413,10 @@ mod tests {
     }
 
     fn command() -> Request {
-        Request::Permission(Permission::RunCommand("npm test".to_owned()))
+        Request::Permission(Permission::RunCommand {
+            command: "npm test".to_owned(),
+            leaves_the_sandbox: false,
+        })
     }
 
     fn mood(sessions: &Sessions, id: &str) -> Option<Mood> {

@@ -21,6 +21,7 @@ const QUESTIONS_TOOL: &str = "AskUserQuestion";
 const PLAN_TOOL: &str = "ExitPlanMode";
 const DESKTOP_APP: &str = "claude-desktop";
 const PROGRAMS_WITHOUT_A_PERSON: &str = "sdk";
+const LEAVES_THE_SANDBOX: &str = "dangerouslyDisableSandbox";
 const LONGEST_TEXT: usize = 400;
 const FIELDS_OF_A_TOOL: [&str; 9] = [
     "command",
@@ -273,7 +274,10 @@ fn request(tool: &str, input: &Map<String, Value>) -> Request {
             None
         }
         PLAN_TOOL => Some(Permission::FollowPlan),
-        "Bash" | "PowerShell" => text("command").map(Permission::RunCommand),
+        "Bash" | "PowerShell" => text("command").map(|command| Permission::RunCommand {
+            command,
+            leaves_the_sandbox: input.get(LEAVES_THE_SANDBOX) == Some(&Value::Bool(true)),
+        }),
         "Edit" | "MultiEdit" | "Write" => text("file_path").map(Permission::ChangeFile),
         "NotebookEdit" => text("notebook_path").map(Permission::ChangeFile),
         "Read" => text("file_path").map(Permission::ReadFile),
@@ -494,11 +498,28 @@ mod tests {
     fn a_command_is_shown_whole_and_plainly() {
         let long = format!("echo {}\u{202E}", "a".repeat(5_000));
         let (_, request) = told(&asks("Bash", &json!({"command": long})));
-        let Some(Request::Permission(Permission::RunCommand(command))) = request else {
+        let Some(Request::Permission(Permission::RunCommand { command, .. })) = request else {
             panic!("a command was expected");
         };
         assert!(command.starts_with("echo aaa") && command.ends_with("a\\u{202e}"));
         assert_eq!(command.len(), 5_005 + "\\u{202e}".len());
+    }
+
+    #[test]
+    fn a_command_tells_when_it_leaves_the_sandbox() {
+        let leaves = |input: &Value| match told(&asks("Bash", input)).1 {
+            Some(Request::Permission(Permission::RunCommand {
+                leaves_the_sandbox, ..
+            })) => leaves_the_sandbox,
+            other => panic!("a command was expected, not {other:?}"),
+        };
+        assert!(leaves(
+            &json!({"command": "ls", "dangerouslyDisableSandbox": true})
+        ));
+        assert!(!leaves(
+            &json!({"command": "ls", "dangerouslyDisableSandbox": false})
+        ));
+        assert!(!leaves(&json!({"command": "ls"})));
     }
 
     #[test]
