@@ -69,7 +69,7 @@ use crate::frames::Frames;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
 use crate::glass::{Glass, PillShape};
 use crate::launch::launch_in_browser;
-use crate::notifier::{Notifier, WM_WAKE};
+use crate::notifier::{self, Notifier, WM_WAKE};
 use crate::panel_visual::animations_enabled;
 use crate::panel_window::{Anchor, Click, PanelContent, PanelSpot, PanelWindow, room_for_panels};
 use crate::picture_window::PictureWindow;
@@ -183,7 +183,9 @@ const SHELL_REDRAW: usize = 6;
 const SHELL_RUDE_APP_ACTIVATED: usize = 0x8004;
 const SHELL_FLASH: usize = 0x8006;
 const MIN_TICK_MS: u32 = 250;
-const TICKS_PER_FULL_CHECK: u32 = 5;
+const FULL_CHECK_EVERY: Duration = Duration::from_secs(10);
+/// So that a tick that comes a little early does not leave the check for the next one.
+const TICK_SLACK: Duration = Duration::from_millis(250);
 const MAIN_DOCK: usize = 0;
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 
@@ -233,7 +235,7 @@ struct State {
     dock_hooks: Vec<EventHook>,
     shell_hook_message: u32,
     fullscreen: bool,
-    ticks_since_full_check: u32,
+    last_full_check: Instant,
     ticks_every: Option<Duration>,
     presenter: Box<dyn Presenter>,
     panel: Option<PanelWindow>,
@@ -306,12 +308,11 @@ impl State {
 
     /// Windows does not tell every change of its windows, so now and then all is looked at again.
     fn full_check_due(&mut self) -> bool {
-        self.ticks_since_full_check += 1;
-        if self.ticks_since_full_check < TICKS_PER_FULL_CHECK {
-            return false;
+        let is_due = self.last_full_check.elapsed() + TICK_SLACK >= FULL_CHECK_EVERY;
+        if is_due {
+            self.last_full_check = Instant::now();
         }
-        self.ticks_since_full_check = 0;
-        true
+        is_due
     }
 
     fn tick(&mut self) {
@@ -1847,7 +1848,7 @@ impl Shell {
             dock_hooks: Vec::new(),
             shell_hook_message,
             fullscreen: false,
-            ticks_since_full_check: 0,
+            last_full_check: Instant::now(),
             ticks_every: None,
             presenter,
             panel: None,
@@ -2268,6 +2269,7 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_WAKE => {
+            notifier::waking();
             with_state(State::wake);
             LRESULT(0)
         }

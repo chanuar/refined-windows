@@ -1,9 +1,18 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::control::{WM_CARET_ANSWER, WM_DOCK_CHANGED, WM_PASTED};
 
 pub(crate) const WM_WAKE: u32 = WM_APP + 1;
+
+static IS_ABOUT_TO_WAKE: AtomicBool = AtomicBool::new(false);
+
+/// What is told from here on needs another look.
+pub(crate) fn waking() {
+    IS_ABOUT_TO_WAKE.store(false, Ordering::SeqCst);
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Notifier {
@@ -17,8 +26,16 @@ impl Notifier {
         }
     }
 
+    /// One look is enough for everything that was told before it.
     pub fn notify(&self) -> bool {
-        self.post(WM_WAKE)
+        if IS_ABOUT_TO_WAKE.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+        let is_posted = self.post(WM_WAKE);
+        if !is_posted {
+            waking();
+        }
+        is_posted
     }
 
     pub fn dock_changed(&self) -> bool {
