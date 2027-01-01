@@ -6,6 +6,9 @@ use crate::time::Timestamp;
 
 const FINISHED_LASTS: Duration = Duration::from_mins(5);
 const LONGEST_NAME: usize = 60;
+/// A report that is older than this is not late: the clock of the computer was set back.
+const LATEST_MILLISECONDS: u64 = 60_000;
+const MOST_ENDED: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
@@ -39,6 +42,30 @@ impl Session {
             .unwrap_or_else(|| self.folder())
     }
 
+    /// What a late report says only fills in what is not known yet.
+    fn learn(&mut self, report: &Report, is_late: bool) {
+        let title = report
+            .title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty());
+        if let Some(title) = title.filter(|_| !is_late || self.title.is_none()) {
+            self.title = Some(shortened(title));
+        }
+        if let News::Prompted { first_line } = &report.news
+            && self.first_prompt.is_none()
+            && !first_line.trim().is_empty()
+        {
+            self.first_prompt = Some(shortened(first_line));
+        }
+        if is_late {
+            self.process = self.process.or(report.process);
+            return;
+        }
+        self.heard_at = report.at_milliseconds;
+        self.place = report.place.clone();
+        self.process = report.process.or(self.process);
+    }
+
     fn turn(&mut self, mood: Mood, at: Timestamp) {
         if self.mood != mood {
             self.mood = mood;
@@ -50,7 +77,6 @@ impl Session {
 /// Something to tell the user once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    Asks(RequestId),
     Finished(SessionId),
 }
 
@@ -61,42 +87,42 @@ pub struct Sessions {
     pub requests: Requests,
     /// Taken out of the bar by the user until they are used again.
     put_away: Vec<SessionId>,
+    /// The last ones that ended, and when. What they said before may still arrive.
+    ended: Vec<(SessionId, u64)>,
     projects: Vec<Option<String>>,
 }
 
 impl Sessions {
+    /// Each report comes from its own program, so they can arrive in another order.
     pub fn hear(&mut self, report: Report) -> Option<Event> {
         let at = report.at();
+        let is_late = self
+            .get(&report.session)
+            .is_some_and(|session| is_before(report.at_milliseconds, session.heard_at));
         if report.news == News::Ended {
-            self.forget(&report.session);
-            self.put_away.retain(|id| *id != report.session);
+            if !is_late {
+                self.end(report.session, report.at_milliseconds);
+            }
             return None;
         }
-        if matches!(report.news, News::Prompted { .. } | News::Started) {
-            self.put_away.retain(|id| *id != report.session);
+        let begins = matches!(report.news, News::Prompted { .. } | News::Started);
+        if self.ended_at(&report.session).is_some() && (!begins || self.is_over_for(&report)) {
+            return None;
+        }
+        if begins {
+            self.come_back(&report.session);
         }
         if self.put_away.contains(&report.session) {
             return None;
         }
-        let is_stale = |session: &Session| {
-            matches!(report.news, News::Doing(_)) && report.at_milliseconds < session.heard_at
-        };
         let session = self.known(&report);
-        if is_stale(session) {
+        session.learn(&report, is_late);
+        if is_late {
             return None;
-        }
-        session.heard_at = session.heard_at.max(report.at_milliseconds);
-        session.place = report.place;
-        session.process = report.process.or(session.process);
-        if let Some(title) = report.title.filter(|title| !title.trim().is_empty()) {
-            session.title = Some(shortened(&title));
         }
         match report.news {
             News::Started | News::Ended => None,
-            News::Prompted { first_line } => {
-                if session.first_prompt.is_none() && !first_line.trim().is_empty() {
-                    session.first_prompt = Some(shortened(&first_line));
-                }
+            News::Prompted { .. } => {
                 session.doing = Doing::Thinking;
                 session.turn(Mood::Working, at);
                 None
@@ -127,12 +153,57 @@ impl Sessions {
         }
     }
 
-    pub fn ask(&mut self, id: RequestId, report: Report, request: Request) -> Event {
-        self.put_away.retain(|known| *known != report.session);
+    /// Whether the session is still there to get an answer.
+    pub fn ask(&mut self, id: RequestId, report: Report, request: Request) -> bool {
+        if self.is_over_for(&report) {
+            return false;
+        }
         let session = report.session.clone();
+        self.come_back(&session);
         self.hear(report);
         self.requests.add(id, session, request);
-        Event::Asks(id)
+        true
+    }
+
+    /// One that was open before the bar. What its own reports say is newer.
+    pub fn was_open(&mut self, report: Report) {
+        if self.ended_at(&report.session).is_some() {
+            return;
+        }
+        let place = self
+            .open
+            .iter()
+            .position(|session| session.id == report.session);
+        match place {
+            Some(place) => self.open[place].learn(&report, true),
+            None => {
+                self.hear(report);
+            }
+        }
+    }
+
+    fn ended_at(&self, id: &SessionId) -> Option<u64> {
+        let ended = self.ended.iter().find(|(ended, _)| ended == id);
+        ended.map(|(_, at)| *at)
+    }
+
+    fn is_over_for(&self, report: &Report) -> bool {
+        self.ended_at(&report.session)
+            .is_some_and(|ended| is_before(report.at_milliseconds, ended.saturating_add(1)))
+    }
+
+    fn end(&mut self, id: SessionId, at: u64) {
+        self.forget(&id);
+        self.come_back(&id);
+        if self.ended.len() == MOST_ENDED {
+            self.ended.remove(0);
+        }
+        self.ended.push((id, at));
+    }
+
+    fn come_back(&mut self, id: &SessionId) {
+        self.put_away.retain(|known| known != id);
+        self.ended.retain(|(known, _)| known != id);
     }
 
     fn known(&mut self, report: &Report) -> &mut Session {
@@ -263,6 +334,10 @@ impl Sessions {
     }
 }
 
+const fn is_before(at: u64, known: u64) -> bool {
+    at < known && known - at < LATEST_MILLISECONDS
+}
+
 fn shortened(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or_default().trim_end();
     if line.chars().count() <= LONGEST_NAME {
@@ -354,6 +429,84 @@ mod tests {
             News::Doing(Doing::RunningACommand),
         ));
         assert_eq!(mood(&sessions, "a"), Some(Mood::Finished));
+    }
+
+    #[test]
+    fn a_late_end_of_a_turn_does_not_stop_the_next_one() {
+        let mut sessions = Sessions::default();
+        sessions.hear(report("a", "C:/shop", 5, prompted("And now the tests")));
+        for news in [finished(false), News::Stopped, News::ReachedTheLimit] {
+            assert_eq!(sessions.hear(report("a", "C:/shop", 4, news)), None);
+            assert_eq!(mood(&sessions, "a"), Some(Mood::Working));
+        }
+    }
+
+    #[test]
+    fn a_late_end_does_not_close_a_session_that_goes_on() {
+        let mut sessions = Sessions::default();
+        let doing = News::Doing(Doing::RunningACommand);
+        sessions.ask(RequestId(1), report("a", "C:/shop", 5, doing), command());
+        sessions.hear(report("a", "C:/shop", 4, News::Ended));
+        assert!(sessions.requests.has(RequestId(1)));
+        sessions.hear(report("a", "C:/shop", 6, News::Ended));
+        assert!(sessions.is_empty() && sessions.requests.is_empty());
+    }
+
+    #[test]
+    fn one_that_ended_only_comes_back_when_it_starts_again() {
+        let mut sessions = Sessions::default();
+        let doing = || News::Doing(Doing::RunningACommand);
+        sessions.hear(report("a", "C:/shop", 5, News::Ended));
+        sessions.hear(report("a", "C:/shop", 4, News::Started));
+        sessions.hear(report("a", "C:/shop", 6, doing()));
+        sessions.was_open(report("a", "C:/shop", 1, News::Started));
+        assert!(!sessions.ask(RequestId(1), report("a", "C:/shop", 4, doing()), command()));
+        assert!(sessions.is_empty() && sessions.requests.is_empty());
+        sessions.hear(report("a", "C:/shop", 7, News::Started));
+        sessions.hear(report("a", "C:/shop", 8, doing()));
+        assert_eq!(mood(&sessions, "a"), Some(Mood::Working));
+    }
+
+    #[test]
+    fn a_late_request_waits_all_the_same() {
+        let mut sessions = Sessions::default();
+        sessions.hear(report("a", "C:/shop", 5, prompted("x")));
+        let doing = News::Doing(Doing::RunningACommand);
+        assert!(sessions.ask(RequestId(1), report("a", "C:/shop", 4, doing), command()));
+        assert_eq!(mood(&sessions, "a"), Some(Mood::WantsPermission));
+    }
+
+    #[test]
+    fn a_late_report_still_gives_the_name() {
+        let mut sessions = Sessions::default();
+        let doing = News::Doing(Doing::RunningACommand);
+        sessions.hear(report("a", "C:/shop", 5, doing));
+        sessions.hear(report("a", "C:/shop", 4, prompted("Fix the login")));
+        let session = sessions.get(&SessionId::new("a")).expect("open");
+        assert_eq!(session.name(), "Fix the login");
+        assert_eq!(session.doing, Doing::RunningACommand);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_silence_a_session() {
+        let mut sessions = Sessions::default();
+        sessions.hear(report("a", "C:/shop", 5000, prompted("x")));
+        sessions.hear(report("a", "C:/shop", 1400, finished(false)));
+        assert_eq!(mood(&sessions, "a"), Some(Mood::Finished));
+    }
+
+    #[test]
+    fn what_was_open_before_the_bar_does_not_change_what_is_known() {
+        let mut sessions = Sessions::default();
+        sessions.hear(report("a", "C:/shop", 9000, finished(false)));
+        let mut before = report("a", "C:/shop", 1, prompted(""));
+        before.title = Some("Login".to_owned());
+        sessions.was_open(before);
+        assert_eq!(mood(&sessions, "a"), Some(Mood::Finished));
+        let session = sessions.get(&SessionId::new("a")).expect("open");
+        assert_eq!(session.name(), "Login");
+        sessions.was_open(report("b", "C:/shop", 1, prompted("")));
+        assert_eq!(mood(&sessions, "b"), Some(Mood::Working));
     }
 
     #[test]

@@ -222,13 +222,19 @@ impl ClaudeState {
                     self.notice = Some(Notice::new(session));
                 }
             }
+            Incoming::WasOpen(report) => {
+                self.remember_folder(&report);
+                self.sessions.was_open(report);
+            }
             Incoming::Asked {
                 id,
                 report,
                 request,
                 reply,
             } => {
-                self.sessions.ask(id, report, request);
+                if !self.sessions.ask(id, report, request) {
+                    return;
+                }
                 self.replies.insert(id, reply);
                 let is_free = self.open_panel != OpenPanel::Ours
                     && self.sessions.requests.on_card().is_none();

@@ -65,6 +65,11 @@ impl HookCall {
         (call.waits_for_an_answer() || !is_from_a_subagent).then_some(call)
     }
 
+    /// Looking for the process takes longer than knowing whether the call matters.
+    pub const fn comes_from(&mut self, process: Option<u32>) {
+        self.caller.process = process;
+    }
+
     pub fn waits_for_an_answer(&self) -> bool {
         text_in(&self.input, "hook_event_name") == Some(WAITS_FOR_AN_ANSWER)
     }

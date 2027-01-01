@@ -38,14 +38,15 @@ fn tell(at_milliseconds: u64) -> Option<()> {
         .take(LONGEST_INPUT)
         .read_to_end(&mut input)
         .ok()?;
-    let mut bar = connect(&pipe_name())?;
     let caller = Caller {
         entrypoint: std::env::var("CLAUDE_CODE_ENTRYPOINT").ok(),
         app_session: std::env::var("CLAUDE_CODE_HOST_SESSION_ID").ok(),
-        process: ancestors::claude_above(std::process::id()),
+        process: None,
         at_milliseconds,
     };
-    let call = HookCall::read(&input, caller)?;
+    let mut call = HookCall::read(&input, caller)?;
+    let mut bar = connect(&pipe_name())?;
+    call.comes_from(ancestors::claude_above(std::process::id()));
     let message = call.message()?;
     if message.len() > LONGEST_MESSAGE {
         return None;
