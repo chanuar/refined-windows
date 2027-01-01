@@ -120,6 +120,9 @@ fn draw_usage(column: &mut Column<'_>, alert: &UsageAlert) {
     }
 }
 
+/// Characters measured at once before looking for the exact place.
+const FIRST_MEASURED: usize = 32;
+
 pub(crate) fn wrapped(text: &str, room: f32, width_of: impl Fn(&str) -> f32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
@@ -132,6 +135,37 @@ pub(crate) fn wrapped(text: &str, room: f32, width_of: impl Fn(&str) -> f32) -> 
         }
     }
     lines
+}
+
+/// Where the longest beginning of a line that fits ends, after one character at least. Measures
+/// little more than what fits, because a line can be a million characters long.
+pub(crate) fn longest_beginning(line: &str, room: f32, width_of: impl Fn(&str) -> f32) -> usize {
+    let mut fits = 0;
+    let mut more = FIRST_MEASURED;
+    let too_long = loop {
+        let end = line[fits..]
+            .char_indices()
+            .nth(more)
+            .map_or(line.len(), |(at, _)| fits + at);
+        if width_of(&line[..end]) > room {
+            break end;
+        }
+        if end == line.len() {
+            return end;
+        }
+        fits = end;
+        more *= 2;
+    };
+    let ends: Vec<usize> = line[fits..too_long]
+        .char_indices()
+        .map(|(at, character)| fits + at + character.len_utf8())
+        .collect();
+    let fitting = ends.partition_point(|end| width_of(&line[..*end]) <= room);
+    match fitting {
+        0 if fits == 0 => ends[0],
+        0 => fits,
+        _ => ends[fitting - 1],
+    }
 }
 
 #[cfg(test)]
@@ -224,5 +258,24 @@ mod tests {
     fn the_name_reads_everything_on_the_card() {
         let name = accessible_name(&usage(false));
         assert!(name.contains("82%") && name.contains("5 horas") && name.contains("15:54"));
+    }
+
+    #[test]
+    fn the_longest_beginning_is_found_without_measuring_the_rest() {
+        let width_of = |text: &str| f32::from(u16::try_from(text.chars().count()).expect("short"));
+        for room in 1..200_u16 {
+            let line = "ñ".repeat(150);
+            let end = longest_beginning(&line, room.into(), width_of);
+            assert_eq!(end, "ñ".len() * usize::from(room.min(150)));
+        }
+        assert_eq!(longest_beginning("", 5.0, width_of), 0);
+        assert_eq!(longest_beginning("ab", 0.5, width_of), 1);
+        let measured = std::cell::Cell::new(0);
+        let counted = |text: &str| {
+            measured.set(measured.get() + text.len());
+            width_of(text)
+        };
+        assert_eq!(longest_beginning(&"a".repeat(1_000_000), 60.0, counted), 60);
+        assert!(measured.get() < 1000);
     }
 }
