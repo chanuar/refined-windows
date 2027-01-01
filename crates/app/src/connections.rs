@@ -383,6 +383,7 @@ struct Worker<F> {
     pairing: Option<Pairing>,
     scanned_at: Option<Instant>,
     searching_since: Option<Instant>,
+    devices_read_at: Option<Instant>,
     links: HashMap<u64, LinkAttempt>,
     reading: ConnectionsReading,
     applied: u64,
@@ -402,6 +403,7 @@ impl<F: Fn()> Worker<F> {
             pairing: None,
             scanned_at: None,
             searching_since: None,
+            devices_read_at: None,
             links: HashMap::new(),
             reading: ConnectionsReading::default(),
             applied: 0,
@@ -432,11 +434,24 @@ impl<F: Fn()> Worker<F> {
         }
     }
 
-    fn read_every(&self) -> Duration {
+    fn is_linking(&self) -> bool {
         let changing = |device: &PairedDevice| matches!(device.link, Some(Link::Changing { .. }));
+        self.reading.devices.iter().any(changing)
+    }
+
+    /// Joining a network is followed closely, and Windows takes its time to list the devices.
+    fn are_devices_due(&self) -> bool {
+        let is_old = || {
+            self.devices_read_at
+                .is_none_or(|at| at.elapsed() >= READ_EVERY)
+        };
+        self.join.is_none() || self.is_linking() || (self.watching.is_some() && is_old())
+    }
+
+    fn read_every(&self) -> Duration {
         if self.join.is_some()
             || self.watching == Some(ConnectionsView::NewDevices)
-            || self.reading.devices.iter().any(changing)
+            || self.is_linking()
         {
             READ_EVERY_WHILE_LINKING
         } else {
@@ -529,7 +544,10 @@ impl<F: Fn()> Worker<F> {
         self.reading.bluetooth_on = radios::is_on(RadioKind::Bluetooth);
         self.reading.wired = Network::current() == Network::Wired;
         self.reading.wifi_name = radios::connected_wifi();
-        self.reading.devices = radios::paired_devices();
+        if self.are_devices_due() {
+            self.reading.devices = radios::paired_devices();
+            self.devices_read_at = Some(Instant::now());
+        }
         self.read_links();
         radios::sort_devices(&mut self.reading.devices);
         self.read_networks();
@@ -775,7 +793,7 @@ fn without_repeated_levels(batch: Vec<Numbered>) -> Vec<Request> {
 mod tests {
     use super::*;
     use crate::radios::DeviceKind;
-    use crate::wifi::tests::network;
+    use crate::wifi::tests::{joining, network};
 
     fn connections(reading: ConnectionsReading) -> (Connections, Receiver<Numbered>) {
         let (requests, inbox) = mpsc::channel();
@@ -829,6 +847,24 @@ mod tests {
             request: Request::Watch(None),
         }]);
         assert_eq!(worker.reading.new_devices, []);
+    }
+
+    #[test]
+    fn joining_a_network_does_not_list_the_devices_over_and_over() {
+        let mut worker = Worker::new(Shared::default(), Incidents::default(), || {});
+        worker.devices_read_at = Some(Instant::now());
+        assert!(worker.are_devices_due());
+        worker.join = Some(JoinAttempt {
+            network: network("Home", 50).id(),
+            joining: joining(),
+            until: Instant::now() + LONGEST_JOIN,
+        });
+        worker.watching = Some(ConnectionsView::Network);
+        assert!(!worker.are_devices_due());
+        worker.devices_read_at = None;
+        assert!(worker.are_devices_due());
+        worker.watching = None;
+        assert!(!worker.are_devices_due());
     }
 
     #[test]
