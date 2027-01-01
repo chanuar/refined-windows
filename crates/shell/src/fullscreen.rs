@@ -49,6 +49,13 @@ pub(crate) fn hides_pills(monitor: Rect) -> bool {
     fullscreen::hides_pills(monitor, foreground(), front_to_back)
 }
 
+/// Whether the user is in a window of that monitor, like a game that covers it.
+pub(crate) fn is_front_window_on(monitor: Rect) -> bool {
+    foreground().is_some_and(|front| {
+        front.window.monitor == monitor && front.window.kind != WindowKind::Desktop
+    })
+}
+
 fn foreground() -> Option<Foreground> {
     // SAFETY: GetForegroundWindow has no preconditions and may return a null handle.
     let window = unsafe { GetForegroundWindow() };

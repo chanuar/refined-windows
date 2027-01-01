@@ -320,6 +320,7 @@ impl State {
         if self.fullscreen {
             self.follow_own_taskbar();
             self.refresh_status();
+            self.refresh_fullscreen();
         } else {
             if self.full_check_due() {
                 self.hide_taskbars_again();
@@ -381,6 +382,7 @@ impl State {
             self.hide_main_preview();
             self.hide_main_bar();
             self.hide_for_fullscreen();
+            self.follow_moving_windows();
             return None;
         }
         if self.out_of_sight(band) {
@@ -571,14 +573,25 @@ impl State {
     }
 
     fn sync_islands(&mut self) {
+        self.follow_moving_windows();
+        self.refresh_merge();
+    }
+
+    /// Windows also runs this hook each time the pointer moves, so there is none while a game is in
+    /// front.
+    fn follow_moving_windows(&mut self) {
         let islands = self.band_window.is_some() && self.presenter.taskbar_islands();
-        if islands && self.islands_hook.is_none() {
+        let in_a_game = self.fullscreen
+            && self
+                .band()
+                .is_some_and(|band| fullscreen::is_front_window_on(band.monitor));
+        if !islands || in_a_game {
+            self.islands_hook = None;
+        } else if self.islands_hook.is_none() {
             self.islands_hook =
                 EventHook::install(EVENT_OBJECT_LOCATIONCHANGE, 0, Some(on_window_moved));
-        } else if !islands {
-            self.islands_hook = None;
+            settle_timer::request(self.control, ISLANDS_TIMER, ISLANDS_PATIENCE);
         }
-        self.refresh_merge();
     }
 
     fn refresh_merge(&mut self) {
@@ -878,6 +891,12 @@ impl State {
             self.relayout();
             self.show_new_cards();
         }
+    }
+
+    fn foreground_changed(&mut self) {
+        self.refresh_fullscreen();
+        self.follow_moving_windows();
+        self.close_panel_left_behind();
     }
 
     fn close_panel_left_behind(&mut self) {
@@ -2268,10 +2287,7 @@ extern "system" fn control_proc(
             LRESULT(0)
         }
         WM_FOREGROUND_CHANGED => {
-            with_state(|state| {
-                state.refresh_fullscreen();
-                state.close_panel_left_behind();
-            });
+            with_state(State::foreground_changed);
             schedule_dock_refresh(hwnd);
             LRESULT(0)
         }
