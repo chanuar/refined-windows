@@ -17,7 +17,7 @@ use crate::claude_folders::{self, Attendants, Job};
 use crate::claude_hook::now_in_milliseconds;
 use crate::claude_hooks;
 use crate::claude_pipe::{Line, pipe_name};
-use crate::claude_tasks::Places;
+use crate::claude_tasks::{Places, Start};
 use crate::claude_terminal;
 use crate::error_log::ErrorLog;
 use crate::kernel::{self, OwnedHandle, ends_within, manual_reset_event, signal, wait_for_any};
@@ -78,7 +78,7 @@ pub(crate) enum Incoming {
     /// The user chose a folder for a new session.
     Chosen {
         folder: String,
-        failure: Option<Failure>,
+        start: Start,
     },
 }
 

@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HSTRING, Result, w};
 
 use crate::claude_link::Incoming;
-use crate::claude_tasks::Places;
+use crate::claude_tasks::{Places, Start};
 use crate::durable_file;
 use crate::own_process;
 use crate::terminal;
@@ -46,7 +46,7 @@ pub(crate) enum Job {
     },
     Choose {
         title: &'static str,
-        failure: Option<Failure>,
+        start: Start,
     },
     Forget,
 }
@@ -127,7 +127,7 @@ pub(crate) fn attend(
                     is_right,
                 });
             }
-            Job::Choose { title, failure } => {
+            Job::Choose { title, start } => {
                 let tell = tell.clone();
                 let _started = thread::Builder::new()
                     .name("claude-folder".to_owned())
@@ -135,7 +135,7 @@ pub(crate) fn attend(
                         let chosen = own_process::answer_of_the_user([CHOOSE_COMMAND, title]);
                         if let Some(folder) = chosen {
                             let folder = folder.trim_end_matches(['\r', '\n']).to_owned();
-                            tell(Incoming::Chosen { folder, failure });
+                            tell(Incoming::Chosen { folder, start });
                         }
                     });
             }
