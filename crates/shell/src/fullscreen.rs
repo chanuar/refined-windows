@@ -1,9 +1,6 @@
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-use windows::Win32::UI::Shell::{
-    ABM_NEW, ABM_REMOVE, APPBARDATA, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
-    SHQueryUserNotificationState,
-};
+use windows::Win32::UI::Shell::{ABM_NEW, ABM_REMOVE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     IsWindowVisible, IsZoomed, WINDOW_LONG_PTR_INDEX, WM_APP, WS_CAPTION, WS_EX_TOPMOST,
@@ -13,6 +10,7 @@ use windows::core::BOOL;
 use refined_windows_core::fullscreen::{self, Foreground, ScreenWindow, WindowKind};
 use refined_windows_core::layout::Rect;
 
+use crate::explorer_answers::Question;
 use crate::win32::{class_of, monitor_rect, rect_from_win32};
 use crate::window_contact::is_app_window;
 
@@ -59,7 +57,7 @@ fn foreground() -> Option<Foreground> {
     }
     Some(Foreground {
         window: describe(window)?,
-        exclusive_fullscreen: exclusive_fullscreen(),
+        exclusive_fullscreen: Question::RunsInExclusiveFullscreen.last_answer(),
     })
 }
 
@@ -122,10 +120,4 @@ fn has_style(window: HWND, index: WINDOW_LONG_PTR_INDEX, flag: u32) -> bool {
     // SAFETY: GetWindowLongPtrW only reads from the window handle.
     let style = unsafe { GetWindowLongPtrW(window, index) };
     u32::try_from(style).is_ok_and(|style| style & flag == flag)
-}
-
-fn exclusive_fullscreen() -> bool {
-    // SAFETY: SHQueryUserNotificationState has no preconditions.
-    unsafe { SHQueryUserNotificationState() }
-        .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
 }

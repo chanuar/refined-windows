@@ -56,14 +56,15 @@ use crate::band_window::BandWindow;
 use crate::card_windows::CardWindows;
 use crate::control::{
     self, WM_ACCESSIBLE_FOCUS, WM_ACCESSIBLE_PRESS, WM_BAND_CLICK, WM_BAND_MENU, WM_CARET_ANSWER,
-    WM_CLOCK_CHANGED, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_FOREGROUND_CHANGED, WM_FRAME,
-    WM_OPEN_SETTINGS, WM_PANEL_CAPTURE_LOST, WM_PANEL_CHARACTER, WM_PANEL_CLICK, WM_PANEL_CLOSE,
-    WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL, WM_PASTED,
-    WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
+    WM_CLOCK_CHANGED, WM_DOCK_CHANGED, WM_EDGE_TOUCHED, WM_EXPLORER_ANSWER, WM_FOREGROUND_CHANGED,
+    WM_FRAME, WM_OPEN_SETTINGS, WM_PANEL_CAPTURE_LOST, WM_PANEL_CHARACTER, WM_PANEL_CLICK,
+    WM_PANEL_CLOSE, WM_PANEL_HOVER, WM_PANEL_KEY, WM_PANEL_MENU, WM_PANEL_PRESS, WM_PANEL_WHEEL,
+    WM_PASTED, WM_PILL_CAPTURE_LOST, WM_PILL_CLICK, WM_PILL_HOVER, WM_PILL_MENU, WM_PILL_MIDDLE,
     WM_PILL_PRESS, WM_PILL_WHEEL, WM_TASKBAR_MOVED, WM_TASKBAR_SHOWN, WM_WINDOW_MOVED,
 };
 use crate::deferred;
 use crate::event_hook::EventHook;
+use crate::explorer_answers;
 use crate::foreground::{give_keyboard_to, program_in_front};
 use crate::frames::Frames;
 use crate::fullscreen::{self, Appbar, WM_APPBAR};
@@ -1085,6 +1086,11 @@ impl State {
         match message {
             WM_FRAME => self.step_preview(),
             WM_CARET_ANSWER => self.caret_answered(),
+            WM_EXPLORER_ANSWER => {
+                self.sync_autohide();
+                self.relayout();
+                self.show_new_cards();
+            }
             _ => self.text_pasted(),
         }
     }
@@ -1797,6 +1803,7 @@ impl Shell {
         let control = create_control_window(instance)?;
         power_events::listen(control);
         control::remember(control);
+        explorer_answers::start(Notifier::new(control));
         // SAFETY: the message name is a static string.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         // SAFETY: the message name is a static string.
@@ -2240,7 +2247,7 @@ extern "system" fn control_proc(
             schedule_relayout(hwnd);
             LRESULT(0)
         }
-        WM_FRAME | WM_PASTED | WM_CARET_ANSWER => {
+        WM_FRAME | WM_PASTED | WM_CARET_ANSWER | WM_EXPLORER_ANSWER => {
             with_state(|state| state.thread_answered(message));
             LRESULT(0)
         }
