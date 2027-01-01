@@ -56,8 +56,9 @@ mod window_contact;
 
 pub use appearance::Material;
 pub use clipboard::{
-    ClipboardContent, ClipboardPicture, ClipboardVersion, changes_clipboard, clipboard_text,
-    history_item_in_clipboard, is_free_to_paste, write_plain_text, write_to_clipboard,
+    ClipboardContent, ClipboardPicture, ClipboardVersion, changes_clipboard, clipboard_frees_up,
+    clipboard_text, history_item_in_clipboard, is_free_to_paste, write_plain_text,
+    write_to_clipboard,
 };
 pub use com_thread::start_com_thread;
 pub use hidden_icons::{hidden_icons_window, veil_hidden_icons};

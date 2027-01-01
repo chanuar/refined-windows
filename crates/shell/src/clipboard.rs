@@ -267,10 +267,18 @@ pub fn changes_clipboard(
     Ok(None)
 }
 
+/// Waits while another program has it, as long as that is worth it. Tells whether it came to be free.
+pub fn clipboard_frees_up(is_worth_it: impl Fn() -> bool, until: Instant) -> bool {
+    stays(is_free, is_worth_it, Duration::ZERO, until)
+}
+
+fn is_free() -> bool {
+    OpenedClipboard::open().is_ok()
+}
+
 /// Other programs look at each thing that is copied, and until they are done nobody can paste it.
 /// It takes them longer with a picture. Tells whether it came to be free with the same in it.
 pub fn is_free_to_paste(version: ClipboardVersion, until: Instant) -> bool {
-    let is_free = || OpenedClipboard::open().is_ok();
     let is_the_same = || ClipboardVersion::current() == version;
     stays(is_free, is_the_same, FREE_FOR, until)
 }

@@ -8,8 +8,9 @@ use refined_windows_core::clipboard::TextKind;
 use refined_windows_core::media::Artwork;
 use refined_windows_core::time::Timestamp;
 use refined_windows_shell::{
-    ClipboardVersion, ReadyToPaste, changes_clipboard, clipboard_text, history_item_in_clipboard,
-    is_free_to_paste, start_com_thread, write_plain_text, write_to_clipboard,
+    ClipboardVersion, ReadyToPaste, changes_clipboard, clipboard_frees_up, clipboard_text,
+    history_item_in_clipboard, is_free_to_paste, start_com_thread, write_plain_text,
+    write_to_clipboard,
 };
 use windows::ApplicationModel::DataTransfer::{
     Clipboard, ClipboardHistoryItem, ClipboardHistoryItemsResultStatus,
@@ -373,6 +374,19 @@ impl Reader {
         })
     }
 
+    /// It waits for other programs before its turn, so it never holds up what is chosen later.
+    fn write<T>(
+        &self,
+        choice: Choice,
+        write: impl FnOnce() -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        if clipboard_frees_up(|| self.choices.is_last(choice), choice.until) {
+            self.choices.write(choice, write)
+        } else {
+            Ok(None)
+        }
+    }
+
     fn put_copy(
         &self,
         choice: Choice,
@@ -380,35 +394,30 @@ impl Reader {
         plain: bool,
     ) -> Result<Option<ClipboardVersion>> {
         copy.written_by(plain, |content| {
-            self.choices
-                .write(choice, || write_to_clipboard(content, choice.until))
+            self.write(choice, || write_to_clipboard(content, choice.until))
         })
     }
 
     fn put_back(&self, choice: Choice, id: &str, plain: bool) -> Result<Option<ClipboardVersion>> {
         let item = self.item(id)?;
         if plain && let Ok(text) = text_in(&item.Content()?) {
-            return self
-                .choices
-                .write(choice, || write_plain_text(&text, choice.until));
+            return self.write(choice, || write_plain_text(&text, choice.until));
         }
         let set = |id: &str, item, longest: Duration| {
             set_as_content(id, item, choice.until.min(Instant::now() + longest))
         };
         let is_there = || history_item_in_clipboard().is_some_and(|there| there == id);
-        let put = self
-            .choices
-            .write(choice, || match ClipboardVersion::of(is_there) {
-                Some(version) => Ok(Some(version)),
-                None => set(id, item, FIRST_TRY),
-            })?;
+        let put = self.write(choice, || match ClipboardVersion::of(is_there) {
+            Some(version) => Ok(Some(version)),
+            None => set(id, item, FIRST_TRY),
+        })?;
         if put.is_some() {
             return Ok(put);
         }
         // Windows does nothing with the last item it put, also when another program has copied
         // something since that the history leaves out.
         let mut others = self.items.iter().filter(|(known, _)| known != id);
-        let set_again = |id: &str, item| self.choices.write(choice, || set(id, item, SECOND_TRY));
+        let set_again = |id: &str, item| self.write(choice, || set(id, item, SECOND_TRY));
         if others.any(|(id, item)| set_again(id, item).is_ok()) {
             let put = set_again(id, item)?;
             if put.is_some() {
