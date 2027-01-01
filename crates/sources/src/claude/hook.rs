@@ -19,7 +19,9 @@ pub const WAITS_FOR_AN_ANSWER: &str = "PermissionRequest";
 
 const QUESTIONS_TOOL: &str = "AskUserQuestion";
 const PLAN_TOOL: &str = "ExitPlanMode";
+/// The desktop app adds to it when it works with another provider.
 const DESKTOP_APP: &str = "claude-desktop";
+const EDITOR_EXTENSION: &str = "claude-vscode";
 const PROGRAMS_WITHOUT_A_PERSON: &str = "sdk";
 const LEAVES_THE_SANDBOX: &str = "dangerouslyDisableSandbox";
 const LONGEST_TEXT: usize = 400;
@@ -223,10 +225,10 @@ pub fn read_message(line: &[u8]) -> Option<(Report, Option<Request>)> {
         "StopFailure" | "Interrupt" => News::Stopped,
         _ => return None,
     };
-    let place = if caller.entrypoint.as_deref() == Some(DESKTOP_APP) {
-        Place::App(caller.app_session)
-    } else {
-        Place::Terminal
+    let place = match caller.entrypoint.as_deref() {
+        Some(name) if name.starts_with(DESKTOP_APP) => Place::App(caller.app_session),
+        Some(EDITOR_EXTENSION) => Place::Editor,
+        _ => Place::Terminal,
     };
     let report = Report {
         session: SessionId::new(input.session_id),
@@ -357,7 +359,9 @@ mod tests {
     fn caller(entrypoint: &str) -> Caller {
         Caller {
             entrypoint: Some(entrypoint.to_owned()),
-            app_session: (entrypoint == DESKTOP_APP).then(|| "local_1".to_owned()),
+            app_session: entrypoint
+                .starts_with(DESKTOP_APP)
+                .then(|| "local_1".to_owned()),
             process: Some(42),
             at_milliseconds: 5_500,
         }
@@ -403,10 +407,25 @@ mod tests {
 
     #[test]
     fn a_session_of_the_desktop_app_brings_its_name_there() {
+        for program in [DESKTOP_APP, "claude-desktop-3p"] {
+            assert_eq!(
+                place_told_by(program),
+                Place::App(Some("local_1".to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_of_an_editor_is_not_in_a_terminal() {
+        assert_eq!(place_told_by(EDITOR_EXTENSION), Place::Editor);
+        assert_eq!(place_told_by("cli"), Place::Terminal);
+    }
+
+    fn place_told_by(program: &str) -> Place {
         let input = event("SessionStart", &json!({})).to_string();
-        let call = HookCall::read(input.as_bytes(), caller(DESKTOP_APP)).expect("followed");
+        let call = HookCall::read(input.as_bytes(), caller(program)).expect("followed");
         let (report, _) = read_message(&call.message().expect("written")).expect("read");
-        assert_eq!(report.place, Place::App(Some("local_1".to_owned())));
+        report.place
     }
 
     #[test]

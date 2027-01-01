@@ -124,6 +124,7 @@ pub(crate) fn place(place: &Place, worked: Option<Duration>) -> String {
     let place = match place {
         Place::Terminal => "Terminal",
         Place::App(_) => "App",
+        Place::Editor => "Editor",
     };
     match worked.map(|worked| worked.as_secs() / 60) {
         None | Some(0) => place.to_owned(),

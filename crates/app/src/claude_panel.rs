@@ -197,7 +197,7 @@ impl ClaudeList<'_> {
             self.draw_end(column, session, (area, cross));
         }
         let closes = match session.place {
-            Place::App(_) => stage
+            Place::App(_) | Place::Editor => stage
                 .locale
                 .pick("Quitar de la barra", "Remove from the bar"),
             Place::Terminal => stage.locale.pick("Cerrar la sesión", "Close the session"),

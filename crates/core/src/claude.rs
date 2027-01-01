@@ -23,6 +23,8 @@ pub enum Place {
     Terminal,
     /// With the name the desktop app gives to the session, when it tells it.
     App(Option<String>),
+    /// In the extension of VS Code or of an editor made from it.
+    Editor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
