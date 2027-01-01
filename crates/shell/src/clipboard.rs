@@ -242,16 +242,18 @@ fn device_independent(picture: &ClipboardPicture<'_>) -> Vec<u8> {
 }
 
 /// Runs something that asks Windows to change the clipboard, which it does a little later. Nothing
-/// when it did not come to hold what was wanted.
+/// when it did not come to hold what was wanted. It does not ask when it is too late.
 pub fn changes_clipboard(
     ask: impl FnOnce() -> Result<()>,
     holds_it: impl Fn() -> bool,
-    longest: Duration,
+    until: Instant,
 ) -> Result<Option<ClipboardVersion>> {
     let mut seen = ClipboardVersion::current();
+    if Instant::now() >= until {
+        return Ok(None);
+    }
     ask()?;
-    let started = Instant::now();
-    while started.elapsed() < longest {
+    while Instant::now() < until {
         let current = ClipboardVersion::current();
         if current != seen {
             let held = ClipboardVersion::of(&holds_it);
@@ -342,6 +344,22 @@ mod tests {
         assert!(!stays(|| false, || true, while_long, soon));
         assert!(!stays(|| true, || false, while_long, far));
         assert!(Instant::now() < far);
+    }
+
+    #[test]
+    fn nothing_is_asked_once_it_is_too_late() {
+        let asked = Cell::new(0);
+        let ask = || {
+            asked.set(asked.get() + 1);
+            Ok(())
+        };
+        let late = changes_clipboard(ask, || true, Instant::now());
+        assert!(late.is_ok_and(|version| version.is_none()));
+        assert_eq!(asked.get(), 0);
+        let soon = Instant::now() + BETWEEN_LOOKS * 3;
+        assert!(changes_clipboard(ask, || false, soon).is_ok_and(|version| version.is_none()));
+        assert!(Instant::now() >= soon);
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]
