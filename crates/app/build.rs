@@ -6,6 +6,33 @@ use std::process::Command;
 
 const ICON: &str = "assets/app.ico";
 const PRODUCT: &str = "Refined Windows";
+/// Claude Code starts the app at every tool to run its hook, which uses none of these. Windows loads
+/// them the first time something calls them, so the hook takes a fifth of the processor time.
+const LOADED_WHEN_USED: [&str; 23] = [
+    "advapi32.dll",
+    "api-ms-win-core-winrt-l1-1-0.dll",
+    "api-ms-win-shcore-scaling-l1-1-1.dll",
+    "combase.dll",
+    "coremessaging.dll",
+    "d2d1.dll",
+    "d3d11.dll",
+    "dwmapi.dll",
+    "dwrite.dll",
+    "dxva2.dll",
+    "gdi32.dll",
+    "iphlpapi.dll",
+    "ole32.dll",
+    "oleacc.dll",
+    "oleaut32.dll",
+    "powrprof.dll",
+    "propsys.dll",
+    "shell32.dll",
+    "uiautomationcore.dll",
+    "user32.dll",
+    "version.dll",
+    "winhttp.dll",
+    "wlanapi.dll",
+];
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
@@ -13,6 +40,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     if env::var("CARGO_CFG_TARGET_ENV")? != "msvc" {
         return Ok(());
     }
+    for library in LOADED_WHEN_USED {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}");
+    }
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
     let Some(compiler) = resource_compiler() else {
         println!("cargo:warning=rc.exe was not found; the executable gets no icon or version info");
         return Ok(());
