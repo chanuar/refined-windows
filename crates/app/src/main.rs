@@ -105,6 +105,7 @@ mod toast;
 mod tray_items;
 mod tray_registry;
 mod tray_scenes;
+mod unfinished;
 mod unread_badges;
 mod usage_alerts;
 mod versioned_apps;
@@ -142,12 +143,14 @@ use crate::sound::SoundMixer;
 use crate::start_loader::StartLoader;
 use crate::taskbar_guard::TaskbarGuard;
 use crate::taskbar_reader::TaskbarReader;
+use crate::unfinished::Unfinished;
 use crate::usage_alerts::AlertSender;
 use crate::view::{AppPresenter, PILL_PRIORITIES};
 
 const SOLID_PILLS_VARIABLE: &str = "REFINED_WINDOWS_SOLID_PILLS";
 const TIMINGS_VARIABLE: &str = "REFINED_WINDOWS_TIMINGS";
 const TIMINGS_FILE: &str = "timings.log";
+const CLEANUP_WAIT: Duration = Duration::from_secs(2);
 const OTHER_INSTANCE_WAIT: Duration = Duration::from_secs(4);
 const OTHER_INSTANCE_RETRY: Duration = Duration::from_millis(100);
 
@@ -265,6 +268,13 @@ fn starts_media(
     }
 }
 
+fn starts_sound(
+    log: ErrorLog,
+    wake: impl Fn() + Clone + Send + Sync + 'static,
+) -> impl Fn() -> Option<SoundMixer> {
+    move || SoundMixer::start(Incidents::new(log.clone()), wake.clone())
+}
+
 fn starts_connections(
     log: ErrorLog,
     wake: impl Fn() + Clone + Send + Sync + 'static,
@@ -282,12 +292,27 @@ fn starts_taskbar_reader(
 fn follows_claude(
     log: ErrorLog,
     folders: PathBuf,
+    unfinished: Unfinished,
     wake: impl Fn() + Clone + Send + Sync + 'static,
 ) -> (impl Fn() -> Option<ClaudeLink>, impl Fn()) {
-    let log_of_hooks = log.clone();
+    let (log_of_hooks, taking_out) = (log.clone(), unfinished.clone());
     (
-        move || ClaudeLink::start(log.clone(), folders.clone(), wake.clone()),
-        move || claude_hooks::apply_aside(false, log_of_hooks.clone(), |_| ()),
+        move || {
+            ClaudeLink::start(
+                log.clone(),
+                folders.clone(),
+                unfinished.clone(),
+                wake.clone(),
+            )
+        },
+        move || {
+            claude_hooks::apply_aside(
+                false,
+                log_of_hooks.clone(),
+                Some(taking_out.clone()),
+                |_| (),
+            );
+        },
     )
 }
 
@@ -324,6 +349,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     })?;
     let saver = store.sender().ok_or("the settings store has no sender")?;
     let hotkeys = Shortcut::ALL.map(|shortcut| (shortcut, settings.hotkey(shortcut)));
+    let claude_folders = folder.join(claude_folders::FILE_NAME);
     let alerts_path = folder.join(usage_alerts::FILE_NAME);
     let timings_path = std::env::var_os(TIMINGS_VARIABLE).map(|_| folder.join(TIMINGS_FILE));
     let start_media = starts_media(log.clone(), wakes(&wake_when_ready));
@@ -331,20 +357,18 @@ fn start() -> Result<(), Box<dyn Error>> {
     let start_notifications = starts(wakes(&wake_when_ready), NotificationWatcher::start);
     let start_do_not_disturb = starts(wakes(&wake_when_ready), DoNotDisturb::start);
     let start_taskbar_reader = starts_taskbar_reader(log.clone(), redraws_dock(&wake_when_ready));
-    let start_sound = {
-        let wake = wakes(&wake_when_ready);
-        let log = log.clone();
-        move || SoundMixer::start(Incidents::new(log.clone()), wake.clone())
-    };
+    let start_sound = starts_sound(log.clone(), wakes(&wake_when_ready));
     let start_connections = starts_connections(log.clone(), wakes(&wake_when_ready));
     let start_loader = {
         let wake = wakes(&wake_when_ready);
         let log = log.clone();
         move || StartLoader::start(&log, wake.clone())
     };
+    let (unfinished, all_finished) = Unfinished::new();
     let (start_claude, take_claude_hooks_out) = follows_claude(
         log.clone(),
-        folder.join(claude_folders::FILE_NAME),
+        claude_folders,
+        unfinished,
         wakes(&wake_when_ready),
     );
     let start_clipboard = starts_clipboard(log.clone(), wakes(&wake_when_ready));
@@ -389,6 +413,7 @@ fn start() -> Result<(), Box<dyn Error>> {
     drop(shell);
     drop(store);
     data.stop();
+    all_finished.wait(CLEANUP_WAIT);
     Ok(result?)
 }
 
