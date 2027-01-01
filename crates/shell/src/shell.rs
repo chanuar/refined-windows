@@ -1714,11 +1714,8 @@ impl State {
         self.owner = None;
         self.look = None;
         self.own_taskbar = own_taskbar;
-        let pill_owner = if own_taskbar {
-            self.take_over(taskbar)
-        } else {
-            taskbar
-        };
+        let own_band = own_taskbar.then(|| self.create_band().ok()).flatten();
+        let pill_owner = own_band.unwrap_or(taskbar);
         let flat = self.band_window.is_some() && self.band_mode.merged();
         let created: Result<Vec<_>> = self
             .views
@@ -1734,43 +1731,46 @@ impl State {
                 });
                 pill.set_view(view.as_ref());
             }
+            if own_band.is_some() {
+                self.take_over(taskbar);
+            }
             self.pills = pills;
             self.owner = Some(taskbar);
+        } else {
+            self.status = None;
+            self.dock = None;
+            self.band_window = None;
         }
         self.sync_autohide();
         open
     }
 
-    fn take_over(&mut self, taskbar: HWND) -> HWND {
-        let Ok(mut band_window) = BandWindow::create(self.instance, &self.glass) else {
-            return taskbar;
-        };
+    /// Everything the user needs in the bar, or nothing: then the Windows taskbar stays.
+    fn create_band(&mut self) -> Result<HWND> {
+        let mut band_window = BandWindow::create(self.instance, &self.glass)?;
         let pill_owner = band_window.hwnd();
+        let create = || PillWindow::create(self.instance, pill_owner, &self.glass, Kind::Group);
+        let (mut dock, mut status) = (create()?, create()?);
         self.band_mode = BandMode::from_merged(self.wants_merged());
         band_window.fade(self.band_mode.merged(), false);
         self.band_window = Some(band_window);
+        let _shaped = dock.set_shape(self.band_shape());
+        let _shaped = status.set_shape(self.band_shape());
+        self.dock = Some(dock);
+        self.status = Some(status);
+        self.preview = PreviewWindow::create(self.instance, pill_owner, &self.glass).ok();
+        Ok(pill_owner)
+    }
+
+    fn take_over(&mut self, taskbar: HWND) {
         mark_taskbar_replaced(self.control, true);
         let hidden = HiddenTaskbar::hide(taskbar);
         self.taskbar_show_hook =
             EventHook::install(EVENT_OBJECT_SHOW, hidden.process(), Some(on_window_shown));
         self.hidden_taskbar = Some(hidden);
-        if let Ok(mut dock) =
-            PillWindow::create(self.instance, pill_owner, &self.glass, Kind::Group)
-        {
-            let _shaped = dock.set_shape(self.band_shape());
-            self.dock = Some(dock);
-        }
-        if let Ok(mut status) =
-            PillWindow::create(self.instance, pill_owner, &self.glass, Kind::Group)
-        {
-            let _shaped = status.set_shape(self.band_shape());
-            self.status = Some(status);
-        }
-        self.preview = PreviewWindow::create(self.instance, pill_owner, &self.glass).ok();
         self.watch_windows();
         self.refresh_dock();
         self.refresh_status();
-        pill_owner
     }
 
     fn watch_windows(&mut self) {
