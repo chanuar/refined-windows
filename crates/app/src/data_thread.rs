@@ -229,6 +229,7 @@ impl Demand {
             github: self.wants_github(),
             gitlab: self.wants_gitlab(),
             gitlab_panel: self.gitlab_panel_open.load(Ordering::Relaxed),
+            limits_panel: self.is_limits_panel_open(),
             updates: self.wants_updates(),
             main_bar: self.is_main_bar_seen(),
         }
@@ -269,6 +270,7 @@ struct Seen {
     github: bool,
     gitlab: bool,
     gitlab_panel: bool,
+    limits_panel: bool,
     updates: bool,
     main_bar: bool,
 }
@@ -686,7 +688,7 @@ impl Worker {
         let before = std::mem::replace(&mut self.seen, seen);
         if seen.limits && !before.limits {
             for job in [Job::Codex, Job::Claude, Job::ClaudeUsage] {
-                self.scheduler.run_soon(job, now);
+                self.run_soon_unless_held(job, now);
             }
         }
         let github_waited = seen.main_bar && self.github_waits_for_bar;
@@ -712,7 +714,7 @@ impl Worker {
             self.sessions = None;
             self.session_read_at = None;
         }
-        self.limits_panel_changed();
+        self.limits_panel_changed(seen.limits_panel && !before.limits_panel);
         if seen.main_bar && !before.main_bar {
             self.catch_up_with_limits(now);
         }
@@ -721,22 +723,34 @@ impl Worker {
     fn catch_up_with_limits(&mut self, now: Timestamp) {
         let codex_every = self.codex_every(self.is_codex_high(now));
         let codex = self.cache.codex.as_ref();
-        if codex.is_some_and(|cached| cached.age(now) >= codex_every)
-            && !self.scheduler.is_held(Job::Codex, now)
-        {
-            self.scheduler.run_soon(Job::Codex, now);
+        if codex.is_some_and(|cached| cached.age(now) >= codex_every) {
+            self.run_soon_unless_held(Job::Codex, now);
         }
         let claude_every = self.claude_usage_every();
         if self
             .claude_usage_read_at
             .is_some_and(|read_at| now.elapsed_since(read_at) >= claude_every)
-            && !self.scheduler.is_held(Job::ClaudeUsage, now)
         {
-            self.scheduler.run_soon(Job::ClaudeUsage, now);
+            self.run_soon_unless_held(Job::ClaudeUsage, now);
         }
     }
 
-    fn limits_panel_changed(&mut self) {
+    fn run_soon_unless_held(&mut self, job: Job, now: Timestamp) {
+        if !self.scheduler.is_held(job, now) {
+            self.scheduler.run_soon(job, now);
+        }
+    }
+
+    /// Only the user opening the panel looks again for a program that was missing.
+    fn refresh_for_the_panel(&mut self, job: Job, has_just_opened: bool, now: Timestamp) {
+        if has_just_opened {
+            self.scheduler.run_soon(job, now);
+        } else {
+            self.run_soon_unless_held(job, now);
+        }
+    }
+
+    fn limits_panel_changed(&mut self, has_just_opened: bool) {
         let now = SystemClock.now();
         let every = self.codex_every(self.is_codex_high(now));
         self.scheduler.set_interval(Job::Codex, every, now);
@@ -746,19 +760,19 @@ impl Worker {
             .as_ref()
             .is_none_or(|cached| cached.age(now) >= CODEX_EVERY_WHEN_HIGH);
         if self.demand.is_limits_panel_open() && older_than_a_refresh {
-            self.scheduler.run_soon(Job::Codex, now);
+            self.refresh_for_the_panel(Job::Codex, has_just_opened, now);
         }
-        self.claude_usage_panel_changed(now);
+        self.claude_usage_panel_changed(has_just_opened, now);
     }
 
-    fn claude_usage_panel_changed(&mut self, now: Timestamp) {
+    fn claude_usage_panel_changed(&mut self, has_just_opened: bool, now: Timestamp) {
         self.scheduler
             .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
         let older_than_a_refresh = self
             .claude_usage_read_at
             .is_none_or(|read_at| now.elapsed_since(read_at) >= CLAUDE_USAGE_EVERY_WITH_PANEL);
         if self.demand.is_limits_panel_open() && older_than_a_refresh {
-            self.scheduler.run_soon(Job::ClaudeUsage, now);
+            self.refresh_for_the_panel(Job::ClaudeUsage, has_just_opened, now);
         }
     }
 
@@ -1329,6 +1343,36 @@ mod tests {
         demand.ask_for_release();
         assert!(demand.take_release_request());
         assert!(!demand.take_release_request());
+    }
+
+    #[test]
+    fn only_opening_the_panel_looks_again_for_a_missing_program() {
+        let (mut worker, _inbox) = worker("missing-program", &Cache::default());
+        worker.scheduler = Scheduler::default();
+        let now = SystemClock.now();
+        let jobs = [Job::Codex, Job::ClaudeUsage];
+        for job in jobs {
+            worker.scheduler.add(job, CODEX_EVERY, now);
+        }
+        let mut asks_after = |change: &dyn Fn(&Demand)| {
+            let now = SystemClock.now();
+            for job in jobs {
+                worker.scheduler.hold(job, MISSING_TOOL_EVERY, now);
+            }
+            change(&worker.demand);
+            worker.demand_changed();
+            worker.scheduler.take_due(SystemClock.now())
+        };
+        assert_eq!(
+            asks_after(&|demand| demand.set_limits_panel_open(true)),
+            jobs
+        );
+        for is_shown in [false, true] {
+            assert_eq!(asks_after(&|demand| demand.set_main_bar_seen(is_shown)), []);
+            let show = |demand: &Demand| demand.set_shown(is_shown, true, true);
+            assert_eq!(asks_after(&show), []);
+        }
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
     }
 
     #[test]
