@@ -1140,6 +1140,9 @@ impl State {
     }
 
     fn perform(&mut self, action: &Action) {
+        if !action.is_field() {
+            self.forget_pasted_text();
+        }
         match action {
             Action::OpenUrl(url) => {
                 self.close_panel();
@@ -1527,6 +1530,7 @@ impl State {
 
     fn close_panel(&mut self) {
         self.stop_recording();
+        self.forget_pasted_text();
         if let Some(panel) = self.panel.take() {
             self.presenter.panel_closed();
             self.presenter.sound_panel_shown(false);
