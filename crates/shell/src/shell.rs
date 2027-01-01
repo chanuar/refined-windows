@@ -128,6 +128,9 @@ const REEL_TIMER: usize = 22;
 const CARD_TURN_TIMER: usize = 23;
 const CARD_LEAVES_TIMER: usize = 24;
 const FIGURE_LANDS_TIMER: usize = 25;
+const AFTER_FULLSCREEN_TIMER: usize = 26;
+/// By then Windows has put another window in front.
+const AFTER_FULLSCREEN_MS: u32 = 300;
 const PANEL_TURN_MS: u32 = 260;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -372,7 +375,11 @@ impl State {
         } else {
             band
         };
+        let was_fullscreen = self.fullscreen;
         self.fullscreen = fullscreen::hides_pills(band.monitor);
+        if was_fullscreen && !self.fullscreen {
+            self.schedule(AFTER_FULLSCREEN_TIMER, AFTER_FULLSCREEN_MS);
+        }
         self.refresh_look();
         self.lay_out_secondaries();
         if self.fullscreen {
@@ -2096,6 +2103,10 @@ fn timer_fired(control: HWND, timer: usize) {
         CARD_TURN_TIMER => with_state(State::settle_request_card),
         CARD_LEAVES_TIMER => with_state(State::request_card_left),
         FIGURE_LANDS_TIMER => with_state(State::land_figure),
+        AFTER_FULLSCREEN_TIMER => with_state(|state| {
+            state.cancel(AFTER_FULLSCREEN_TIMER);
+            state.wake();
+        }),
         _ => {}
     }
 }

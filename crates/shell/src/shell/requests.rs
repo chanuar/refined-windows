@@ -69,8 +69,8 @@ impl State {
     }
 
     /// The folder that was known for a failure turned out to be another one. With a fullscreen
-    /// window the question waits for the tick after the user leaves it, because while Windows still
-    /// changes the window in front the panel would close.
+    /// window the question waits until a moment after the user leaves it, because while Windows
+    /// still changes the window in front the panel would close.
     pub(super) fn ask_for_a_folder(&mut self) {
         if self.fullscreen {
             return;
