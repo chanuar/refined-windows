@@ -1445,6 +1445,11 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.claude.is_about_a_task().then_some(CLAUDE_PILL)
     }
 
+    fn take_claude_question(&mut self) -> Option<usize> {
+        let asks = self.claude.take_question_about_a_folder();
+        self.claude_task_pill().filter(|_| asks)
+    }
+
     fn uses_shortcut(&self, shortcut: Shortcut) -> bool {
         shortcut != Shortcut::ClaudeTask || self.settings.claude.is_on
     }

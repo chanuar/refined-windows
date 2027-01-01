@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use refined_windows_core::claude_tasks::Failure;
-use refined_windows_sources::find_clones;
+use refined_windows_sources::{find_clones, is_clone_of};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
@@ -36,6 +36,13 @@ pub(crate) enum Job {
         folders: Vec<String>,
         /// The ones the user chose for some repository, which may be gone.
         chosen: Vec<String>,
+    },
+    /// Whether the folder that is known for a failure still is the one of its repository.
+    Check {
+        failure: Failure,
+        folder: String,
+        /// The user said so, and then it only has to be there.
+        is_chosen: bool,
     },
     Choose {
         title: &'static str,
@@ -102,6 +109,24 @@ pub(crate) fn attend(
                 asked: repositories,
                 gone: missing(chosen),
             }),
+            Job::Check {
+                failure,
+                folder,
+                is_chosen,
+            } => {
+                let path = Path::new(&folder);
+                let is_right = if is_chosen {
+                    path.is_dir()
+                } else {
+                    let address = failure.address();
+                    address.is_some_and(|address| is_clone_of(path, &address))
+                };
+                tell(Incoming::Checked {
+                    failure,
+                    folder,
+                    is_right,
+                });
+            }
             Job::Choose { title, failure } => {
                 let tell = tell.clone();
                 let _started = thread::Builder::new()
@@ -222,6 +247,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::claude_tasks::tests::failure;
 
     #[test]
     fn the_folders_come_back_until_they_are_forgotten() {
@@ -306,6 +332,43 @@ mod tests {
         let kept = fs::read(&file).expect("kept");
         fs::remove_file(&file).expect("cleanup");
         assert_eq!(kept, serde_json::to_vec(&last).expect("text"));
+    }
+
+    #[test]
+    fn a_folder_is_checked_as_the_user_or_the_bar_knew_it() {
+        let root =
+            std::env::temp_dir().join(format!("refined-windows-check-{}", std::process::id()));
+        fs::create_dir_all(root.join(".git")).expect("a folder");
+        let config = "[remote \"origin\"]\n\turl = https://github.com/ana/other.git\n";
+        fs::write(root.join(".git").join("config"), config).expect("a file");
+        let (sender, receiver) = mpsc::channel();
+        let here = root.to_string_lossy().into_owned();
+        let gone = root.join("gone").to_string_lossy().into_owned();
+        for (folder, is_chosen) in [(&here, true), (&here, false), (&gone, true), (&gone, false)] {
+            let check = Job::Check {
+                failure: failure(),
+                folder: folder.clone(),
+                is_chosen,
+            };
+            sender.send(check).expect("it waits");
+        }
+        drop(sender);
+        let (told, heard) = mpsc::channel();
+        attend(
+            Path::new(r"C:\refined-windows\none.json"),
+            &receiver,
+            || false,
+            move |incoming| told.send(incoming).expect("heard"),
+        );
+        fs::remove_dir_all(&root).expect("cleanup");
+        let answers: Vec<bool> = heard
+            .iter()
+            .filter_map(|incoming| match incoming {
+                Incoming::Checked { is_right, .. } => Some(is_right),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [true, false, false, false]);
     }
 
     #[test]

@@ -69,6 +69,12 @@ pub(crate) enum Incoming {
         /// Folders the user had chosen.
         gone: Vec<String>,
     },
+    /// Whether the folder known for a failure is still the right one.
+    Checked {
+        failure: Failure,
+        folder: String,
+        is_right: bool,
+    },
     /// The user chose a folder for a new session.
     Chosen {
         folder: String,

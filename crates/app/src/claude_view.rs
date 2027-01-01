@@ -115,6 +115,10 @@ pub(crate) struct ClaudeState {
     tasks: Tasks,
     /// The link of a new session, for who can open it.
     pub(crate) starts: Option<String>,
+    /// The failure whose folder is being checked, until the user does something else.
+    checking: Option<Failure>,
+    /// The user has to be asked for a folder, and the panel is not open.
+    asks_for_a_folder: bool,
     closing: Option<SessionId>,
     notice: Option<Notice>,
     open_panel: OpenPanel,
@@ -303,10 +307,53 @@ impl ClaudeState {
                 self.tasks.found_clones(&asked, found, &gone);
                 self.offer_the_clone_first();
             }
+            Incoming::Checked {
+                failure,
+                folder,
+                is_right,
+            } => {
+                if self
+                    .checking
+                    .take_if(|checked| *checked == failure)
+                    .is_none()
+                {
+                    return;
+                }
+                if !is_right {
+                    self.tasks.forget_folder(&failure, &folder);
+                }
+                // A search that ended meanwhile may know better.
+                if self.tasks.clone_of(&failure).as_deref() == Some(&folder) {
+                    self.start(&folder, Some(&failure), settings, locale);
+                } else {
+                    self.fix(&failure);
+                    self.asks_for_a_folder = self.checking.is_none();
+                }
+            }
             Incoming::Chosen { folder, failure } => {
                 self.start(&folder, failure.as_ref(), settings, locale);
             }
         }
+    }
+
+    /// Opening the wrong repository would be worse than asking, so its folder is looked at first.
+    fn fix(&mut self, failure: &Failure) {
+        if let Some((folder, is_chosen)) = self.tasks.known_folder(failure) {
+            self.checking = Some(failure.clone());
+            self.ask(Job::Check {
+                failure: failure.clone(),
+                folder,
+                is_chosen,
+            });
+        } else {
+            self.view = View::AskFolder(failure.clone());
+            self.ask(Job::Survey(self.tasks.folders.all().to_vec()));
+            self.find_clones(failure.address().into_iter().collect());
+        }
+    }
+
+    pub(crate) fn take_question_about_a_folder(&mut self) -> bool {
+        std::mem::take(&mut self.asks_for_a_folder)
     }
 
     /// It was found while the user was asked for it.
@@ -528,6 +575,7 @@ impl ClaudeState {
     }
 
     fn run_task(&mut self, command: &ClaudeCommand, settings: &ClaudeSettings, locale: Locale) {
+        self.checking = None;
         match command {
             ClaudeCommand::ShowNewTask => {
                 self.view = View::NewTask;
@@ -543,15 +591,7 @@ impl ClaudeState {
                 self.start(folder, failure.as_ref(), settings, locale);
             }
             ClaudeCommand::ChooseFolder(failure) => self.choose_folder(failure.clone(), locale),
-            ClaudeCommand::Fix(failure) => {
-                if let Some(folder) = self.tasks.clone_of(failure) {
-                    self.start(&folder, Some(failure), settings, locale);
-                } else {
-                    self.view = View::AskFolder(failure.clone());
-                    self.ask(Job::Survey(self.tasks.folders.all().to_vec()));
-                    self.find_clones(failure.address().into_iter().collect());
-                }
-            }
+            ClaudeCommand::Fix(failure) => self.fix(failure),
             _ => {}
         }
     }
@@ -644,6 +684,7 @@ impl ClaudeState {
             OpenPanel::Another
         };
         self.notice = None;
+        self.checking = None;
         if is_ours {
             self.sessions.requests.hide();
         }
@@ -653,6 +694,7 @@ impl ClaudeState {
         self.open_panel = OpenPanel::None;
         self.view = View::List;
         self.closing = None;
+        self.checking = None;
         self.list = ListLayout::default();
     }
 }
@@ -777,6 +819,25 @@ pub(crate) mod tests {
             };
             self.state.hear(asked, &self.settings, self.now, SPANISH);
             heard
+        }
+
+        fn checked(&mut self, folder: &str, is_right: bool) {
+            let checked = Incoming::Checked {
+                failure: failure(),
+                folder: folder.to_owned(),
+                is_right,
+            };
+            self.state.hear(checked, &self.settings, self.now, SPANISH);
+        }
+
+        fn found(&mut self, folder: &str) {
+            let repository = failure().address().expect("a page");
+            let found = Incoming::Clones {
+                asked: vec![repository.clone()],
+                found: [(repository, folder.to_owned())].into(),
+                gone: Vec::new(),
+            };
+            self.state.hear(found, &self.settings, self.now, SPANISH);
         }
 
         fn does(&mut self, command: &ClaudeCommand) -> bool {
@@ -1061,8 +1122,58 @@ pub(crate) mod tests {
         let first = bar.state.starts.take().expect("a link");
         bar.state.panel_closed();
         bar.does(&fix);
+        assert_eq!(bar.state.starts, None, "its folder is looked at first");
+        bar.checked(r"C:\code\shop", true);
         assert_eq!(bar.state.starts, Some(first));
         assert!(bar.state.view == View::List);
+    }
+
+    #[test]
+    fn a_clone_that_has_changed_is_not_opened() {
+        let mut bar = Bar::new();
+        let fix = ClaudeCommand::Fix(failure());
+        bar.found(r"C:\code\shop");
+        bar.does(&fix);
+        bar.checked(r"C:\code\shop", false);
+        assert_eq!(bar.state.starts, None);
+        assert!(bar.state.view == View::AskFolder(failure()));
+        assert!(bar.state.take_question_about_a_folder());
+        assert!(!bar.state.take_question_about_a_folder());
+    }
+
+    #[test]
+    fn a_clone_found_while_another_was_checked_is_checked_too() {
+        let mut bar = Bar::new();
+        bar.found(r"C:\code\shop");
+        bar.does(&ClaudeCommand::Fix(failure()));
+        bar.found(r"C:\new\shop");
+        bar.checked(r"C:\code\shop", true);
+        assert_eq!(bar.state.starts, None);
+        assert!(!bar.state.take_question_about_a_folder());
+        bar.checked(r"C:\new\shop", true);
+        let link = bar.state.starts.take().expect("a link");
+        assert!(link.contains("new%5Cshop"));
+    }
+
+    #[test]
+    fn a_fix_that_the_user_leaves_opens_nothing_later() {
+        let leaves: [fn(&mut Bar); 3] = [
+            |bar| bar.state.panel_opened(false),
+            |bar| bar.state.panel_closed(),
+            |bar| {
+                bar.does(&ClaudeCommand::ShowNewTask);
+            },
+        ];
+        for leave in leaves {
+            let mut bar = Bar::new();
+            bar.found(r"C:\code\shop");
+            bar.does(&ClaudeCommand::Fix(failure()));
+            leave(&mut bar);
+            bar.checked(r"C:\code\shop", true);
+            bar.checked(r"C:\code\shop", false);
+            assert_eq!(bar.state.starts, None);
+            assert!(!bar.state.take_question_about_a_folder());
+        }
     }
 
     #[test]

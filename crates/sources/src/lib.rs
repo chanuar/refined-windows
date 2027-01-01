@@ -13,5 +13,5 @@ mod unreadable;
 
 #[cfg(windows)]
 pub use child::{ProcessTree, end_children_with, stop_children};
-pub use clones::find_clones;
+pub use clones::{find_clones, is_clone_of};
 pub use unreadable::why_unreadable;

@@ -60,6 +60,13 @@ pub fn find_clones(
         .collect()
 }
 
+/// Whether the folder still has that repository.
+pub fn is_clone_of(folder: &Path, repository: &str) -> bool {
+    fs::read_to_string(folder.join(".git").join("config")).is_ok_and(|config| {
+        remotes(&config).any(|(site, path)| likeness(repository, &site, path) != Likeness::Another)
+    })
+}
+
 /// A folder can be written in more than one way, with other capitals or through a link.
 fn is_same_folder(one: &Path, other: &Path) -> bool {
     one == other
