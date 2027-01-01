@@ -213,12 +213,20 @@ impl ClipboardPanelState {
         if let CopiedContent::Picture(picture) = &mut pin.item.content {
             *picture = kept.thumbnail;
         }
-        let kept: Vec<usize> = self
-            .pins
-            .iter()
-            .map(|pin| pin.copy.as_ref().map_or(0, |copy| copy.bytes()))
-            .collect();
-        self.pins.truncate(that_fit(&kept, MOST_PINNED_BYTES));
+        self.let_the_oldest_go();
+    }
+
+    /// One that is still being read takes no place yet, because it may not come to stay.
+    fn let_the_oldest_go(&mut self) {
+        let (mut count, mut bytes) = (0, 0);
+        self.pins.retain(|pin| {
+            let Some(copy) = &pin.copy else {
+                return true;
+            };
+            count += 1;
+            bytes += copy.bytes();
+            count <= MOST_PINS && bytes <= MOST_PINNED_BYTES
+        });
     }
 
     /// The panel can close before an item is read.
@@ -389,7 +397,6 @@ impl ClipboardPanelState {
             return;
         };
         self.pins.insert(0, Pin { item, copy: None });
-        self.pins.truncate(MOST_PINS);
         self.request(ClipboardRequest::Keep(id.to_owned()));
     }
 
@@ -422,16 +429,6 @@ impl ClipboardPanelState {
             at,
         });
     }
-}
-
-/// How many of the newest pins fit.
-fn that_fit(sizes: &[usize], most: usize) -> usize {
-    let mut taken = 0;
-    let fits = |size: &&usize| {
-        taken += **size;
-        taken <= most
-    };
-    sizes.iter().take_while(fits).count()
 }
 
 #[cfg(test)]
@@ -477,9 +474,13 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn keep(state: &mut ClipboardPanelState, id: &str) {
+        keep_text(state, id, id);
+    }
+
+    fn keep_text(state: &mut ClipboardPanelState, id: &str, text: &str) {
         state.run(&ClipboardCommand::TogglePin(id.to_owned()));
         let kept = Kept {
-            copy: Arc::new(KeptCopy::of_text(id)),
+            copy: Arc::new(KeptCopy::of_text(text)),
             thumbnail: None,
         };
         state.accept(ClipboardAnswer::Kept(id.to_owned(), Some(kept)));
@@ -640,19 +641,24 @@ pub(crate) mod tests {
     fn a_pin_that_takes_too_much_does_not_push_out_the_others() {
         let mut state = copied(3);
         keep(&mut state, "item 0");
-        state.run(&ClipboardCommand::TogglePin("item 1".to_owned()));
-        let kept = Kept {
-            copy: Arc::new(KeptCopy::of_text(&"a".repeat(MOST_PINNED_BYTES + 1))),
-            thumbnail: None,
-        };
-        state.accept(ClipboardAnswer::Kept("item 1".to_owned(), Some(kept)));
+        let too_much = "a".repeat(MOST_PINNED_BYTES + 1);
+        keep_text(&mut state, "item 1", &too_much);
         assert!(state.is_pinned("item 0") && !state.is_pinned("item 1"));
     }
 
     #[test]
     fn the_oldest_pins_leave_when_they_take_too_much() {
-        assert_eq!(that_fit(&[4, 4, 2], 10), 3);
-        assert_eq!(that_fit(&[4, 4, 3], 10), 2);
+        let mut state = copied(4);
+        let a_third = "a".repeat(MOST_PINNED_BYTES / 3);
+        for place in 0..4 {
+            keep_text(&mut state, &format!("item {place}"), &a_third);
+        }
+        assert_eq!(state.pin_count(), 3);
+        assert!(!state.is_pinned("item 0"));
+    }
+
+    #[test]
+    fn only_what_comes_to_stay_takes_the_place_of_the_oldest_pin() {
         let mut state = copied(25);
         for place in 0..25 {
             keep(&mut state, &format!("item {place}"));
@@ -663,6 +669,16 @@ pub(crate) mod tests {
             content: CopiedContent::of_text("new"),
         });
         state.accept(ClipboardAnswer::History(History::Items(more.collect())));
+        for copy in [None, Some("a".repeat(MOST_PINNED_BYTES + 1))] {
+            state.run(&ClipboardCommand::TogglePin("new 1".to_owned()));
+            let kept = copy.map(|text| Kept {
+                copy: Arc::new(KeptCopy::of_text(&text)),
+                thumbnail: None,
+            });
+            state.accept(ClipboardAnswer::Kept("new 1".to_owned(), kept));
+            assert_eq!(state.pin_count(), MOST_PINS);
+            assert!(state.is_pinned("item 0") && !state.is_pinned("new 1"));
+        }
         keep(&mut state, "new 0");
         assert_eq!(state.pin_count(), MOST_PINS);
         assert!(state.is_pinned("new 0") && !state.is_pinned("item 0"));
