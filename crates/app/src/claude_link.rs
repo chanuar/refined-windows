@@ -549,7 +549,10 @@ mod tests {
         let Incoming::Asked { reply, request, .. } = bar.next() else {
             panic!("a request was expected");
         };
-        let command = Permission::RunCommand("npm test".to_owned());
+        let command = Permission::RunCommand {
+            command: "npm test".to_owned(),
+            leaves_the_sandbox: false,
+        };
         assert_eq!(request, Request::Permission(command));
         let second = bar.hook("PermissionRequest");
         let waiting = bar.next();

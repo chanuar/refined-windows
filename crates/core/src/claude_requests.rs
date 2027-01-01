@@ -215,7 +215,10 @@ mod tests {
     use crate::claude::{Choice, Permission};
 
     fn command() -> Request {
-        Request::Permission(Permission::RunCommand("npm test".to_owned()))
+        Request::Permission(Permission::RunCommand {
+            command: "npm test".to_owned(),
+            leaves_the_sandbox: false,
+        })
     }
 
     fn question(takes_several: bool) -> Question {

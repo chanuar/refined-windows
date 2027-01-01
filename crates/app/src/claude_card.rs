@@ -384,10 +384,24 @@ impl<'a> Card<'a> {
         let locale = self.stage.locale;
         let pick = |spanish: &'static str, english: &'static str| locale.pick(spanish, english);
         let (title, detail) = match permission {
-            Permission::RunCommand(command) => (
+            Permission::RunCommand {
+                command,
+                leaves_the_sandbox: false,
+            } => (
                 pick(
                     "Quiere ejecutar este comando:",
                     "It wants to run this command:",
+                )
+                .to_owned(),
+                command,
+            ),
+            Permission::RunCommand {
+                command,
+                leaves_the_sandbox: true,
+            } => (
+                pick(
+                    "Quiere ejecutar este comando sin la protección del sandbox:",
+                    "It wants to run this command without the protection of the sandbox:",
                 )
                 .to_owned(),
                 command,
@@ -624,6 +638,20 @@ mod tests {
     }
 
     #[test]
+    fn a_command_outside_the_sandbox_says_so() {
+        let says_so = |leaves_the_sandbox| {
+            let permission = Permission::RunCommand {
+                command: "npm test".to_owned(),
+                leaves_the_sandbox,
+            };
+            let card = card_of(Request::Permission(permission), 1000.0);
+            texts(&card.scene).concat().contains("sandbox")
+        };
+        assert!(says_so(true));
+        assert!(!says_so(false));
+    }
+
+    #[test]
     fn a_plan_is_only_followed_from_claude() {
         let card = card_of(Request::Permission(Permission::FollowPlan), 1000.0);
         assert!(!can_be_allowed(&card));
@@ -661,7 +689,10 @@ mod tests {
     #[test]
     fn a_huge_command_is_told_to_be_too_long() {
         for command in ["a".repeat(1_000_000), "a\n".repeat(500_000)] {
-            let permission = Permission::RunCommand(command);
+            let permission = Permission::RunCommand {
+                command,
+                leaves_the_sandbox: false,
+            };
             let card = card_of(Request::Permission(permission), 1000.0);
             let drawn = texts(&card.scene);
             let why = "Es demasiado largo para verlo entero aquí.";

@@ -90,7 +90,10 @@ pub struct Question {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Permission {
-    RunCommand(String),
+    RunCommand {
+        command: String,
+        leaves_the_sandbox: bool,
+    },
     ChangeFile(String),
     ReadFile(String),
     Visit(String),
