@@ -29,6 +29,7 @@ use crate::account_view::{AccountView, long_label, short_label};
 use crate::activity_panel::ActivityLook;
 use crate::app_updates::{self, AppUpdates};
 use crate::card_scenes::{accessible_name, card_scene};
+use crate::claude_hooks::HooksRemoval;
 use crate::claude_link::ClaudeLink;
 use crate::claude_view::{ClaudeState, Drawing};
 use crate::clipboard_history::ClipboardHistory;
@@ -420,10 +421,10 @@ impl<C: Clock> AppPresenter<C> {
     pub(crate) fn with_claude(
         mut self,
         start: impl Fn() -> Option<ClaudeLink> + 'static,
-        take_hooks_out: impl Fn() + 'static,
+        hooks_removal: HooksRemoval,
     ) -> Self {
-        self.claude = ClaudeState::started_by(start, take_hooks_out);
-        self.claude.run_while(self.settings.claude.is_on);
+        self.claude = ClaudeState::started_by(start, hooks_removal);
+        self.claude.start_if(self.settings.claude.is_on);
         self
     }
 

@@ -142,7 +142,7 @@ impl ClaudeLink {
             });
         });
         let hooks = teller.clone();
-        claude_hooks::apply_aside(true, log, None, move |are_ready| {
+        claude_hooks::add_aside(log, move |are_ready| {
             hooks.tell(Incoming::HooksReady(are_ready));
         });
         let _started = thread::Builder::new()

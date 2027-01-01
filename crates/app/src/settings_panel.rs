@@ -245,8 +245,7 @@ fn claude_rows(column: &mut Column<'_>, panel: &SettingsPanel, locale: Locale) {
         panel.claude_sessions,
         Preference::ClaudeSessions,
     );
-    let trouble = panel.claude_trouble.filter(|_| panel.claude_sessions);
-    let (note, color) = if let Some(trouble) = trouble {
+    let (note, color) = if let Some(trouble) = panel.claude_trouble {
         (trouble.told_in(locale), palette.amber_text)
     } else {
         (
