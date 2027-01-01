@@ -99,6 +99,16 @@ impl Trouble {
     }
 }
 
+/// What became of closing a session from the panel.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) enum Closing {
+    #[default]
+    No,
+    /// It works, so it is asked first.
+    Asked(SessionId),
+    Failed,
+}
+
 /// What the panel shows.
 #[derive(Default, PartialEq, Eq)]
 enum View {
@@ -125,7 +135,7 @@ pub(crate) struct ClaudeState {
     checking: Option<Failure>,
     /// The user has to be asked for a folder, and the panel is not open.
     asks_for_a_folder: bool,
-    closing: Option<SessionId>,
+    closing: Closing,
     notice: Option<Notice>,
     open_panel: OpenPanel,
     limit_is_back: Option<Timestamp>,
@@ -310,6 +320,12 @@ impl ClaudeState {
                 process,
                 at_milliseconds,
             } => self.sessions.process_ended(process, at_milliseconds),
+            Incoming::NotClosed(session) => {
+                if self.sessions.get(&session).is_some() {
+                    self.sessions.put_away(&session);
+                    self.closing = Closing::Failed;
+                }
+            }
             Incoming::HooksReady(are_ready) => self.hooks_failed = !are_ready,
             Incoming::Listening(listens) => self.is_deaf = !listens,
             Incoming::Folders(known) => {
@@ -512,7 +528,7 @@ impl ClaudeState {
         let (scene, list) = claude_list(&ClaudeList {
             stage,
             scrolled: self.list.scrolled,
-            closing: self.closing.as_ref(),
+            closing: &self.closing,
             trouble: self.trouble(),
             now: drawing.now,
         });
@@ -533,12 +549,12 @@ impl ClaudeState {
             ClaudeCommand::ShowList => self.view = View::List,
             ClaudeCommand::ShowOptions => {
                 self.view = View::Options;
-                self.closing = None;
+                self.closing = Closing::No;
             }
             ClaudeCommand::OpenSession(session) => self.open(session, now),
             ClaudeCommand::CloseSession(session) => self.ask_to_close(session),
             ClaudeCommand::CloseWhileItWorks(session) => self.close(session),
-            ClaudeCommand::KeepOpen => self.closing = None,
+            ClaudeCommand::KeepOpen => self.closing = Closing::No,
             ClaudeCommand::ShowRequest(id) => self.show(*id, instant),
             ClaudeCommand::ShowNeighbor(neighbor) => {
                 self.sessions.requests.show_neighbor(*neighbor, instant);
@@ -599,7 +615,7 @@ impl ClaudeState {
         match command {
             ClaudeCommand::ShowNewTask => {
                 self.view = View::NewTask;
-                self.closing = None;
+                self.closing = Closing::No;
                 self.ask(Job::Survey(self.tasks.folders.all().to_vec()));
             }
             ClaudeCommand::SetTask(text) => self.tasks.field.set(text),
@@ -651,7 +667,7 @@ impl ClaudeState {
         let mood = self.sessions.mood_of(session);
         let is_busy = mood == Mood::Working || mood.needs_the_user();
         if is_busy && ends_with_its_terminal(session).is_some() {
-            self.closing = Some(id.clone());
+            self.closing = Closing::Asked(id.clone());
         } else {
             self.close(id);
         }
@@ -659,10 +675,11 @@ impl ClaudeState {
 
     /// Only the ones of a terminal can be closed. The rest just leave the bar.
     fn close(&mut self, id: &SessionId) {
-        self.closing = None;
-        match self.sessions.get(id).and_then(ends_with_its_terminal) {
-            Some(process) => claude_link::close(process),
-            None => self.sessions.put_away(id),
+        self.closing = Closing::No;
+        let process = self.sessions.get(id).and_then(ends_with_its_terminal);
+        match (process, &self.link.running) {
+            (Some(process), Some(link)) => link.close(id.clone(), process),
+            _ => self.sessions.put_away(id),
         }
     }
 
@@ -718,7 +735,7 @@ impl ClaudeState {
     pub(crate) fn panel_closed(&mut self) {
         self.open_panel = OpenPanel::None;
         self.view = View::List;
-        self.closing = None;
+        self.closing = Closing::No;
         self.leave_the_fix();
         self.list = ListLayout::default();
     }
@@ -1064,14 +1081,40 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_of_the_app_only_leaves_the_bar() {
+    fn one_outside_a_terminal_only_leaves_the_bar() {
+        for place in [Place::App(Some("local_a".to_owned())), Place::Editor] {
+            let mut bar = Bar::new();
+            let mut told = report("a", works());
+            told.place = place;
+            let told = Incoming::Told(told);
+            bar.state.hear(told, &bar.settings, bar.now, SPANISH);
+            bar.does(&ClaudeCommand::CloseSession(SessionId::new("a")));
+            assert!(bar.state.sessions.is_empty());
+        }
+    }
+
+    #[test]
+    fn one_that_cannot_be_closed_leaves_the_bar_and_the_panel_says_it() {
         let mut bar = Bar::new();
-        let mut told = report("a", works());
-        told.place = Place::App(Some("local_a".to_owned()));
-        let told = Incoming::Told(told);
-        bar.state.hear(told, &bar.settings, bar.now, SPANISH);
-        bar.does(&ClaudeCommand::CloseSession(SessionId::new("a")));
+        bar.told("a", works());
+        bar.state.panel_opened(true);
+        let says_so = |bar: &mut Bar| {
+            let mut state = std::mem::take(&mut bar.state);
+            let scene = state.panel(bar.drawing());
+            bar.state = state;
+            let texts = all_texts(&scene.shapes).concat();
+            texts.contains("No se ha podido cerrar")
+        };
+        let not_closed = || Incoming::NotClosed(SessionId::new("a"));
+        bar.state
+            .hear(not_closed(), &bar.settings, bar.now, SPANISH);
         assert!(bar.state.sessions.is_empty());
+        assert!(says_so(&mut bar));
+        bar.state.panel_closed();
+        assert!(!says_so(&mut bar));
+        bar.state
+            .hear(not_closed(), &bar.settings, bar.now, SPANISH);
+        assert!(!says_so(&mut bar), "it had ended meanwhile");
     }
 
     #[test]
