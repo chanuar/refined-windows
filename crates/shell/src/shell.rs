@@ -922,6 +922,7 @@ impl State {
         self.refresh_panel();
         self.follow_search();
         self.paste_if_ready();
+        self.ask_for_a_folder();
         self.show_new_cards();
         self.sync_request_card();
     }

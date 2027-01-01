@@ -54,14 +54,27 @@ impl State {
         if self.refresh_views() {
             self.relayout();
         }
-        if self.panel.is_none()
-            && let Some(pill) = self.presenter.claude_task_pill()
-        {
-            self.reveal_band();
-            self.open_panel(PanelContent::Pill(pill));
+        if let Some(pill) = self.presenter.claude_task_pill() {
+            self.open_claude_task(pill);
         }
         self.refresh_panel();
         self.sync_request_card();
+    }
+
+    fn open_claude_task(&mut self, pill: usize) {
+        if self.panel.is_none() {
+            self.reveal_band();
+            self.open_panel(PanelContent::Pill(pill));
+        }
+    }
+
+    /// The folder that was known for a failure turned out to be another one.
+    pub(super) fn ask_for_a_folder(&mut self) {
+        if let Some(pill) = self.presenter.take_claude_question()
+            && !self.fullscreen
+        {
+            self.open_claude_task(pill);
+        }
     }
 
     /// Without one the user is asked for it, and its dialog comes from the open panel.

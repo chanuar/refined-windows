@@ -78,6 +78,8 @@ pub trait Presenter {
 
     /// The pill whose panel is ready to start a task.
     fn claude_task_pill(&self) -> Option<usize>;
+    /// The pill whose panel has to open, told once, because the user has to choose a folder.
+    fn take_claude_question(&mut self) -> Option<usize>;
 
     /// The others stay free for the rest of the programs.
     fn uses_shortcut(&self, shortcut: Shortcut) -> bool;

@@ -72,9 +72,28 @@ impl Tasks {
     }
 
     pub(crate) fn clone_of(&self, failure: &Failure) -> Option<String> {
+        self.known_folder(failure).map(|(folder, _)| folder)
+    }
+
+    /// The folder of its repository, and whether the user chose it.
+    pub(crate) fn known_folder(&self, failure: &Failure) -> Option<(String, bool)> {
         let address = failure.address()?;
-        let chosen = self.chosen.get(&address);
-        chosen.or_else(|| self.clones.get(&address)).cloned()
+        let in_list = |list: &HashMap<String, String>, is_chosen| {
+            Some((list.get(&address)?.clone(), is_chosen))
+        };
+        in_list(&self.chosen, true).or_else(|| in_list(&self.clones, false))
+    }
+
+    /// It is not the folder of its repository any more.
+    pub(crate) fn forget_folder(&mut self, failure: &Failure, folder: &str) {
+        let Some(address) = failure.address() else {
+            return;
+        };
+        for list in [&mut self.chosen, &mut self.clones] {
+            if list.get(&address).is_some_and(|known| known == folder) {
+                list.remove(&address);
+            }
+        }
     }
 
     pub(crate) fn chosen_folders(&self) -> Vec<String> {
