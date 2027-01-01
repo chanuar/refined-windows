@@ -190,12 +190,13 @@ impl Shared {
     }
 
     fn refresh(self: &Arc<Self>) {
-        if self.session_changed.swap(false, Ordering::SeqCst) {
+        let has_new_session = self.session_changed.swap(false, Ordering::SeqCst);
+        if has_new_session {
             self.subscribe_to_current_session();
         }
         let now_playing = self.current_session().and_then(|session| {
             let mut caches = self.caches.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.track_changed.swap(false, Ordering::SeqCst) {
+            if self.track_changed.swap(false, Ordering::SeqCst) || has_new_session {
                 caches.artwork = None;
             }
             read_now_playing(&session, &mut caches)
