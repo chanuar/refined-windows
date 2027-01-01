@@ -127,7 +127,7 @@ use refined_windows_core::hotkey::Shortcut;
 use refined_windows_core::time::SystemClock;
 
 use crate::claude_link::ClaudeLink;
-use crate::clipboard_history::ClipboardHistory;
+use crate::clipboard_history::{Choices, ClipboardHistory};
 use crate::connections::Connections;
 use crate::data_thread::{DataThread, Demand};
 use crate::do_not_disturb::DoNotDisturb;
@@ -232,7 +232,8 @@ fn starts_clipboard(
     wake: impl Fn() + Clone + Send + 'static,
 ) -> impl Fn() -> Option<ClipboardHistory> {
     let incidents = Arc::new(Mutex::new(Incidents::new(log)));
-    move || ClipboardHistory::start(Arc::clone(&incidents), wake.clone())
+    let choices = Choices::default();
+    move || ClipboardHistory::start(Arc::clone(&incidents), choices.clone(), wake.clone())
 }
 
 fn wakes(notifier: &Arc<OnceLock<Notifier>>) -> impl Fn() + Clone + Send + Sync + 'static {

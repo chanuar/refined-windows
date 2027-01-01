@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -8,7 +9,7 @@ use refined_windows_core::media::Artwork;
 use refined_windows_core::time::Timestamp;
 use refined_windows_shell::{
     ClipboardVersion, ReadyToPaste, changes_clipboard, clipboard_text, history_item_in_clipboard,
-    start_com_thread, wait_until_clipboard_is_free, write_plain_text,
+    is_free_to_paste, start_com_thread, write_plain_text, write_to_clipboard,
 };
 use windows::ApplicationModel::DataTransfer::{
     Clipboard, ClipboardHistoryItem, ClipboardHistoryItemsResultStatus,
@@ -110,9 +111,50 @@ pub(crate) struct Kept {
     pub(crate) thumbnail: Option<Artwork>,
 }
 
+/// What the user chose to paste, in order. Each time the panel opens it has another thread, and
+/// the one from before may still be busy with something that was chosen earlier. That must not
+/// reach the clipboard after the last one.
+#[derive(Clone, Default)]
+pub(crate) struct Choices {
+    last: Arc<AtomicU64>,
+    writing: Arc<Mutex<()>>,
+}
+
+impl Choices {
+    fn choose(&self) -> u64 {
+        self.last.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn is_last(&self, choice: u64) -> bool {
+        self.last.load(Ordering::SeqCst) == choice
+    }
+
+    /// Nothing when something else has been chosen since.
+    fn write<T>(
+        &self,
+        choice: u64,
+        write: impl FnOnce() -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let _one_at_a_time = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.is_last(choice) {
+            write()
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Asked {
+    request: ClipboardRequest,
+    /// Its place among the choices, when it is one.
+    choice: u64,
+}
+
 /// The history belongs to Windows. What is read from it is gone with this, when the panel closes.
 pub(crate) struct ClipboardHistory {
-    requests: Option<Sender<ClipboardRequest>>,
+    requests: Option<Sender<Asked>>,
+    choices: Choices,
     answers: Receiver<ClipboardAnswer>,
 }
 
@@ -120,16 +162,21 @@ impl ClipboardHistory {
     /// Windows only gives the history to threads with a single-threaded apartment.
     pub(crate) fn start(
         incidents: Arc<Mutex<Incidents>>,
+        choices: Choices,
         on_answer: impl Fn() + Send + 'static,
     ) -> Option<Self> {
         let (requests, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();
+        let of_all = choices.clone();
         start_com_thread("clipboard-history", COINIT_APARTMENTTHREADED, move || {
-            let mut reader = Reader::new(incidents);
+            let mut reader = Reader::new(incidents, of_all);
             let mut asked = VecDeque::new();
             while let Some(work) = next_work(&inbox, &mut asked, &mut reader.pictures) {
                 let answer = match work {
-                    Work::Request(request) => reader.answer(&request),
+                    Work::Request(asked) => {
+                        reader.choice = asked.choice;
+                        reader.answer(&asked.request)
+                    }
                     Work::Picture(item) => reader.picture(item),
                 };
                 let Some(answer) = answer else {
@@ -144,14 +191,22 @@ impl ClipboardHistory {
         .ok()?;
         Some(Self {
             requests: Some(requests),
+            choices,
             answers,
         })
     }
 
     pub(crate) fn request(&self, request: ClipboardRequest) {
-        if let Some(requests) = &self.requests {
-            let _sent = requests.send(request);
-        }
+        let Some(requests) = &self.requests else {
+            return;
+        };
+        let choice = match request {
+            ClipboardRequest::Use { .. } | ClipboardRequest::UseKept { .. } => {
+                self.choices.choose()
+            }
+            _ => 0,
+        };
+        let _sent = requests.send(Asked { request, choice });
     }
 
     /// What was asked for is still answered.
@@ -165,15 +220,15 @@ impl ClipboardHistory {
 }
 
 enum Work {
-    Request(ClipboardRequest),
+    Request(Asked),
     Picture(String),
 }
 
 /// Pictures take longer than texts, so they wait until nothing else is asked for. Of the previews
 /// only the last one is still wanted.
 fn next_work(
-    inbox: &Receiver<ClipboardRequest>,
-    asked: &mut VecDeque<ClipboardRequest>,
+    inbox: &Receiver<Asked>,
+    asked: &mut VecDeque<Asked>,
     pictures: &mut VecDeque<String>,
 ) -> Option<Work> {
     let is_over = loop {
@@ -182,7 +237,7 @@ fn next_work(
             Err(error) => break error == TryRecvError::Disconnected,
         }
     };
-    let is_look = |request: &ClipboardRequest| matches!(request, ClipboardRequest::Look { .. });
+    let is_look = |asked: &Asked| matches!(asked.request, ClipboardRequest::Look { .. });
     while let Some(request) = asked.pop_front() {
         if !is_look(&request) || !asked.iter().any(is_look) {
             return Some(Work::Request(request));
@@ -201,14 +256,19 @@ struct Reader {
     items: Vec<(String, ClipboardHistoryItem)>,
     pictures: VecDeque<String>,
     incidents: Arc<Mutex<Incidents>>,
+    choices: Choices,
+    /// The one it is busy with.
+    choice: u64,
 }
 
 impl Reader {
-    const fn new(incidents: Arc<Mutex<Incidents>>) -> Self {
+    const fn new(incidents: Arc<Mutex<Incidents>>, choices: Choices) -> Self {
         Self {
             items: Vec::new(),
             pictures: VecDeque::new(),
             incidents,
+            choices,
+            choice: 0,
         }
     }
 
@@ -217,11 +277,11 @@ impl Reader {
             ClipboardRequest::Read => Some(self.read()),
             ClipboardRequest::Use { item, plain } => {
                 let used = self.put_back(item, *plain);
-                Some(self.ready_to_paste(used))
+                self.ready_to_paste(used)
             }
             ClipboardRequest::UseKept { copy, plain } => {
-                let used = copy.put_in_clipboard(*plain);
-                Some(self.ready_to_paste(used))
+                let used = self.put_copy(copy, *plain);
+                self.ready_to_paste(used)
             }
             ClipboardRequest::Keep(item) => {
                 Some(ClipboardAnswer::Kept(item.clone(), self.kept(item).ok()))
@@ -248,14 +308,15 @@ impl Reader {
         }
     }
 
-    fn ready_to_paste(&self, used: Result<ClipboardVersion>) -> ClipboardAnswer {
-        ClipboardAnswer::ReadyToPaste(match self.worked(used) {
-            Some(version) => {
-                wait_until_clipboard_is_free();
-                ReadyToPaste::Yes(version)
-            }
-            None => ReadyToPaste::No,
-        })
+    /// Nothing when what was chosen later is the one that will be pasted.
+    fn ready_to_paste(&self, used: Result<Option<ClipboardVersion>>) -> Option<ClipboardAnswer> {
+        let ready = match self.worked(used).flatten() {
+            Some(version) if is_free_to_paste(version) => ReadyToPaste::Yes(version),
+            _ => ReadyToPaste::No,
+        };
+        self.choices
+            .is_last(self.choice)
+            .then_some(ClipboardAnswer::ReadyToPaste(ready))
     }
 
     fn worked<T>(&self, result: Result<T>) -> Option<T> {
@@ -288,27 +349,41 @@ impl Reader {
         })
     }
 
-    fn put_back(&self, id: &str, plain: bool) -> Result<ClipboardVersion> {
+    fn write<T>(&self, write: impl FnOnce() -> Result<Option<T>>) -> Result<Option<T>> {
+        self.choices.write(self.choice, write)
+    }
+
+    fn put_copy(&self, copy: &KeptCopy, plain: bool) -> Result<Option<ClipboardVersion>> {
+        copy.written_by(plain, |content| self.write(|| write_to_clipboard(content)))
+    }
+
+    fn put_back(&self, id: &str, plain: bool) -> Result<Option<ClipboardVersion>> {
         let item = self.item(id)?;
         if plain && let Ok(text) = text_in(&item.Content()?) {
-            return write_plain_text(&text);
+            return self.write(|| write_plain_text(&text));
         }
         let is_there = || history_item_in_clipboard().is_some_and(|there| there == id);
-        if let Some(version) = ClipboardVersion::of(is_there) {
-            return Ok(version);
-        }
-        if let Some(version) = set_as_content(id, item, FIRST_TRY)? {
-            return Ok(version);
+        let put = self.write(|| match ClipboardVersion::of(is_there) {
+            Some(version) => Ok(Some(version)),
+            None => set_as_content(id, item, FIRST_TRY),
+        })?;
+        if put.is_some() {
+            return Ok(put);
         }
         // Windows does nothing with the last item it put, also when another program has copied
         // something since that the history leaves out.
         let mut others = self.items.iter().filter(|(known, _)| known != id);
-        if others.any(|(id, item)| set_as_content(id, item, SECOND_TRY).is_ok())
-            && let Some(version) = set_as_content(id, item, SECOND_TRY)?
-        {
-            return Ok(version);
+        let set = |id: &str, item| self.write(|| set_as_content(id, item, SECOND_TRY));
+        if others.any(|(id, item)| set(id, item).is_ok()) {
+            let put = set(id, item)?;
+            if put.is_some() {
+                return Ok(put);
+            }
         }
-        KeptCopy::of(&item.Content()?)?.put_in_clipboard(false)
+        if !self.choices.is_last(self.choice) {
+            return Ok(None);
+        }
+        self.put_copy(&KeptCopy::of(&item.Content()?)?, false)
     }
 
     fn item(&self, id: &str) -> Result<&ClipboardHistoryItem> {
@@ -424,24 +499,78 @@ mod tests {
         }
     }
 
+    const fn asked_for(request: ClipboardRequest) -> Asked {
+        Asked { request, choice: 0 }
+    }
+
+    #[test]
+    fn what_was_chosen_before_never_goes_over_the_last_one() {
+        let choices = Choices::default();
+        let clipboard = Arc::new(Mutex::new(Vec::new()));
+        let write = |choices: &Choices, clipboard: &Mutex<Vec<u64>>, choice| {
+            choices.write(choice, || {
+                clipboard.lock().expect("alive").push(choice);
+                Ok(Some(()))
+            })
+        };
+        let first = choices.choose();
+        assert!(write(&choices, &clipboard, first).is_ok_and(|done| done.is_some()));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let (choices, clipboard) = (choices.clone(), Arc::clone(&clipboard));
+                let choice = choices.choose();
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        write(&choices, &clipboard, choice).expect("no failure");
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("it ends");
+        }
+        let written = clipboard.lock().expect("alive");
+        assert!(written.is_sorted() && written.last() == Some(&9));
+        assert!(!choices.is_last(first));
+    }
+
+    #[test]
+    fn only_what_is_pasted_counts_as_a_choice() {
+        let (requests, inbox) = mpsc::channel();
+        let history = ClipboardHistory {
+            requests: Some(requests),
+            choices: Choices::default(),
+            answers: mpsc::channel().1,
+        };
+        let paste = |item: &str| ClipboardRequest::Use {
+            item: item.to_owned(),
+            plain: false,
+        };
+        let keep = ClipboardRequest::Keep("a".to_owned());
+        for request in [paste("a"), keep, paste("b"), ClipboardRequest::Read] {
+            history.request(request);
+        }
+        let choices: Vec<u64> = inbox.try_iter().map(|asked| asked.choice).collect();
+        assert_eq!(choices, [1, 0, 2, 0]);
+        assert!(history.choices.is_last(2));
+    }
+
     #[test]
     fn only_the_last_preview_is_read_and_the_rest_keeps_its_order() {
         let (requests, inbox) = mpsc::channel();
         let (mut asked, mut pictures) = (VecDeque::new(), VecDeque::from(["a".to_owned()]));
         let delete = ClipboardRequest::Delete("b".to_owned());
         for request in [look("a"), look("b"), delete.clone(), look("c"), look("d")] {
-            requests.send(request).expect("heard");
+            requests.send(asked_for(request)).expect("heard");
         }
         let mut next = || next_work(&inbox, &mut asked, &mut pictures);
-        assert!(matches!(next(), Some(Work::Request(request)) if request == delete));
-        assert!(matches!(next(), Some(Work::Request(request)) if request == look("d")));
+        assert!(matches!(next(), Some(Work::Request(asked)) if asked.request == delete));
+        assert!(matches!(next(), Some(Work::Request(asked)) if asked.request == look("d")));
         assert!(matches!(next(), Some(Work::Picture(picture)) if picture == "a"));
-        requests.send(ClipboardRequest::DeleteAll).expect("heard");
+        let delete_all = asked_for(ClipboardRequest::DeleteAll);
+        requests.send(delete_all.clone()).expect("heard");
         drop(requests);
-        assert!(matches!(
-            next(),
-            Some(Work::Request(ClipboardRequest::DeleteAll))
-        ));
+        assert!(matches!(next(), Some(Work::Request(asked)) if asked == delete_all));
         assert!(next().is_none());
     }
 
@@ -610,7 +739,7 @@ mod on_this_computer {
     fn a_copied_text_is_found_used_and_deleted() {
         let (done, ended) = mpsc::channel();
         start_com_thread("clipboard-test", COINIT_APARTMENTTHREADED, move || {
-            let mut reader = Reader::new(Arc::default());
+            let mut reader = Reader::new(Arc::default(), Choices::default());
             let mut before = read(&mut reader);
             let is_sample = |item: &CopiedItem| item.content == CopiedContent::of_text(SAMPLE);
             for left in before.extract_if(.., |item| is_sample(item)) {
