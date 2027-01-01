@@ -393,7 +393,7 @@ impl Reader {
                 .write(choice, || write_plain_text(&text, choice.until));
         }
         let set = |id: &str, item, longest: Duration| {
-            set_as_content(id, item, longest.min(choice.time_left()))
+            set_as_content(id, item, choice.until.min(Instant::now() + longest))
         };
         let is_there = || history_item_in_clipboard().is_some_and(|there| there == id);
         let put = self
@@ -499,14 +499,14 @@ fn picture_in(item: &ClipboardHistoryItem) -> Result<Option<Artwork>> {
 fn set_as_content(
     id: &str,
     item: &ClipboardHistoryItem,
-    longest: Duration,
+    until: Instant,
 ) -> Result<Option<ClipboardVersion>> {
     let ask = || match Clipboard::SetHistoryItemAsContent(item)? {
         SetHistoryItemAsContentStatus::Success => Ok(()),
         SetHistoryItemAsContentStatus::AccessDenied => Err(E_ACCESSDENIED.into()),
         _ => Err(Error::from(E_FAIL)),
     };
-    changes_clipboard(ask, || holds(id, item), longest)
+    changes_clipboard(ask, || holds(id, item), until)
 }
 
 /// The mark of Windows is not documented, so without it the text has to be the same. A picture
