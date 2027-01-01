@@ -13,6 +13,7 @@ use refined_windows_core::scroll::ListName;
 use refined_windows_core::time::Timestamp;
 
 use crate::claude_pill::{Stage, draw_dot};
+use crate::claude_view::Trouble;
 use crate::claude_words::{activity, group, look_name, mascot_name, place};
 use crate::clipboard_scenes::{draw_button, glyph_of};
 use crate::language::{Language, Locale};
@@ -67,7 +68,7 @@ pub(crate) struct ClaudeList<'a> {
     pub(crate) scrolled: f32,
     /// It works, so closing it is asked first.
     pub(crate) closing: Option<&'a SessionId>,
-    pub(crate) hooks_failed: bool,
+    pub(crate) trouble: Option<Trouble>,
     pub(crate) now: Timestamp,
 }
 
@@ -90,15 +91,8 @@ pub(crate) fn claude_list(list: &ClaudeList<'_>) -> (Scene, ListLayout) {
         ClaudeCommand::ShowOptions,
     );
     draw_title(&mut column, "Claude", PADDING_X);
-    if list.hooks_failed {
-        note(
-            &mut column,
-            locale.pick(
-                "No se han podido cambiar los ajustes de Claude Code",
-                "The settings of Claude Code could not be changed",
-            ),
-            palette.amber_text,
-        );
+    if let Some(trouble) = list.trouble {
+        note(&mut column, trouble.told_in(locale), palette.amber_text);
     }
     if list.stage.sessions.is_empty() {
         note(
@@ -701,7 +695,7 @@ mod tests {
             stage: stage(sessions, &ClaudeSettings::default(), SPANISH),
             scrolled,
             closing: None,
-            hooks_failed: false,
+            trouble: None,
             now: NOW,
         })
     }

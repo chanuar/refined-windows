@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -46,6 +46,7 @@ pub(crate) enum Job {
 pub(crate) fn attend(
     file: &Path,
     jobs: &Receiver<Job>,
+    is_over: impl Fn() -> bool,
     tell: impl Fn(Incoming) + Clone + Send + 'static,
 ) {
     let known: Vec<String> = fs::read(file)
@@ -53,7 +54,8 @@ pub(crate) fn attend(
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     tell(Incoming::Folders(known));
-    for job in jobs {
+    let mut waiting = VecDeque::new();
+    while let Some(job) = next_job(jobs, &mut waiting) {
         match job {
             Job::Save(folders) => {
                 if let Ok(bytes) = serde_json::to_vec(&folders) {
@@ -69,7 +71,7 @@ pub(crate) fn attend(
                 folders,
                 chosen,
             } => tell(Incoming::Clones {
-                found: as_text(find_clones(&repositories, &folders)),
+                found: as_text(find_clones(&repositories, &folders, &is_over)),
                 asked: repositories,
                 gone: missing(chosen),
             }),
@@ -90,6 +92,36 @@ pub(crate) fn attend(
             }
         }
     }
+}
+
+/// Looking for clones can take long in a slow disk, so only what still makes sense is done.
+fn next_job(jobs: &Receiver<Job>, waiting: &mut VecDeque<Job>) -> Option<Job> {
+    if waiting.is_empty() {
+        waiting.push_back(jobs.recv().ok()?);
+    }
+    waiting.extend(jobs.try_iter());
+    let forgets = waiting.iter().rposition(|job| matches!(job, Job::Forget));
+    waiting.drain(..forgets.unwrap_or_default());
+    let job = waiting.pop_front()?;
+    let is_asked_again = waiting.iter().any(|later| asks_for_all_of(later, &job));
+    if is_asked_again {
+        return next_job(jobs, waiting);
+    }
+    Some(job)
+}
+
+fn asks_for_all_of(later: &Job, job: &Job) -> bool {
+    let (
+        Job::FindClones {
+            repositories: later,
+            ..
+        },
+        Job::FindClones { repositories, .. },
+    ) = (later, job)
+    else {
+        return false;
+    };
+    repositories.iter().all(|wanted| later.contains(wanted))
 }
 
 fn missing(mut folders: Vec<String>) -> Vec<String> {
@@ -177,9 +209,14 @@ mod tests {
             }
             drop(sender);
             let (told, heard) = mpsc::channel();
-            attend(&file, &receiver, move |incoming| {
-                told.send(incoming).expect("heard");
-            });
+            attend(
+                &file,
+                &receiver,
+                || false,
+                move |incoming| {
+                    told.send(incoming).expect("heard");
+                },
+            );
             match heard.recv() {
                 Ok(Incoming::Folders(folders)) => folders,
                 _ => panic!("the folders go first"),
@@ -193,6 +230,39 @@ mod tests {
     }
 
     #[test]
+    fn only_what_still_makes_sense_is_done() {
+        let (sender, receiver) = mpsc::channel();
+        let find = |repositories: &[&str]| Job::FindClones {
+            repositories: repositories.iter().map(|&name| name.to_owned()).collect(),
+            folders: Vec::new(),
+            chosen: Vec::new(),
+        };
+        let left = |jobs: Vec<Job>| {
+            for job in jobs {
+                sender.send(job).expect("it waits");
+            }
+            let mut waiting = VecDeque::new();
+            let mut left = Vec::new();
+            loop {
+                left.push(match next_job(&receiver, &mut waiting) {
+                    Some(Job::FindClones { repositories, .. }) => repositories.join(" "),
+                    Some(Job::Save(_)) => "save".to_owned(),
+                    Some(Job::Forget) => "forget".to_owned(),
+                    _ => panic!("another job"),
+                });
+                if waiting.is_empty() {
+                    return left;
+                }
+            }
+        };
+        let jobs = vec![find(&["a"]), Job::Save(Vec::new()), find(&["a", "b"])];
+        assert_eq!(left(jobs), ["save", "a b"]);
+        assert_eq!(left(vec![find(&["a"]), find(&["b"])]), ["a", "b"]);
+        let jobs = vec![find(&["a"]), Job::Save(Vec::new()), Job::Forget];
+        assert_eq!(left(jobs), ["forget"]);
+    }
+
+    #[test]
     fn a_survey_tells_which_folders_are_gone() {
         let (sender, receiver) = mpsc::channel();
         let here = std::env::temp_dir().to_string_lossy().into_owned();
@@ -202,9 +272,12 @@ mod tests {
             .expect("it waits");
         drop(sender);
         let (told, heard) = mpsc::channel();
-        attend(Path::new(r"C:\refined-windows\none.json"), &receiver, {
-            move |incoming| told.send(incoming).expect("heard")
-        });
+        attend(
+            Path::new(r"C:\refined-windows\none.json"),
+            &receiver,
+            || false,
+            move |incoming| told.send(incoming).expect("heard"),
+        );
         let gone = heard.iter().find_map(|incoming| match incoming {
             Incoming::Surveyed { gone, .. } => Some(gone),
             _ => None,

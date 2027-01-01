@@ -7,10 +7,13 @@ use refined_windows_core::claude_tasks::site_of;
 const MOST_FOLDERS_INSIDE: usize = 300;
 
 /// Where each repository is cloned, among these folders, the ones inside them and the ones beside
-/// them. Repositories go by their site and their path in it, like `github.com/ana/shop`.
+/// them. Repositories go by their site and their path in it, like `github.com/ana/shop`. One that is
+/// in several folders is left out, because only the user knows in which one they work. It finds
+/// nothing once `is_over`.
 pub fn find_clones(
     repositories: &[String],
     folders: &[impl AsRef<Path>],
+    is_over: impl Fn() -> bool,
 ) -> HashMap<String, PathBuf> {
     let folders: Vec<&Path> = folders.iter().map(AsRef::as_ref).collect();
     let mut parents: Vec<&Path> = Vec::new();
@@ -25,40 +28,45 @@ pub fn find_clones(
     }
     let inside = parents.into_iter().flat_map(folders_inside);
     let candidates = folders.iter().map(|folder| folder.to_path_buf());
-    let mut found = HashMap::new();
+    let mut same: HashMap<&String, Vec<PathBuf>> = HashMap::new();
     let mut maybe: HashMap<&String, Vec<PathBuf>> = HashMap::new();
     for folder in candidates.chain(inside) {
-        if found.len() == repositories.len() {
-            break;
+        if is_over() {
+            return HashMap::new();
         }
         let Ok(config) = fs::read_to_string(folder.join(".git").join("config")) else {
             continue;
         };
         for (site, path) in remotes(&config) {
             for repository in repositories {
-                match likeness(repository, &site, path) {
-                    Likeness::Same => {
-                        found
-                            .entry(repository.clone())
-                            .or_insert_with(|| folder.clone());
-                    }
-                    Likeness::MaybeTheSame => {
-                        let folders = maybe.entry(repository).or_default();
-                        if !folders.contains(&folder) {
-                            folders.push(folder.clone());
-                        }
-                    }
-                    Likeness::Another => {}
+                let folders = match likeness(repository, &site, path) {
+                    Likeness::Same => same.entry(repository).or_default(),
+                    Likeness::MaybeTheSame => maybe.entry(repository).or_default(),
+                    Likeness::Another => continue,
+                };
+                if !folders.iter().any(|known| is_same_folder(known, &folder)) {
+                    folders.push(folder.clone());
                 }
             }
         }
     }
-    for (repository, mut folders) in maybe {
-        if folders.len() == 1 && !found.contains_key(repository) {
-            found.extend(folders.pop().map(|folder| (repository.clone(), folder)));
-        }
-    }
-    found
+    maybe.retain(|repository, _| !same.contains_key(repository));
+    same.into_iter()
+        .chain(maybe)
+        .filter_map(|(repository, folders)| {
+            let [folder] = <[PathBuf; 1]>::try_from(folders).ok()?;
+            Some((repository.clone(), folder))
+        })
+        .collect()
+}
+
+/// A folder can be written in more than one way, with other capitals or through a link.
+fn is_same_folder(one: &Path, other: &Path) -> bool {
+    one == other
+        || fs::canonicalize(one)
+            .ok()
+            .zip(fs::canonicalize(other).ok())
+            .is_some_and(|(one, other)| one == other)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -204,11 +212,35 @@ mod tests {
         clone("e", "work:ana/api");
         clone("f", "home:ana/api");
         let wanted = ["shop", "docs", "api"].map(|name| format!("github.com/ana/{name}"));
-        let found = find_clones(&wanted, &[root.join("a")]);
+        let found = find_clones(&wanted, &[root.join("a")], || false);
         fs::remove_dir_all(&root).expect("cleaned");
         assert_eq!(found.get(&wanted[0]), Some(&root.join("b")));
         assert_eq!(found.get(&wanted[1]), Some(&root.join("c")));
         assert_eq!(found.get(&wanted[2]), None);
+    }
+
+    #[test]
+    fn a_repository_with_two_clones_is_left_for_the_user_to_say() {
+        let root =
+            std::env::temp_dir().join(format!("refined-windows-twice-{}", std::process::id()));
+        for folder in ["a", "b", "Only"] {
+            let git = root.join(folder).join(".git");
+            fs::create_dir_all(&git).expect("a folder");
+            let name = if folder == "Only" { "docs" } else { "shop" };
+            let config = format!(
+                "[remote \"origin\"]\n\turl = https://github.com/ana/{name}.git\n\
+                 [remote \"backup\"]\n\turl = git@github.com:ana/{name}.git\n"
+            );
+            fs::write(git.join("config"), config).expect("a file");
+        }
+        let wanted = ["shop", "docs"].map(|name| format!("github.com/ana/{name}"));
+        let known = [root.join("a"), root.join("ONLY"), root.join("Only")];
+        let found = find_clones(&wanted, &known, || false);
+        let none = find_clones(&wanted, &known, || true);
+        fs::remove_dir_all(&root).expect("cleaned");
+        assert_eq!(found.get(&wanted[0]), None);
+        assert!(found.contains_key(&wanted[1]));
+        assert!(none.is_empty());
     }
 
     #[test]
@@ -227,7 +259,7 @@ mod tests {
         clone("known/inside", "ana/inside");
         let wanted = ["ana/inside", "Ana/Beside", "ana/known", "ana/missing"]
             .map(|path| format!("github.com/{path}"));
-        let found = find_clones(&wanted, &[root.join("known")]);
+        let found = find_clones(&wanted, &[root.join("known")], || false);
         fs::remove_dir_all(&root).expect("cleaned");
         assert_eq!(found.get("github.com/ana/known"), Some(&root.join("known")));
         assert_eq!(

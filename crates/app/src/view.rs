@@ -989,7 +989,7 @@ impl<C: Clock> AppPresenter<C> {
             show_recent_files: self.settings.show_recent_files,
             check_for_updates: self.settings.check_for_updates,
             claude_sessions: self.settings.claude.is_on,
-            claude_hooks_failed: self.claude.hooks_failed,
+            claude_trouble: self.claude.trouble(),
             version: self.version_rows(),
             notifications_denied: self
                 .notifications

@@ -192,7 +192,10 @@ impl Sessions {
             .is_some_and(|ended| is_before(report.at_milliseconds, ended.saturating_add(1)))
     }
 
+    /// Of two reports of the same end, the newest one counts.
     fn end(&mut self, id: SessionId, at: u64) {
+        let known = self.ended_at(&id).filter(|known| is_before(at, *known));
+        let at = known.unwrap_or(at);
         self.forget(&id);
         self.come_back(&id);
         if self.ended.len() == MOST_ENDED {
@@ -257,7 +260,8 @@ impl Sessions {
         self.put_away.push(id.clone());
     }
 
-    pub fn process_ended(&mut self, process: u32) {
+    /// What its hooks said before may still arrive.
+    pub fn process_ended(&mut self, process: u32, at_milliseconds: u64) {
         let ended: Vec<SessionId> = self
             .open
             .iter()
@@ -265,7 +269,7 @@ impl Sessions {
             .map(|session| session.id.clone())
             .collect();
         for id in ended {
-            self.forget(&id);
+            self.end(id, at_milliseconds);
         }
     }
 
@@ -597,11 +601,47 @@ mod tests {
         let mut sessions = Sessions::default();
         let doing = News::Doing(Doing::RunningACommand);
         sessions.ask(RequestId(1), report("a", "C:/shop", 1, doing), command());
-        sessions.process_ended(8);
+        sessions.process_ended(8, 2000);
         assert_eq!(sessions.requests.len(), 1);
-        sessions.process_ended(7);
+        sessions.process_ended(7, 2000);
         assert!(sessions.is_empty());
         assert!(sessions.requests.is_empty());
+    }
+
+    #[test]
+    fn what_a_closed_terminal_said_late_does_not_bring_its_session_back() {
+        let mut sessions = Sessions::default();
+        let doing = || News::Doing(Doing::RunningACommand);
+        sessions.hear(report("a", "C:/shop", 1, prompted("x")));
+        sessions.process_ended(7, 5000);
+        sessions.hear(report("a", "C:/shop", 4, doing()));
+        sessions.hear(report("a", "C:/shop", 4, prompted("y")));
+        assert!(sessions.is_empty());
+        sessions.hear(report("a", "C:/shop", 6, News::Started));
+        sessions.hear(report("a", "C:/shop", 7, doing()));
+        assert_eq!(mood(&sessions, "a"), Some(Mood::Working));
+    }
+
+    #[test]
+    fn a_process_that_ends_leaves_a_session_that_goes_on_in_another() {
+        let mut sessions = Sessions::default();
+        sessions.hear(report("a", "C:/shop", 1, News::Started));
+        let mut again = report("a", "C:/shop", 2, News::Started);
+        again.process = Some(8);
+        sessions.hear(again);
+        sessions.process_ended(7, 3000);
+        assert!(!sessions.is_empty());
+    }
+
+    #[test]
+    fn an_older_end_does_not_take_the_place_of_the_last_one() {
+        let mut sessions = Sessions::default();
+        sessions.hear(report("a", "C:/shop", 9, News::Ended));
+        sessions.hear(report("a", "C:/shop", 5, News::Ended));
+        sessions.hear(report("a", "C:/shop", 7, News::Started));
+        assert!(sessions.is_empty());
+        sessions.hear(report("a", "C:/shop", 10, News::Started));
+        assert!(!sessions.is_empty());
     }
 
     #[test]
