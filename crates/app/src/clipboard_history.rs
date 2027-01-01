@@ -272,9 +272,8 @@ impl Reader {
 
     fn put_back(&self, id: &str, plain: bool) -> Result<()> {
         let item = self.item(id)?;
-        let text = text_in(&item.Content()?);
-        if plain && let Ok(text) = &text {
-            return write_plain_text(text);
+        if plain && let Ok(text) = text_in(&item.Content()?) {
+            return write_plain_text(&text);
         }
         let is_there = history_item_in_clipboard().is_some_and(|there| there == id);
         if is_there || set_as_content(id, item, FIRST_TRY)? {
@@ -283,10 +282,12 @@ impl Reader {
         // Windows does nothing with the last item it put, also when another program has copied
         // something since that the history leaves out.
         let mut others = self.items.iter().filter(|(known, _)| known != id);
-        if others.any(|(id, item)| set_as_content(id, item, SECOND_TRY).is_ok()) {
-            return set_as_content(id, item, SECOND_TRY).and_then(done);
+        if others.any(|(id, item)| set_as_content(id, item, SECOND_TRY).is_ok())
+            && set_as_content(id, item, SECOND_TRY)?
+        {
+            return Ok(());
         }
-        write_plain_text(&text?)
+        KeptCopy::of(&item.Content()?)?.put_in_clipboard(false)
     }
 
     fn item(&self, id: &str) -> Result<&ClipboardHistoryItem> {
@@ -373,12 +374,32 @@ fn set_as_content(id: &str, item: &ClipboardHistoryItem, longest: Duration) -> R
     changes_clipboard(ask, || holds(id, item), longest)
 }
 
-/// The mark of Windows is not documented, so without it the text has to be the same.
+/// The mark of Windows is not documented, so without it the text has to be the same. A picture
+/// without the mark cannot be told from another.
 fn holds(id: &str, item: &ClipboardHistoryItem) -> bool {
+    let text = || item.Content().and_then(|content| text_in(&content)).ok();
     history_item_in_clipboard().map_or_else(
-        || clipboard_text() == item.Content().and_then(|content| text_in(&content)).ok(),
+        || is_same_text(clipboard_text().as_deref(), text().as_deref()),
         |there| there == id,
     )
+}
+
+fn is_same_text(there: Option<&str>, wanted: Option<&str>) -> bool {
+    there.is_some() && there == wanted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_things_without_text_are_not_taken_for_the_same() {
+        assert!(!is_same_text(None, None));
+        assert!(!is_same_text(None, Some("a")));
+        assert!(!is_same_text(Some("a"), None));
+        assert!(!is_same_text(Some("a"), Some("b")));
+        assert!(is_same_text(Some("a"), Some("a")));
+    }
 }
 
 #[cfg(test)]
