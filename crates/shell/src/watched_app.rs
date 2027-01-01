@@ -57,8 +57,9 @@ impl WatchedApp {
             .filter(|&band| is_shown(band))
             .filter_map(rect_of)
             .collect();
-        for taskbar in windows_taskbars() {
-            show(taskbar);
+        let taskbars = windows_taskbars();
+        show(&taskbars);
+        for taskbar in taskbars {
             let covered = rect_of(taskbar)
                 .is_some_and(|rect| frozen_bands.iter().any(|band| band.overlaps(rect)));
             if covered {

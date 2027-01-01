@@ -1,9 +1,13 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{HWND, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow,
-    IsWindowVisible, SW_HIDE, SW_SHOWNA, ShowWindow,
+    FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
+    SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNA, ShowWindowAsync,
 };
 use windows::core::{PCWSTR, w};
 
@@ -15,6 +19,10 @@ use crate::win32::{class_of, monitor_rect, rect_from_win32};
 
 const PRIMARY_CLASS: &str = "Shell_TrayWnd";
 const SECONDARY_CLASS: &str = "Shell_SecondaryTrayWnd";
+const LONGEST_SHOW: Duration = Duration::from_secs(2);
+const BETWEEN_LOOKS: Duration = Duration::from_millis(5);
+
+static HIDDEN_BY_THIS_APP: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Band {
@@ -112,23 +120,19 @@ pub(crate) struct HiddenTaskbar {
 
 impl HiddenTaskbar {
     pub(crate) fn hide(window: HWND) -> Self {
-        let hidden = Self { window };
-        hidden.hide_again();
-        hidden
+        HIDDEN_BY_THIS_APP.fetch_add(1, Ordering::SeqCst);
+        // It may be out of sight and about to be shown, so this asks in any case.
+        ask(window, SW_HIDE);
+        Self { window }
     }
 
     pub(crate) fn sent(&self, wparam: WPARAM) -> bool {
         self.window.0 as usize == wparam.0
     }
 
-    /// Hiding waits for Explorer, so while it hangs its taskbar stays in sight. The full check
-    /// tries again.
     pub(crate) fn hide_again(&self) {
-        // SAFETY: IsHungAppWindow only reads from the handle.
-        let hung = unsafe { IsHungAppWindow(self.window) }.as_bool();
-        if is_visible(self.window) && !hung {
-            // SAFETY: ShowWindow only acts on the handle; a stale one makes it fail.
-            let _was_visible = unsafe { ShowWindow(self.window, SW_HIDE) };
+        if is_visible(self.window) {
+            ask(self.window, SW_HIDE);
         }
     }
 
@@ -142,22 +146,26 @@ impl HiddenTaskbar {
 
 impl Drop for HiddenTaskbar {
     fn drop(&mut self) {
+        HIDDEN_BY_THIS_APP.fetch_sub(1, Ordering::SeqCst);
         if is_taskbar(self.window) {
-            show(self.window);
+            ask(self.window, SW_SHOWNA);
+            reveal_hidden_icons();
         }
     }
 }
 
 pub fn restore_windows_taskbar() -> bool {
-    secondary_taskbars().into_iter().for_each(show);
-    primary_taskbar().is_some_and(|taskbar| {
-        show(taskbar);
-        is_visible(taskbar)
-    })
+    show(&windows_taskbars());
+    windows_taskbar_is_shown()
 }
 
 pub(crate) fn windows_taskbar_is_shown() -> bool {
     primary_taskbar().is_some_and(is_visible)
+}
+
+/// It may take Explorer a while to show it.
+pub(crate) fn windows_taskbar_comes_back() -> bool {
+    HIDDEN_BY_THIS_APP.load(Ordering::SeqCst) == 0 || windows_taskbar_is_shown()
 }
 
 fn is_visible(window: HWND) -> bool {
@@ -165,17 +173,28 @@ fn is_visible(window: HWND) -> bool {
     unsafe { IsWindowVisible(window) }.as_bool()
 }
 
-pub(crate) fn show(window: HWND) {
-    // SAFETY: ShowWindow only acts on the handle; a stale one makes it fail.
-    let _was_visible = unsafe { ShowWindow(window, SW_SHOWNA) };
+/// Waits for Explorer, but not if it hangs. What was asked of it is still done when it answers.
+pub(crate) fn show(taskbars: &[HWND]) {
+    for &taskbar in taskbars {
+        ask(taskbar, SW_SHOWNA);
+    }
+    let asked_at = Instant::now();
+    while !taskbars.iter().copied().all(is_visible) && asked_at.elapsed() < LONGEST_SHOW {
+        thread::sleep(BETWEEN_LOOKS);
+    }
     reveal_hidden_icons();
+}
+
+/// Explorer does it when it can, in the order in which every process asked.
+fn ask(window: HWND, command: SHOW_WINDOW_CMD) {
+    // SAFETY: ShowWindowAsync only acts on the handle; a stale one makes it fail.
+    let _asked = unsafe { ShowWindowAsync(window, command) };
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
-    use std::thread::{self, JoinHandle};
-    use std::time::{Duration, Instant};
+    use std::thread::JoinHandle;
 
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, WS_EX_NOACTIVATE,
@@ -184,60 +203,90 @@ mod tests {
 
     use super::*;
 
-    fn window_that_hangs(busy: Duration) -> (HWND, JoinHandle<()>) {
-        let (sender, window) = mpsc::channel();
-        let owner = thread::spawn(move || {
-            // SAFETY: STATIC is a class of Windows and every pointer argument is null or static.
-            let window = unsafe {
-                CreateWindowExW(
-                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                    w!("STATIC"),
-                    PCWSTR::null(),
-                    WS_POPUP | WS_VISIBLE,
-                    0,
-                    0,
-                    0,
-                    0,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
+    /// Answers nothing until it is told to go on, and then tells whether it ended up visible.
+    struct BusyWindow {
+        window: HWND,
+        go_on: mpsc::Sender<()>,
+        owner: JoinHandle<bool>,
+    }
+
+    impl BusyWindow {
+        fn new() -> Self {
+            let (created, window) = mpsc::channel();
+            let (go_on, until) = mpsc::channel();
+            let owner = thread::spawn(move || {
+                // SAFETY: STATIC is a class of Windows and every pointer argument is null or static.
+                let window = unsafe {
+                    CreateWindowExW(
+                        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                        w!("STATIC"),
+                        PCWSTR::null(),
+                        WS_POPUP | WS_VISIBLE,
+                        0,
+                        0,
+                        0,
+                        0,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                }
+                .expect("window");
+                created.send(window.0 as usize).expect("listening");
+                until.recv().expect("told to go on");
+                let mut message = MSG::default();
+                // SAFETY: `message` is a valid out pointer; this also does what others asked.
+                while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {}
+                let is_shown = is_visible(window);
+                // SAFETY: the window belongs to this thread.
+                unsafe { DestroyWindow(window) }.expect("destroyed");
+                is_shown
+            });
+            Self {
+                window: HWND(window.recv().expect("created") as *mut _),
+                go_on,
+                owner,
             }
-            .expect("window");
-            sender.send(window.0 as usize).expect("listening");
-            thread::sleep(busy);
-            let mut message = MSG::default();
-            // SAFETY: `message` is a valid out pointer; this also answers what others sent.
-            while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {}
-            // SAFETY: the window belongs to this thread.
-            unsafe { DestroyWindow(window) }.expect("destroyed");
-        });
-        let window = window.recv().expect("created");
-        (HWND(window as *mut _), owner)
+        }
+
+        fn shown_at_the_end(self) -> bool {
+            self.go_on.send(()).expect("waiting");
+            self.owner.join().expect("owner")
+        }
     }
 
     #[test]
-    #[ignore = "hangs a window without size for ten seconds"]
-    fn a_taskbar_that_hangs_is_left_in_sight_without_waiting() {
-        let (window, owner) = window_that_hangs(Duration::from_secs(10));
-        thread::sleep(Duration::from_secs(8));
-        let hidden = HiddenTaskbar { window };
+    #[ignore = "shows a window without size"]
+    fn a_taskbar_that_does_not_answer_is_hidden_later_without_waiting() {
+        let busy = BusyWindow::new();
         let asked_at = Instant::now();
+        let hidden = HiddenTaskbar::hide(busy.window);
         hidden.hide_again();
         assert!(asked_at.elapsed() < Duration::from_millis(100));
-        assert!(is_visible(window));
-        owner.join().expect("owner");
+        assert!(is_visible(busy.window));
+        assert!(!busy.shown_at_the_end());
     }
 
     #[test]
-    #[ignore = "shows a window without size for two seconds"]
-    fn a_taskbar_that_answers_late_is_hidden() {
-        let (window, owner) = window_that_hangs(Duration::from_secs(2));
-        let hidden = HiddenTaskbar { window };
-        let asked_at = Instant::now();
-        hidden.hide_again();
-        assert!(asked_at.elapsed() > Duration::from_secs(1));
-        owner.join().expect("owner");
+    #[ignore = "shows a window without size"]
+    fn a_taskbar_that_did_not_answer_ends_as_it_was_last_asked() {
+        for (last, is_shown) in [(SW_SHOWNA, true), (SW_HIDE, false)] {
+            let busy = BusyWindow::new();
+            for command in [SW_HIDE, SW_SHOWNA, SW_HIDE, last] {
+                ask(busy.window, command);
+            }
+            assert_eq!(busy.shown_at_the_end(), is_shown);
+        }
+    }
+
+    #[test]
+    #[ignore = "shows a window without size"]
+    fn hiding_again_counts_while_it_was_about_to_be_shown() {
+        let busy = BusyWindow::new();
+        ask(busy.window, SW_HIDE);
+        ask(busy.window, SW_SHOWNA);
+        let _hidden = HiddenTaskbar::hide(busy.window);
+        assert!(!busy.shown_at_the_end());
     }
 }

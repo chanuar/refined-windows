@@ -5,7 +5,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use crate::taskbar::windows_taskbar_is_shown;
+use crate::taskbar::windows_taskbar_comes_back;
 
 const WINDOW_CLASS: PCWSTR = w!("TopLevelWindowForOverflowXamlIsland");
 const VEILED: PCWSTR = w!("RefinedWindows.Veiled");
@@ -23,12 +23,12 @@ pub fn hidden_icons_window() -> Option<HWND> {
 /// window lets any process undo this, also after the one that did it has ended. The Windows
 /// taskbar may come back meanwhile on another thread, so that is checked before and after.
 pub fn veil_hidden_icons() {
-    if windows_taskbar_is_shown() {
+    if windows_taskbar_comes_back() {
         return;
     }
     if let Some(window) = hidden_icons_window() {
         veil(window);
-        if windows_taskbar_is_shown() {
+        if windows_taskbar_comes_back() {
             unveil(window);
         }
     }

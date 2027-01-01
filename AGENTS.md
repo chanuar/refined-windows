@@ -120,7 +120,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 ## Contracts: Windows taskbar and tray
 
 - The Windows taskbar always comes back. The `guard` process shows it when the app ends or when its UI thread misses four probes in a row, and asks the app to hide it again once it answers.
-- Hiding the Windows taskbar waits for Explorer, so it is not hidden while Explorer hangs. The check of every 10 seconds tries again.
+- The bar never waits for Explorer to hide or show the Windows taskbar: it asks with `ShowWindowAsync`, and Explorer does the last thing asked when it answers. Never mix it with `ShowWindow`, which does not keep that order. Only the guard and `restore-taskbar` wait, two seconds at most.
 - The app marks its control window (user data 1) only while it replaces the taskbar; without the mark the guard does nothing.
 - `launch-guard` starts the guard and ends, so ending the app's process tree does not reach it.
 - Tray icons and unread counts are read from the hidden Windows taskbar with UI Automation, only while the own taskbar is shown. Only counts are drawn; an app that shows a mark without a number gets none.
