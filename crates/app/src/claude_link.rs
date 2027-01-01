@@ -8,6 +8,7 @@ use refined_windows_core::claude::{Answer, Place, Report, Request, RequestId, Se
 use refined_windows_core::claude_sessions::Session;
 use refined_windows_core::claude_tasks::Failure;
 use refined_windows_sources::claude::{locate_cli, read_message, read_open_sessions, write_answer};
+use windows::Win32::Foundation::ERROR_INVALID_PARAMETER;
 use windows::core::Result;
 
 use crate::ancestors::is_run_by_the_app;
@@ -29,6 +30,8 @@ const APP_SESSION_PREFIX: &str = "local_";
 
 pub(crate) enum Incoming {
     Told(Report),
+    /// A session from before the bar started.
+    WasOpen(Report),
     Asked {
         id: RequestId,
         report: Report,
@@ -54,7 +57,8 @@ pub(crate) enum Incoming {
     },
 }
 
-/// The hook that waits for an answer. Without one, only Claude can give it.
+/// The hook that waits for an answer. Once this is gone it stops waiting, and without an answer only
+/// Claude can ask for it.
 pub(crate) struct Reply {
     answer: Arc<Mutex<Option<Vec<u8>>>>,
     given: Arc<OwnedHandle>,
@@ -63,6 +67,11 @@ pub(crate) struct Reply {
 impl Reply {
     pub(crate) fn send(self, answer: Answer) {
         *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(write_answer(answer));
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
         let _signaled = signal(&self.given);
     }
 }
@@ -200,9 +209,10 @@ impl Teller {
         else {
             return;
         };
-        self.watch(report.process);
+        let process = report.process;
         let Some(request) = request else {
-            return self.tell(Incoming::Told(report));
+            self.tell(Incoming::Told(report));
+            return self.watch(process);
         };
         let Ok(given) = manual_reset_event().map(Arc::new) else {
             return;
@@ -217,6 +227,7 @@ impl Teller {
                 given: Arc::clone(&given),
             },
         });
+        self.watch(process);
         if hook.ends_before(&[self.stop.as_ref(), given.as_ref()]) {
             return self.tell(Incoming::Withdrawn(id));
         }
@@ -226,7 +237,8 @@ impl Teller {
         }
     }
 
-    /// A terminal that is closed ends its session without a word.
+    /// A terminal that is closed ends its session without a word. The bar hears of the session
+    /// first, because its process may be gone already.
     fn watch(&self, process: Option<u32>) {
         let Some(process) = process else {
             return;
@@ -236,14 +248,19 @@ impl Teller {
             return;
         }
         let teller = self.clone();
-        let _started = thread::Builder::new()
+        let started = thread::Builder::new()
             .name("claude-session".to_owned())
             .spawn(move || teller.wait_for_the_end_of(process));
+        if started.is_err() {
+            self.watched().remove(&process);
+        }
     }
 
     fn wait_for_the_end_of(&self, process: u32) {
-        let has_ended = kernel::process(process)
-            .is_ok_and(|session| wait_for_any(&[self.stop.as_ref(), &session]) == Some(1));
+        let has_ended = match kernel::process(process) {
+            Ok(session) => wait_for_any(&[self.stop.as_ref(), &session]) == Some(1),
+            Err(error) => error.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+        };
         self.watched().remove(&process);
         if has_ended {
             self.tell(Incoming::ProcessEnded(process));
@@ -259,8 +276,9 @@ impl Teller {
             if report.process.is_some_and(is_run_by_the_app) {
                 report.place = Place::App(None);
             }
-            self.watch(report.process);
-            self.tell(Incoming::Told(report));
+            let process = report.process;
+            self.tell(Incoming::WasOpen(report));
+            self.watch(process);
         }
     }
 }
@@ -319,6 +337,7 @@ mod tests {
 
     struct Bar {
         link: ClaudeLink,
+        teller: Teller,
         woken: Receiver<()>,
         name: String,
     }
@@ -335,8 +354,14 @@ mod tests {
                 wake.lock().expect("alive").send(()).ok();
             });
             let log = ErrorLog::in_folder(&std::env::temp_dir());
-            let (link, ..) = ClaudeLink::listen(&name, log, move || wake()).expect("listening");
-            Self { link, woken, name }
+            let (link, teller, _) =
+                ClaudeLink::listen(&name, log, move || wake()).expect("listening");
+            Self {
+                link,
+                teller,
+                woken,
+                name,
+            }
         }
 
         fn hook(&self, event: &str) -> File {
@@ -387,7 +412,8 @@ mod tests {
         let command = Permission::RunCommand("npm test".to_owned());
         assert_eq!(request, Request::Permission(command));
         let second = bar.hook("PermissionRequest");
-        assert!(matches!(bar.next(), Incoming::Asked { .. }));
+        let waiting = bar.next();
+        assert!(matches!(waiting, Incoming::Asked { .. }));
         reply.send(Answer::Allow);
         let mut answer = String::new();
         first.read_to_string(&mut answer).expect("answered");
@@ -397,10 +423,39 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_nobody_will_answer_stops_waiting() {
+        let bar = Bar::new("dropped");
+        let mut hook = bar.hook("PermissionRequest");
+        let Incoming::Asked { reply, .. } = bar.next() else {
+            panic!("a request was expected");
+        };
+        drop(reply);
+        let mut answer = String::new();
+        hook.read_to_string(&mut answer).expect("the pipe ends");
+        assert_eq!(answer, "");
+    }
+
+    #[test]
+    fn a_process_that_is_gone_ends_its_session() {
+        let bar = Bar::new("gone");
+        let mut ended = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "exit"])
+            .spawn()
+            .expect("cmd.exe");
+        let process = ended.id();
+        ended.wait().expect("it ends");
+        drop(ended);
+        bar.teller.watch(Some(process));
+        assert!(matches!(bar.next(), Incoming::ProcessEnded(id) if id == process));
+        assert!(bar.teller.watched().is_empty());
+    }
+
+    #[test]
     fn a_bar_that_ends_leaves_the_answer_to_claude() {
         let bar = Bar::new("stopped");
         let mut hook = bar.hook("PermissionRequest");
-        assert!(matches!(bar.next(), Incoming::Asked { .. }));
+        let waiting = bar.next();
+        assert!(matches!(waiting, Incoming::Asked { .. }));
         drop(bar);
         let mut answer = String::new();
         hook.read_to_string(&mut answer).expect("the pipe ends");
