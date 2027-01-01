@@ -268,7 +268,6 @@ impl State {
             self.refresh_panel();
         }
         self.keep_drag_in_step();
-        self.schedule_tick();
         self.sync_start_keys();
         self.sync_request_card();
     }
@@ -280,9 +279,11 @@ impl State {
             .chain(&self.status)
             .any(|pill| pill.shown_rect().is_some())
             || self.secondaries.iter().any(SecondaryBand::shows_status);
-        let visible = any_bar_shown && power_events::display_is_on();
-        self.presenter.shown_changed(visible);
-        let every = self.presenter.tick().filter(|_| visible);
+        let display_is_on = power_events::display_is_on();
+        self.presenter.shown_changed(any_bar_shown && display_is_on);
+        let in_sight = any_bar_shown || self.requests.shows_a_card();
+        let every = self.presenter.tick();
+        let every = every.filter(|_| in_sight && display_is_on);
         if std::mem::replace(&mut self.ticks_every, every) == every {
             return;
         }
@@ -923,7 +924,6 @@ impl State {
         self.paste_if_ready();
         self.show_new_cards();
         self.sync_request_card();
-        self.schedule_tick();
     }
 
     /// Says whether a pill needs another place.
