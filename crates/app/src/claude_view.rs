@@ -322,6 +322,9 @@ impl ClaudeState {
     }
 
     fn remember_folder(&mut self, report: &Report) {
+        if !self.sessions.is_news(report) {
+            return;
+        }
         let folders = &mut self.tasks.folders;
         let changed = match report.news {
             News::Prompted { .. } => folders.used(&report.folder),
@@ -1060,6 +1063,34 @@ pub(crate) mod tests {
         bar.does(&fix);
         assert_eq!(bar.state.starts, Some(first));
         assert!(bar.state.view == View::List);
+    }
+
+    #[test]
+    fn what_arrives_late_does_not_move_the_folders() {
+        let mut bar = Bar::new();
+        let told = |bar: &mut Bar, session: &str, second: u64, news: News| {
+            let mut told = report(session, news);
+            told.at_milliseconds = second * 1000;
+            bar.state
+                .hear(Incoming::Told(told), &bar.settings, bar.now, SPANISH);
+        };
+        told(&mut bar, "a", 5, works());
+        told(&mut bar, "b", 6, works());
+        let folders = [r"C:\work\b", r"C:\work\a"];
+        assert_eq!(bar.state.tasks.folders.all(), folders);
+        told(&mut bar, "a", 4, works());
+        assert_eq!(bar.state.tasks.folders.all(), folders);
+        told(&mut bar, "a", 8, News::Ended);
+        told(&mut bar, "a", 7, works());
+        assert_eq!(bar.state.tasks.folders.all(), folders);
+        told(&mut bar, "c", 9, News::Ended);
+        let mut was_open = report("c", News::Started);
+        was_open.at_milliseconds = 1000;
+        let was_open = Incoming::WasOpen(was_open);
+        bar.state.hear(was_open, &bar.settings, bar.now, SPANISH);
+        assert_eq!(bar.state.tasks.folders.all(), folders);
+        told(&mut bar, "a", 10, works());
+        assert_eq!(bar.state.tasks.folders.all(), [folders[1], folders[0]]);
     }
 
     #[test]
