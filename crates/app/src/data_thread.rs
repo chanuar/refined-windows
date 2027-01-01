@@ -647,8 +647,7 @@ impl Worker {
             Err(error) => {
                 let now = SystemClock.now();
                 if matches!(error, CodexError::NotInstalled) {
-                    self.scheduler
-                        .reschedule(Job::Codex, MISSING_TOOL_EVERY, now);
+                    self.scheduler.hold(Job::Codex, MISSING_TOOL_EVERY, now);
                 } else {
                     let every = self.codex_every(self.is_codex_high(now));
                     self.scheduler.set_interval(Job::Codex, every, now);
@@ -722,13 +721,16 @@ impl Worker {
     fn catch_up_with_limits(&mut self, now: Timestamp) {
         let codex_every = self.codex_every(self.is_codex_high(now));
         let codex = self.cache.codex.as_ref();
-        if codex.is_some_and(|cached| cached.age(now) >= codex_every) {
+        if codex.is_some_and(|cached| cached.age(now) >= codex_every)
+            && !self.scheduler.is_held(Job::Codex, now)
+        {
             self.scheduler.run_soon(Job::Codex, now);
         }
         let claude_every = self.claude_usage_every();
         if self
             .claude_usage_read_at
             .is_some_and(|read_at| now.elapsed_since(read_at) >= claude_every)
+            && !self.scheduler.is_held(Job::ClaudeUsage, now)
         {
             self.scheduler.run_soon(Job::ClaudeUsage, now);
         }
@@ -1008,7 +1010,7 @@ impl Worker {
                     ClaudeError::UsageNotLocal => self.scheduler.remove(Job::ClaudeUsage),
                     ClaudeError::CliNotFound => {
                         self.scheduler
-                            .reschedule(Job::ClaudeUsage, MISSING_TOOL_EVERY, now);
+                            .hold(Job::ClaudeUsage, MISSING_TOOL_EVERY, now);
                     }
                     _ => {
                         self.claude_usage_missed += 1;
