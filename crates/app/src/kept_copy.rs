@@ -10,14 +10,17 @@ use windows::Graphics::Imaging::{
 use windows::Storage::Streams::{
     DataReader, DataWriter, IRandomAccessStream, InMemoryRandomAccessStream,
 };
-use windows::Win32::Foundation::E_FAIL;
-use windows::core::{HSTRING, Interface, Param, Result};
+use windows::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY};
+use windows::core::{Array, HSTRING, Interface, Param, Result};
 
 use crate::media::decode_with_size;
 
 const LONGEST_LOOK: usize = 10_000;
 const LOOK_SIDE: u32 = 1400;
 const DPI: f64 = 96.0;
+/// Enough for a screenshot of three 4K monitors, or for one of 8K. Each pixel takes four bytes
+/// while the picture is read.
+const MOST_PIXELS: u64 = 40_000_000;
 
 /// An item that was copied, held by the app itself, because Windows forgets the oldest ones.
 #[derive(Debug, PartialEq, Eq)]
@@ -155,8 +158,12 @@ fn only_with(
     content.Contains(format).ok()?.then(read)?.ok()
 }
 
-fn pixels_of(stream: impl Param<IRandomAccessStream>) -> Result<(u32, u32, Vec<u8>)> {
+fn pixels_of(stream: impl Param<IRandomAccessStream>) -> Result<(u32, u32, Array<u8>)> {
     let decoder = BitmapDecoder::CreateAsync(stream)?.join()?;
+    let (width, height) = (decoder.PixelWidth()?, decoder.PixelHeight()?);
+    if u64::from(width) * u64::from(height) > MOST_PIXELS {
+        return Err(E_OUTOFMEMORY.into());
+    }
     let pixels = decoder
         .GetPixelDataTransformedAsync(
             BitmapPixelFormat::Bgra8,
@@ -167,11 +174,7 @@ fn pixels_of(stream: impl Param<IRandomAccessStream>) -> Result<(u32, u32, Vec<u
         )?
         .join()?
         .DetachPixelData()?;
-    Ok((
-        decoder.PixelWidth()?,
-        decoder.PixelHeight()?,
-        pixels.to_vec(),
-    ))
+    Ok((width, height, pixels))
 }
 
 fn as_png(stream: &IRandomAccessStream) -> Result<Vec<u8>> {
@@ -233,7 +236,8 @@ mod tests {
             .expect("written");
         let png = as_png(&written.cast().expect("a stream")).expect("kept");
         let kept = stream_of(&png).expect("read again");
-        assert_eq!(pixels_of(&kept).expect("pixels"), (2, 1, bgra));
+        let (width, height, pixels) = pixels_of(&kept).expect("pixels");
+        assert_eq!((width, height, &pixels[..]), (2, 1, &bgra[..]));
         let copy = KeptCopy {
             text: None,
             html: None,
