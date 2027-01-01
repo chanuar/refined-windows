@@ -86,6 +86,7 @@ impl StartMenuState {
             self.request(StartRequest::Recent);
         } else {
             self.recent.clear();
+            self.forget_icons(|_| true);
             self.request(StartRequest::ForgetRecent);
         }
     }
@@ -94,14 +95,21 @@ impl StartMenuState {
         self.show(StartView::Pinned);
         self.field.clear();
         self.files.clear();
-        let recent = &self.recent;
-        self.icons.forget(
-            |key| match key {
-                IconKey::App(id) => pins.contains(id),
-                IconKey::File(path) => recent.iter().any(|file| file.path == *path),
-            },
-            0,
-        );
+        self.forget_icons(|app| pins.iter().any(|pin| pin == app));
+    }
+
+    /// An icon goes with the path of its file, so it is only kept while the file is in the menu.
+    /// One that is still on its way is not kept when it arrives.
+    fn forget_icons(&mut self, keeps_app: impl Fn(&str) -> bool) {
+        let (recent, files) = (&self.recent, &self.files);
+        let is_kept = |key: &IconKey| match key {
+            IconKey::App(id) => keeps_app(id),
+            IconKey::File(path) => {
+                recent.iter().any(|file| file.path == *path) || files.contains(path)
+            }
+        };
+        self.icons.forget(is_kept, 0);
+        self.icons.wait_only_for(is_kept);
     }
 
     pub(crate) fn take_loaded(&mut self, pins: &[String]) {
@@ -131,7 +139,10 @@ impl StartMenuState {
         match loaded {
             StartLoaded::Apps(apps) => self.apps = apps,
             StartLoaded::ImportedPins(pins) => self.imported_pins = Some(pins),
-            StartLoaded::Recent(recent) if self.recent_wanted => self.recent = recent,
+            StartLoaded::Recent(recent) if self.recent_wanted => {
+                self.recent = recent;
+                self.forget_icons(|_| true);
+            }
             StartLoaded::Recent(_) => {}
             StartLoaded::Files(text, files) => {
                 if text == self.field.text() {
@@ -142,7 +153,9 @@ impl StartMenuState {
             StartLoaded::Icons(icons) => {
                 let now = Instant::now();
                 for (key, icon) in icons {
-                    self.icons.answered(key, icon, now);
+                    if self.icons.is_waiting_for(&key) {
+                        self.icons.answered(key, icon, now);
+                    }
                 }
             }
         }
@@ -350,6 +363,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_icon_that_arrives_after_closing_is_not_kept() {
+        let mut state = with_apps(&["Mail"]);
+        state.typed(&insert("a"));
+        files(&mut state, "a", &["a.txt"]);
+        let file = IconKey::File(PathBuf::from("a.txt"));
+        let pinned = IconKey::App("id.Mail".to_owned());
+        for key in [&file, &pinned] {
+            state.icons.asked(key.clone());
+        }
+        state.closed(&["id.Mail".to_owned()]);
+        assert!(state.icons.should_load(&file, Instant::now()));
+        let picture = Artwork::from_premultiplied_bgra(1, 1, Arc::from([0u8; 4].as_slice()));
+        let late = [&file, &pinned].map(|key| (key.clone(), picture.clone()));
+        state.accept(StartLoaded::Icons(late.into()));
+        assert!(state.icons.get(&file).is_none());
+        assert!(state.icons.get(&pinned).is_some());
+        state.icons.asked(file.clone());
+        state.accept(StartLoaded::Icons(vec![(file.clone(), None)]));
+        state.closed(&[]);
+        assert!(state.icons.should_load(&file, Instant::now()));
+    }
+
+    #[test]
     fn the_recent_files_wait_ready_for_the_next_time() {
         let mut state = with_apps(&["Mail", "Paint"]);
         state.set_recent_wanted(true);
@@ -365,6 +401,10 @@ pub(crate) mod tests {
         let picture = Artwork::from_premultiplied_bgra(1, 1, Arc::from([0u8; 4].as_slice()));
         let other = IconKey::App("id.Paint".to_owned());
         let icons = kept.iter().chain([&other]);
+        icons
+            .clone()
+            .cloned()
+            .for_each(|key| state.icons.asked(key));
         state.accept(StartLoaded::Icons(
             icons.map(|key| (key.clone(), picture.clone())).collect(),
         ));
@@ -373,6 +413,8 @@ pub(crate) mod tests {
         assert!(kept.iter().all(|key| state.icons.get(key).is_some()));
         assert!(state.icons.get(&other).is_none());
         state.set_recent_wanted(false);
+        assert!(state.icons.get(&kept[0]).is_some());
+        assert!(state.icons.get(&kept[1]).is_none());
         assert_eq!(state.recent, []);
         state.accept(StartLoaded::Recent(vec![list]));
         assert_eq!(state.recent, []);

@@ -68,6 +68,15 @@ impl<K: Eq + Hash + Clone> IconCache<K> {
         );
     }
 
+    pub(crate) fn is_waiting_for(&self, key: &K) -> bool {
+        self.pending.contains(key)
+    }
+
+    /// The rest can be asked for again.
+    pub(crate) fn wait_only_for(&mut self, is_wanted: impl Fn(&K) -> bool) {
+        self.pending.retain(is_wanted);
+    }
+
     pub(crate) fn forget(&mut self, is_open: impl Fn(&K) -> bool, closed_to_keep: usize) {
         self.failed.retain(|key, _| is_open(key));
         let closed = self.found.keys().filter(|key| !is_open(key)).count();
