@@ -263,8 +263,10 @@ impl ClaudeState {
                 }
             }
             Incoming::WasOpen(report) => {
-                self.remember_folder(&report);
-                self.sessions.was_open(report);
+                let folder = report.folder.clone();
+                if self.sessions.was_open(report) && self.tasks.folders.add_older([folder]) {
+                    self.save_folders();
+                }
             }
             Incoming::Asked {
                 id,
@@ -1177,6 +1179,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_was_open_hours_ago_goes_after_what_is_known() {
+        const HOURS: u64 = 5 * 3_600_000;
+        let mut bar = Bar::new();
+        let was_open = |bar: &mut Bar, session: &str| {
+            let mut report = report(session, works());
+            report.at_milliseconds -= HOURS;
+            bar.state
+                .hear(Incoming::WasOpen(report), &bar.settings, bar.now, SPANISH);
+        };
+        bar.told("old", works());
+        bar.told("new", works());
+        bar.told("closed", News::Ended);
+        bar.told("hidden", News::Started);
+        let hidden = SessionId::new("hidden");
+        bar.state.sessions.put_away(&hidden);
+        bar.state
+            .tasks
+            .folders
+            .remove(&[r"C:\work\hidden".to_owned()]);
+        for session in ["old", "closed", "hidden", "another"] {
+            was_open(&mut bar, session);
+        }
+        let folders = [r"C:\work\new", r"C:\work\old", r"C:\work\another"];
+        assert_eq!(bar.state.tasks.folders.all(), folders);
+        assert!(bar.state.sessions.get(&hidden).is_none());
+    }
+
+    #[test]
     fn what_arrives_late_does_not_move_the_folders() {
         let mut bar = Bar::new();
         let told = |bar: &mut Bar, session: &str, second: u64, news: News| {
@@ -1193,12 +1223,6 @@ pub(crate) mod tests {
         assert_eq!(bar.state.tasks.folders.all(), folders);
         told(&mut bar, "a", 8, News::Ended);
         told(&mut bar, "a", 7, works());
-        assert_eq!(bar.state.tasks.folders.all(), folders);
-        told(&mut bar, "c", 9, News::Ended);
-        let mut was_open = report("c", News::Started);
-        was_open.at_milliseconds = 1000;
-        let was_open = Incoming::WasOpen(was_open);
-        bar.state.hear(was_open, &bar.settings, bar.now, SPANISH);
         assert_eq!(bar.state.tasks.folders.all(), folders);
         told(&mut bar, "a", 10, works());
         assert_eq!(bar.state.tasks.folders.all(), [folders[1], folders[0]]);

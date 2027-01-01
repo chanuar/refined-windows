@@ -190,10 +190,11 @@ impl Sessions {
         true
     }
 
-    /// One that was open before the bar. What its own reports say is newer.
-    pub fn was_open(&mut self, report: Report) {
-        if self.ended_at(&report.session).is_some() {
-            return;
+    /// One that was open before the bar. What its own reports say is newer, no matter when it
+    /// started. Whether it still is open for the user.
+    pub fn was_open(&mut self, report: Report) -> bool {
+        if self.ended_at(&report.session).is_some() || self.put_away.contains(&report.session) {
+            return false;
         }
         let place = self
             .open
@@ -205,6 +206,7 @@ impl Sessions {
                 self.hear(report);
             }
         }
+        true
     }
 
     fn ended_at(&self, id: &SessionId) -> Option<u64> {
