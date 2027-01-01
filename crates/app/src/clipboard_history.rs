@@ -126,7 +126,8 @@ impl ClipboardHistory {
         let (outbox, answers) = mpsc::channel();
         start_com_thread("clipboard-history", COINIT_APARTMENTTHREADED, move || {
             let mut reader = Reader::new(incidents);
-            while let Some(work) = next_work(&inbox, &mut reader.pictures) {
+            let mut asked = VecDeque::new();
+            while let Some(work) = next_work(&inbox, &mut asked, &mut reader.pictures) {
                 let answer = match work {
                     Work::Request(request) => reader.answer(&request),
                     Work::Picture(item) => reader.picture(item),
@@ -168,12 +169,27 @@ enum Work {
     Picture(String),
 }
 
-/// Pictures take longer than texts, so they wait until nothing else is asked for.
-fn next_work(inbox: &Receiver<ClipboardRequest>, pictures: &mut VecDeque<String>) -> Option<Work> {
-    match inbox.try_recv() {
-        Ok(request) => return Some(Work::Request(request)),
-        Err(TryRecvError::Disconnected) => return None,
-        Err(TryRecvError::Empty) => {}
+/// Pictures take longer than texts, so they wait until nothing else is asked for. Of the previews
+/// only the last one is still wanted.
+fn next_work(
+    inbox: &Receiver<ClipboardRequest>,
+    asked: &mut VecDeque<ClipboardRequest>,
+    pictures: &mut VecDeque<String>,
+) -> Option<Work> {
+    let is_over = loop {
+        match inbox.try_recv() {
+            Ok(request) => asked.push_back(request),
+            Err(error) => break error == TryRecvError::Disconnected,
+        }
+    };
+    let is_look = |request: &ClipboardRequest| matches!(request, ClipboardRequest::Look { .. });
+    while let Some(request) = asked.pop_front() {
+        if !is_look(&request) || !asked.iter().any(is_look) {
+            return Some(Work::Request(request));
+        }
+    }
+    if is_over {
+        return None;
     }
     match pictures.pop_front() {
         Some(picture) => Some(Work::Picture(picture)),
@@ -391,6 +407,34 @@ fn is_same_text(there: Option<&str>, wanted: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn look(item: &str) -> ClipboardRequest {
+        ClipboardRequest::Look {
+            item: item.to_owned(),
+            copy: None,
+        }
+    }
+
+    #[test]
+    fn only_the_last_preview_is_read_and_the_rest_keeps_its_order() {
+        let (requests, inbox) = mpsc::channel();
+        let (mut asked, mut pictures) = (VecDeque::new(), VecDeque::from(["a".to_owned()]));
+        let delete = ClipboardRequest::Delete("b".to_owned());
+        for request in [look("a"), look("b"), delete.clone(), look("c"), look("d")] {
+            requests.send(request).expect("heard");
+        }
+        let mut next = || next_work(&inbox, &mut asked, &mut pictures);
+        assert!(matches!(next(), Some(Work::Request(request)) if request == delete));
+        assert!(matches!(next(), Some(Work::Request(request)) if request == look("d")));
+        assert!(matches!(next(), Some(Work::Picture(picture)) if picture == "a"));
+        requests.send(ClipboardRequest::DeleteAll).expect("heard");
+        drop(requests);
+        assert!(matches!(
+            next(),
+            Some(Work::Request(ClipboardRequest::DeleteAll))
+        ));
+        assert!(next().is_none());
+    }
 
     #[test]
     fn two_things_without_text_are_not_taken_for_the_same() {

@@ -203,7 +203,7 @@ impl ClipboardPanelState {
         let Some(place) = self.pins.iter().position(|pin| pin.item.id == id) else {
             return;
         };
-        let Some(kept) = kept else {
+        let Some(kept) = kept.filter(|kept| kept.copy.bytes() <= MOST_PINNED_BYTES) else {
             self.pins.remove(place);
             return;
         };
@@ -423,14 +423,14 @@ impl ClipboardPanelState {
     }
 }
 
-/// How many of the newest pins fit, and always the last one.
+/// How many of the newest pins fit.
 fn that_fit(sizes: &[usize], most: usize) -> usize {
     let mut taken = 0;
     let fits = |size: &&usize| {
         taken += **size;
         taken <= most
     };
-    sizes.iter().take_while(fits).count().max(1)
+    sizes.iter().take_while(fits).count()
 }
 
 #[cfg(test)]
@@ -634,10 +634,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pin_that_takes_too_much_does_not_push_out_the_others() {
+        let mut state = copied(3);
+        keep(&mut state, "item 0");
+        state.run(&ClipboardCommand::TogglePin("item 1".to_owned()));
+        let kept = Kept {
+            copy: Arc::new(KeptCopy::of_text(&"a".repeat(MOST_PINNED_BYTES + 1))),
+            thumbnail: None,
+        };
+        state.accept(ClipboardAnswer::Kept("item 1".to_owned(), Some(kept)));
+        assert!(state.is_pinned("item 0") && !state.is_pinned("item 1"));
+    }
+
+    #[test]
     fn the_oldest_pins_leave_when_they_take_too_much() {
         assert_eq!(that_fit(&[4, 4, 2], 10), 3);
         assert_eq!(that_fit(&[4, 4, 3], 10), 2);
-        assert_eq!(that_fit(&[11, 1], 10), 1);
         let mut state = copied(25);
         for place in 0..25 {
             keep(&mut state, &format!("item {place}"));
