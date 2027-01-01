@@ -4,6 +4,7 @@ use refined_windows_core::media::Artwork;
 use refined_windows_core::scene::{Action, Area, Color, Scene, Shape, Size, TextMetrics, Weight};
 use refined_windows_core::scroll::ListName;
 
+use crate::card_scenes::longest_beginning;
 use crate::clipboard_history::{CopiedContent, CopiedItem};
 use crate::clipboard_panel::Preview;
 use crate::clipboard_scenes::{
@@ -212,9 +213,12 @@ fn folded(text: &str, room: f32, width_of: impl Fn(&str) -> f32) -> Vec<String> 
     for line in text.lines() {
         let line = line.replace('\t', "    ");
         let mut rest = line.trim_end();
-        while !rest.is_empty() && width_of(rest) > room {
-            let end = longest_start(rest, room, &width_of);
-            let (start, next) = rest.split_at(end);
+        loop {
+            let most = longest_beginning(rest, room, &width_of);
+            if most == rest.len() {
+                break;
+            }
+            let (start, next) = rest.split_at(between_words(rest, most));
             lines.push(start.trim_end().to_owned());
             rest = next.trim_start();
         }
@@ -223,11 +227,8 @@ fn folded(text: &str, room: f32, width_of: impl Fn(&str) -> f32) -> Vec<String> 
     lines
 }
 
-/// Where to cut a line that does not fit.
-fn longest_start(line: &str, room: f32, width_of: impl Fn(&str) -> f32) -> usize {
-    let ends: Vec<usize> = line.char_indices().map(|(at, _)| at).skip(1).collect();
-    let fitting = ends.partition_point(|end| width_of(&line[..*end]) <= room);
-    let most = ends[fitting.max(1) - 1];
+/// Where to cut a line of which only the beginning fits.
+fn between_words(line: &str, most: usize) -> usize {
     let indent = line.len() - line.trim_start().len();
     let after_space = line[..most].rfind(' ').map(|space| space + 1);
     after_space.filter(|end| *end > indent).unwrap_or(most)

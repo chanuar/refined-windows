@@ -8,7 +8,7 @@ use refined_windows_core::corners;
 use refined_windows_core::scene::{Action, Area, Color, Point, Scene, TextStyle, Weight};
 use refined_windows_shell::PillView;
 
-use crate::card_scenes::wrapped;
+use crate::card_scenes::{longest_beginning, wrapped};
 use crate::claude_panel::icon_button;
 use crate::claude_pill::{Stage, draw_dot};
 use crate::claude_words::activity;
@@ -265,7 +265,7 @@ impl<'a> Card<'a> {
         let width_of = |text: &str| self.column.measure(text, text_style).width;
         text.lines()
             .flat_map(|line| wrapped(line, room, width_of))
-            .flat_map(|line| cut(&line, room, width_of))
+            .flat_map(|line| cut(&line, room, width_of).collect::<Vec<_>>())
             .collect()
     }
 
@@ -462,13 +462,18 @@ impl<'a> Card<'a> {
         self.column.gap(CHOICE_GAP);
     }
 
+    /// One more than what fits on the card at most.
     fn code_lines(&self, text: &str) -> Vec<String> {
         let code = code_style(CODE_SIZE, self.column.palette.text());
         let room = self.column.width() - CODE_PADDING * 2.0;
         let width_of = |text: &str| self.column.measure(text, code).width;
         text.lines()
+            .map(|line| line.replace('\t', TAB))
+            .flat_map(|line| {
+                let parts = cut(&line, room, width_of);
+                parts.take(MOST_CODE_LINES + 1).collect::<Vec<_>>()
+            })
             .take(MOST_CODE_LINES + 1)
-            .flat_map(|line| cut(&line.replace('\t', TAB), room, width_of))
             .collect()
     }
 
@@ -538,21 +543,14 @@ impl<'a> Card<'a> {
 }
 
 /// In parts that fit, wherever the text has to be cut.
-fn cut(line: &str, room: f32, width_of: impl Fn(&str) -> f32) -> Vec<String> {
-    if width_of(line) <= room {
-        return vec![line.to_owned()];
-    }
-    let mut parts = vec![String::new()];
-    for character in line.chars() {
-        let part = parts.last().map_or("", String::as_str);
-        if !part.is_empty() && width_of(&format!("{part}{character}")) > room {
-            parts.push(String::new());
-        }
-        if let Some(part) = parts.last_mut() {
-            part.push(character);
-        }
-    }
-    parts
+fn cut(line: &str, room: f32, width_of: impl Fn(&str) -> f32) -> impl Iterator<Item = String> {
+    let mut rest = Some(line);
+    std::iter::from_fn(move || {
+        let line = rest?;
+        let (part, next) = line.split_at(longest_beginning(line, room, &width_of));
+        rest = (!next.is_empty()).then_some(next);
+        Some(part.to_owned())
+    })
 }
 
 #[cfg(test)]
@@ -655,7 +653,20 @@ mod tests {
     #[test]
     fn a_word_too_long_is_cut_where_it_has_to() {
         let width_of = |text: &str| f32::from(u8::try_from(text.len()).expect("short"));
-        assert_eq!(cut("abcdefgh", 3.0, width_of), ["abc", "def", "gh"]);
-        assert_eq!(cut("", 3.0, width_of), [""]);
+        let parts = |text| cut(text, 3.0, width_of).collect::<Vec<_>>();
+        assert_eq!(parts("abcdefgh"), ["abc", "def", "gh"]);
+        assert_eq!(parts(""), [""]);
+    }
+
+    #[test]
+    fn a_huge_command_is_told_to_be_too_long() {
+        for command in ["a".repeat(1_000_000), "a\n".repeat(500_000)] {
+            let permission = Permission::RunCommand(command);
+            let card = card_of(Request::Permission(permission), 1000.0);
+            let drawn = texts(&card.scene);
+            let why = "Es demasiado largo para verlo entero aquí.";
+            assert!(drawn.iter().any(|text| *text == why));
+            assert!(!commands(&card).contains(&&ClaudeCommand::Allow(RequestId(1))));
+        }
     }
 }
