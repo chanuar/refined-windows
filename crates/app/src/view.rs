@@ -793,7 +793,7 @@ impl<C: Clock> AppPresenter<C> {
                         WindowKind::Short => short_label(&window, self.locale()),
                         WindowKind::Weekly => long_label(&window, self.locale()),
                     };
-                    sender.notify(alert, label, now, &self.alerts, self.locale());
+                    sender.notify(alert, label, now, self.locale());
                 }
             }
         }

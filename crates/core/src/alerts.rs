@@ -23,6 +23,17 @@ pub struct Alert {
     pub resets_at: Timestamp,
 }
 
+impl Alert {
+    pub const fn notified(&self) -> Notified {
+        Notified {
+            service: self.service,
+            window: self.window,
+            resets_at: self.resets_at,
+            level: self.level,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Notified {
     pub service: Service,
@@ -69,19 +80,15 @@ impl AlertMemory {
         if level == Level::Normal || self.already_notified(service, window, resets_at, level) {
             return None;
         }
-        self.remember(Notified {
-            service,
-            window,
-            resets_at,
-            level,
-        });
-        Some(Alert {
+        let alert = Alert {
             service,
             window,
             level,
             percent: used,
             resets_at,
-        })
+        };
+        self.remember(alert.notified());
+        Some(alert)
     }
 
     fn already_notified(
@@ -102,7 +109,7 @@ impl AlertMemory {
             .find(|record| record.service == service && record.window == window)
     }
 
-    fn remember(&mut self, record: Notified) {
+    pub fn remember(&mut self, record: Notified) {
         self.notified
             .retain(|kept| kept.service != record.service || kept.window != record.window);
         self.notified.push(record);

@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use refined_windows_core::alerts::{Alert, AlertMemory, Notified, Service, WindowKind};
-use refined_windows_core::time::Timestamp;
+use refined_windows_core::time::{Clock, SystemClock, Timestamp};
 use refined_windows_core::usage::Level;
 use serde::{Deserialize, Serialize};
 
@@ -37,11 +37,22 @@ pub(crate) fn load(path: &Path) -> AlertMemory {
 
 struct Notice {
     content: CardContent,
-    records: Option<Vec<Record>>,
+    alert: Option<Notified>,
+}
+
+impl Notice {
+    fn is_replaced_by(&self, newer: &Self) -> bool {
+        let window = |alert: Notified| (alert.service, alert.window);
+        self.alert.is_some() && self.alert.map(window) == newer.alert.map(window)
+    }
+
+    fn is_over(&self, now: Timestamp) -> bool {
+        self.alert.is_some_and(|alert| alert.resets_at <= now)
+    }
 }
 
 struct Unshown {
-    content: CardContent,
+    notice: Notice,
     attempts: u32,
 }
 
@@ -70,24 +81,17 @@ impl AlertSender {
         Ok(Self { notices, cards })
     }
 
-    pub(crate) fn notify(
-        &self,
-        alert: Alert,
-        window_label: &str,
-        now: Timestamp,
-        memory: &AlertMemory,
-        locale: Locale,
-    ) {
+    pub(crate) fn notify(&self, alert: Alert, window_label: &str, now: Timestamp, locale: Locale) {
         let _sent = self.notices.send(Notice {
             content: CardContent::Usage(message(alert, window_label, now, locale)),
-            records: Some(memory.records().iter().map(to_record).collect()),
+            alert: Some(alert.notified()),
         });
     }
 
     pub(crate) fn tell(&self, title: String, body: String) {
         let _sent = self.notices.send(Notice {
             content: CardContent::Message { title, body },
-            records: None,
+            alert: None,
         });
     }
 
@@ -112,6 +116,15 @@ fn deliver(
     retry_after: Duration,
     show: impl Fn(&CardContent) -> bool,
 ) {
+    let mut shown = load(path);
+    let mut tell = |notice: &Notice| {
+        let is_shown = show(&notice.content);
+        if is_shown && let Some(alert) = notice.alert {
+            shown.remember(alert);
+            let _saved = save(path, &shown);
+        }
+        is_shown
+    };
     let mut unshown: Vec<Unshown> = Vec::new();
     loop {
         let received = if unshown.is_empty() {
@@ -121,27 +134,29 @@ fn deliver(
         };
         match received {
             Ok(notice) => {
-                if let Some(records) = &notice.records {
-                    let _saved = save(path, records);
-                }
-                if !show(&notice.content) {
+                unshown.retain(|older| !older.notice.is_replaced_by(&notice));
+                if !tell(&notice) {
                     unshown.push(Unshown {
-                        content: notice.content,
+                        notice,
                         attempts: 1,
                     });
                 }
             }
-            Err(RecvTimeoutError::Timeout) => unshown.retain_mut(|notice| {
-                notice.attempts += 1;
-                !show(&notice.content) && notice.attempts < MAX_ATTEMPTS
-            }),
+            Err(RecvTimeoutError::Timeout) => {
+                let now = SystemClock.now();
+                unshown.retain_mut(|Unshown { notice, attempts }| {
+                    *attempts += 1;
+                    !notice.is_over(now) && !tell(notice) && *attempts < MAX_ATTEMPTS
+                });
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
 }
 
-fn save(path: &Path, records: &[Record]) -> io::Result<()> {
-    durable_file::replace(path, &serde_json::to_vec(records)?)
+fn save(path: &Path, shown: &AlertMemory) -> io::Result<()> {
+    let records: Vec<Record> = shown.records().iter().map(to_record).collect();
+    durable_file::replace(path, &serde_json::to_vec(&records)?)
 }
 
 pub(crate) fn message(
@@ -230,9 +245,7 @@ mod tests {
 
     #[test]
     fn the_last_alert_is_the_one_kept_on_disk() {
-        let folder =
-            std::env::temp_dir().join(format!("refined-windows-alerts-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("temp folder");
+        let folder = temp_folder("kept");
         let path = folder.join(FILE_NAME);
         let (sender, notices) = mpsc::channel();
         let (_outbox, cards) = mpsc::channel();
@@ -243,12 +256,6 @@ mod tests {
         let now = Timestamp::from_unix_seconds(1_900_000_000);
         let mut kept = Vec::new();
         for service in [Service::Codex, Service::Claude] {
-            kept.push(Notified {
-                service,
-                window: WindowKind::Short,
-                resets_at: now,
-                level: Level::Warning,
-            });
             let alert = Alert {
                 service,
                 window: WindowKind::Short,
@@ -256,8 +263,8 @@ mod tests {
                 percent: Percent::new(83.0).expect("valid"),
                 resets_at: now,
             };
-            let memory = AlertMemory::from_records(kept.iter().copied());
-            alert_sender.notify(alert, "Ventana de 5 horas", now, &memory, SPANISH);
+            kept.push(alert.notified());
+            alert_sender.notify(alert, "Ventana de 5 horas", now, SPANISH);
         }
         drop(alert_sender);
         let shown = std::cell::Cell::new(0);
@@ -271,6 +278,92 @@ mod tests {
         assert_eq!(saved.records(), kept);
     }
 
+    fn temp_folder(name: &str) -> PathBuf {
+        let name = format!("refined-windows-alerts-{name}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).expect("temp folder");
+        folder
+    }
+
+    fn about(service: Service, level: Level, resets_in: Duration) -> Notice {
+        Notice {
+            content: CardContent::Message {
+                title: format!("{service:?} {level:?}"),
+                body: String::new(),
+            },
+            alert: Some(Notified {
+                service,
+                window: WindowKind::Short,
+                resets_at: SystemClock.now().plus(resets_in),
+                level,
+            }),
+        }
+    }
+
+    /// The titles shown, when none can be at first, and what is kept on disk.
+    fn delivered(name: &str, notices: Vec<Notice>, failures: usize) -> (Vec<String>, AlertMemory) {
+        let folder = temp_folder(name);
+        let path = folder.join(FILE_NAME);
+        let (sender, inbox) = mpsc::channel();
+        for notice in notices {
+            sender.send(notice).expect("open");
+        }
+        let sender = std::cell::Cell::new(Some(sender));
+        let attempts = std::cell::Cell::new(0);
+        let titles = std::cell::RefCell::new(Vec::new());
+        deliver(&inbox, &path, Duration::from_millis(1), |content| {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == MAX_ATTEMPTS as usize {
+                drop(sender.take());
+            }
+            let CardContent::Message { title, .. } = content else {
+                return false;
+            };
+            let is_shown = attempts.get() > failures;
+            if is_shown {
+                titles.borrow_mut().push(title.clone());
+                drop(sender.take());
+            }
+            is_shown
+        });
+        let saved = load(&path);
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+        (titles.into_inner(), saved)
+    }
+
+    const HOUR: Duration = Duration::from_hours(1);
+
+    #[test]
+    fn an_alert_that_was_never_shown_is_told_again_after_a_restart() {
+        let alert = || vec![about(Service::Claude, Level::Critical, HOUR)];
+        let (titles, saved) = delivered("never", alert(), usize::MAX);
+        assert_eq!(titles, Vec::<String>::new());
+        assert_eq!(saved, AlertMemory::default());
+
+        let (titles, saved) = delivered("later", alert(), 2);
+        assert_eq!(titles, ["Claude Critical"]);
+        assert_eq!(saved.records().len(), 1);
+    }
+
+    #[test]
+    fn a_retry_ends_when_a_newer_alert_of_its_window_comes() {
+        let alerts = vec![
+            about(Service::Claude, Level::Warning, HOUR),
+            about(Service::Claude, Level::Critical, HOUR),
+        ];
+        let (titles, saved) = delivered("replaced", alerts, 1);
+        assert_eq!(titles, ["Claude Critical"]);
+        assert_eq!(saved.records()[0].level, Level::Critical);
+    }
+
+    #[test]
+    fn an_alert_is_not_tried_again_once_its_window_is_over() {
+        let now = SystemClock.now();
+        let alert = about(Service::Codex, Level::Warning, HOUR);
+        assert!(!alert.is_over(now));
+        assert!(alert.is_over(now.plus(HOUR + HOUR)));
+    }
+
     fn attempts_until_shown_on(successful_attempt: u32) -> u32 {
         let (sender, notices) = mpsc::channel();
         let message = Notice {
@@ -278,7 +371,7 @@ mod tests {
                 title: "Aviso".to_owned(),
                 body: String::new(),
             },
-            records: None,
+            alert: None,
         };
         sender.send(message).expect("open");
         let sender = std::cell::Cell::new(Some(sender));
