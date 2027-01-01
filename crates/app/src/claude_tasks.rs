@@ -33,6 +33,13 @@ impl Places {
     }
 }
 
+/// What a new session is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Start {
+    Task(String),
+    Fix(Failure),
+}
+
 /// What a new session of Claude Code starts with. The text waits here until it is used.
 pub(crate) struct Tasks {
     pub(crate) field: TextField,
@@ -104,22 +111,35 @@ impl Tasks {
     pub(crate) fn start(
         &mut self,
         folder: &str,
-        failure: Option<&Failure>,
+        start: &Start,
         wanted: TaskPlace,
         locale: Locale,
     ) -> String {
-        let text = if let Some(failure) = failure {
-            let is_known = self.clone_of(failure).as_deref() == Some(folder);
-            if let Some(address) = failure.address().filter(|_| !is_known) {
-                self.chosen.insert(address, folder.to_owned());
+        let text = match start {
+            Start::Fix(failure) => {
+                let is_known = self.clone_of(failure).as_deref() == Some(folder);
+                if let Some(address) = failure.address().filter(|_| !is_known) {
+                    self.chosen.insert(address, folder.to_owned());
+                }
+                how_to_fix(failure, locale)
             }
-            how_to_fix(failure, locale)
-        } else {
-            let text = self.field.text().trim().to_owned();
-            self.field.clear();
-            text
+            Start::Task(text) => {
+                // The user may have written another one while choosing the folder of this one.
+                if self.field.text() == text {
+                    self.field.clear();
+                }
+                text.trim().to_owned()
+            }
         };
         link_to_start(self.places.nearest_to(wanted), folder, &text)
+    }
+
+    /// Without a failure it is for what the user has written.
+    pub(crate) fn start_of(&self, failure: Option<&Failure>) -> Start {
+        failure.map_or_else(
+            || Start::Task(self.field.text().to_owned()),
+            |failure| Start::Fix(failure.clone()),
+        )
     }
 }
 
@@ -293,9 +313,14 @@ pub(crate) mod tests {
         let asked = [address.clone()];
         tasks.found_clones(&asked, found(), &[]);
         assert_eq!(tasks.clone_of(&failure()).as_deref(), Some(r"C:\found"));
-        tasks.start(r"C:\found", Some(&failure()), TaskPlace::App, SPANISH);
+        tasks.start(r"C:\found", &Start::Fix(failure()), TaskPlace::App, SPANISH);
         assert_eq!(tasks.chosen_folders(), [""; 0]);
-        tasks.start(r"C:\chosen", Some(&failure()), TaskPlace::App, SPANISH);
+        tasks.start(
+            r"C:\chosen",
+            &Start::Fix(failure()),
+            TaskPlace::App,
+            SPANISH,
+        );
         tasks.found_clones(&asked, found(), &[]);
         assert_eq!(tasks.clone_of(&failure()).as_deref(), Some(r"C:\chosen"));
         tasks.found_clones(&asked, HashMap::new(), &tasks.chosen_folders());
@@ -305,7 +330,7 @@ pub(crate) mod tests {
     #[test]
     fn the_same_repository_in_another_site_is_another_one() {
         let mut tasks = Tasks::default();
-        tasks.start(r"C:\shop", Some(&failure()), TaskPlace::App, SPANISH);
+        tasks.start(r"C:\shop", &Start::Fix(failure()), TaskPlace::App, SPANISH);
         let elsewhere = Failure {
             url: "https://gitlab.example.com/ana/shop/-/pipelines/7".to_owned(),
             ..failure()
@@ -317,10 +342,11 @@ pub(crate) mod tests {
     fn a_task_is_forgotten_once_it_starts_and_a_failure_leaves_it_alone() {
         let mut tasks = Tasks::default();
         tasks.field.set(" Add a test ");
-        let fix = tasks.start(r"C:\shop", Some(&failure()), TaskPlace::App, SPANISH);
+        let fix = tasks.start(r"C:\shop", &Start::Fix(failure()), TaskPlace::App, SPANISH);
         assert!(fix.contains("workflow"));
         assert_eq!(tasks.clone_of(&failure()).as_deref(), Some(r"C:\shop"));
-        let task = tasks.start(r"C:\shop", None, TaskPlace::App, SPANISH);
+        let written = tasks.start_of(None);
+        let task = tasks.start(r"C:\shop", &written, TaskPlace::App, SPANISH);
         assert!(task.ends_with("&q=Add%20a%20test"), "{task}");
         assert!(tasks.field.is_blank());
     }

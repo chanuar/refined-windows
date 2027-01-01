@@ -19,7 +19,7 @@ use crate::claude_link::{self, ClaudeLink, Incoming, Reply};
 use crate::claude_panel::{ClaudeList, claude_list, claude_options};
 use crate::claude_pill::{Stage, claude_pill};
 use crate::claude_task_scenes::{ask_folder, new_task};
-use crate::claude_tasks::Tasks;
+use crate::claude_tasks::{Start, Tasks};
 use crate::format;
 use crate::language::Locale;
 use crate::local_time::to_local;
@@ -326,14 +326,14 @@ impl ClaudeState {
                 }
                 // A search that ended meanwhile may know better.
                 if self.tasks.clone_of(&failure).as_deref() == Some(&folder) {
-                    self.start(&folder, Some(&failure), settings, locale);
+                    self.start(&folder, &Start::Fix(failure), settings, locale);
                 } else {
                     self.fix(&failure);
                     self.asks_for_a_folder = self.checking.is_none();
                 }
             }
-            Incoming::Chosen { folder, failure } => {
-                self.start(&folder, failure.as_ref(), settings, locale);
+            Incoming::Chosen { folder, start } => {
+                self.start(&folder, &start, settings, locale);
             }
         }
     }
@@ -405,17 +405,11 @@ impl ClaudeState {
         }
     }
 
-    fn start(
-        &mut self,
-        folder: &str,
-        failure: Option<&Failure>,
-        settings: &ClaudeSettings,
-        locale: Locale,
-    ) {
+    fn start(&mut self, folder: &str, start: &Start, settings: &ClaudeSettings, locale: Locale) {
         if self.tasks.folders.used(folder) {
             self.save_folders();
         }
-        let link = self.tasks.start(folder, failure, settings.opens_in, locale);
+        let link = self.tasks.start(folder, start, settings.opens_in, locale);
         self.starts = Some(link);
     }
 
@@ -591,24 +585,29 @@ impl ClaudeState {
             }
             ClaudeCommand::SetTask(text) => self.tasks.field.set(text),
             ClaudeCommand::StartTask => match self.tasks.folders.all().first().cloned() {
-                Some(folder) => self.start(&folder, None, settings, locale),
+                Some(folder) => {
+                    let start = self.tasks.start_of(None);
+                    self.start(&folder, &start, settings, locale);
+                }
                 None => self.choose_folder(None, locale),
             },
             ClaudeCommand::StartTaskIn(folder, failure) => {
-                self.start(folder, failure.as_ref(), settings, locale);
+                let start = self.tasks.start_of(failure.as_ref());
+                self.start(folder, &start, settings, locale);
             }
-            ClaudeCommand::ChooseFolder(failure) => self.choose_folder(failure.clone(), locale),
+            ClaudeCommand::ChooseFolder(failure) => self.choose_folder(failure.as_ref(), locale),
             ClaudeCommand::Fix(failure) => self.fix(failure),
             _ => {}
         }
     }
 
-    fn choose_folder(&self, failure: Option<Failure>, locale: Locale) {
+    fn choose_folder(&self, failure: Option<&Failure>, locale: Locale) {
         let title = locale.pick(
             "Elige la carpeta para Claude",
             "Choose the folder for Claude",
         );
-        self.ask(Job::Choose { title, failure });
+        let start = self.tasks.start_of(failure);
+        self.ask(Job::Choose { title, start });
     }
 
     fn open(&mut self, session: &SessionId, now: Timestamp) {
@@ -1107,6 +1106,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_folder_chosen_late_leaves_the_next_task_alone() {
+        let mut bar = Bar::new();
+        bar.does(&ClaudeCommand::ShowNewTask);
+        bar.state.typed(&TextEdit::Insert("First".to_owned()));
+        let asked_with = bar.state.tasks.start_of(None);
+        bar.does(&ClaudeCommand::SetTask("Second".to_owned()));
+        let chosen = |start| Incoming::Chosen {
+            folder: r"C:\shop".to_owned(),
+            start,
+        };
+        bar.state
+            .hear(chosen(asked_with), &bar.settings, bar.now, SPANISH);
+        let link = bar.state.starts.take().expect("a link");
+        assert!(link.ends_with("&q=First"));
+        assert_eq!(bar.state.tasks.field.text(), "Second");
+        let asked_with = bar.state.tasks.start_of(None);
+        bar.state
+            .hear(chosen(asked_with), &bar.settings, bar.now, SPANISH);
+        assert_eq!(bar.state.tasks.field.text(), "");
+    }
+
+    #[test]
     fn a_failure_asks_for_its_folder_only_once() {
         let mut bar = Bar::new();
         let fix = ClaudeCommand::Fix(failure());
@@ -1123,7 +1144,7 @@ pub(crate) mod tests {
         assert_eq!(bar.state.tasks.folders.all(), [""; 0]);
         let chosen = Incoming::Chosen {
             folder: r"C:\code\shop".to_owned(),
-            failure: Some(failure()),
+            start: Start::Fix(failure()),
         };
         bar.state.hear(chosen, &bar.settings, bar.now, SPANISH);
         let first = bar.state.starts.take().expect("a link");
