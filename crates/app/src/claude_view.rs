@@ -71,6 +71,28 @@ enum OpenPanel {
     Another,
 }
 
+/// Why the bar does not hear the sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Trouble {
+    Settings,
+    Listening,
+}
+
+impl Trouble {
+    pub(crate) const fn told_in(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Settings => locale.pick(
+                "No se han podido cambiar los ajustes de Claude Code",
+                "The settings of Claude Code could not be changed",
+            ),
+            Self::Listening => locale.pick(
+                "No se puede recibir lo que cuenta Claude Code. Se volverá a intentar.",
+                "What Claude Code tells cannot be received. It will be tried again.",
+            ),
+        }
+    }
+}
+
 /// What the panel shows.
 #[derive(Default, PartialEq, Eq)]
 enum View {
@@ -87,7 +109,8 @@ pub(crate) struct ClaudeState {
     take_hooks_out: Option<Box<dyn Fn()>>,
     pub(crate) sessions: Sessions,
     replies: HashMap<RequestId, Reply>,
-    pub(crate) hooks_failed: bool,
+    hooks_failed: bool,
+    is_deaf: bool,
     view: View,
     tasks: Tasks,
     /// The link of a new session, for who can open it.
@@ -151,7 +174,20 @@ impl ClaudeState {
 
     pub(crate) fn run_while(&mut self, is_on: bool) {
         self.link.run_while(is_on);
-        self.hooks_failed = is_on && self.link.running.is_none();
+        if !is_on || self.link.running.is_none() {
+            self.is_deaf = is_on;
+            self.hooks_failed = false;
+        }
+    }
+
+    pub(crate) const fn trouble(&self) -> Option<Trouble> {
+        if self.hooks_failed {
+            Some(Trouble::Settings)
+        } else if self.is_deaf {
+            Some(Trouble::Listening)
+        } else {
+            None
+        }
     }
 
     pub(crate) const fn is_running(&self) -> bool {
@@ -245,8 +281,12 @@ impl ClaudeState {
             Incoming::Withdrawn(id) => {
                 self.sessions.requests.remove(id, now);
             }
-            Incoming::ProcessEnded(process) => self.sessions.process_ended(process),
+            Incoming::ProcessEnded {
+                process,
+                at_milliseconds,
+            } => self.sessions.process_ended(process, at_milliseconds),
             Incoming::HooksReady(are_ready) => self.hooks_failed = !are_ready,
+            Incoming::Listening(listens) => self.is_deaf = !listens,
             Incoming::Folders(known) => {
                 let has_newer = !self.tasks.folders.all().is_empty();
                 if self.tasks.folders.add_older(known) && has_newer {
@@ -403,7 +443,7 @@ impl ClaudeState {
             stage,
             scrolled: self.list.scrolled,
             closing: self.closing.as_ref(),
-            hooks_failed: self.hooks_failed,
+            trouble: self.trouble(),
             now: drawing.now,
         });
         self.list = list;
@@ -844,7 +884,10 @@ pub(crate) mod tests {
         bar.later(Duration::ZERO);
         assert_eq!(bar.on_card(), Some("b"));
         assert_eq!(bar.state.replies.len(), 1);
-        let ended = Incoming::ProcessEnded(7);
+        let ended = Incoming::ProcessEnded {
+            process: 7,
+            at_milliseconds: u64::MAX,
+        };
         bar.state.hear(ended, &bar.settings, bar.now, SPANISH);
         bar.later(Duration::ZERO);
         assert!(bar.state.sessions.is_empty());

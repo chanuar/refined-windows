@@ -3,22 +3,24 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::Duration;
 
 use refined_windows_core::claude::{Answer, Place, Report, Request, RequestId, SessionId};
 use refined_windows_core::claude_sessions::Session;
 use refined_windows_core::claude_tasks::Failure;
 use refined_windows_sources::claude::{locate_cli, read_message, read_open_sessions, write_answer};
 use windows::Win32::Foundation::ERROR_INVALID_PARAMETER;
-use windows::core::Result;
+use windows::core::{Error, Result};
 
 use crate::ancestors::is_run_by_the_app;
 use crate::claude_folders::{self, Job};
+use crate::claude_hook::now_in_milliseconds;
 use crate::claude_hooks;
 use crate::claude_pipe::{Line, pipe_name};
 use crate::claude_tasks::Places;
 use crate::claude_terminal;
 use crate::error_log::ErrorLog;
-use crate::kernel::{self, OwnedHandle, manual_reset_event, signal, wait_for_any};
+use crate::kernel::{self, OwnedHandle, ends_within, manual_reset_event, signal, wait_for_any};
 use crate::own_process;
 use crate::unfinished::Unfinished;
 
@@ -27,6 +29,11 @@ const APP_LINK: &str = "claude://claude.ai/epitaxy/";
 /// The desktop app goes to the session when it is one of its own.
 const APP_LINK_BY_ID: &str = "claude://resume?session=";
 const APP_SESSION_PREFIX: &str = "local_";
+
+const FIRST_PAUSE: Duration = Duration::from_millis(50);
+const LONGEST_PAUSE: Duration = Duration::from_mins(1);
+/// The one from before may take a moment to let go of the pipe.
+const FAILURES_WORTH_TELLING: u32 = 5;
 
 pub(crate) enum Incoming {
     Told(Report),
@@ -40,8 +47,13 @@ pub(crate) enum Incoming {
     },
     /// It was answered in Claude, or its session ended.
     Withdrawn(RequestId),
-    ProcessEnded(u32),
+    ProcessEnded {
+        process: u32,
+        at_milliseconds: u64,
+    },
     HooksReady(bool),
+    /// Whether the hooks can reach the bar. It is only told when it changes.
+    Listening(bool),
     /// The ones known before the bar started.
     Folders(Vec<String>),
     Surveyed {
@@ -117,7 +129,9 @@ impl ClaudeLink {
             .name("claude-folders".to_owned())
             .spawn(move || {
                 let _until_it_ends = unfinished;
-                claude_folders::attend(&folders, &jobs, move |incoming| {
+                let stop = Arc::clone(&about_folders.stop);
+                let is_over = move || ends_within(&stop, Duration::ZERO);
+                claude_folders::attend(&folders, &jobs, is_over, move |incoming| {
                     about_folders.tell(incoming);
                 });
             });
@@ -145,15 +159,11 @@ impl ClaudeLink {
             wake: Arc::new(wake),
             watched: Arc::default(),
         };
-        let first = Line::open(name, true)?;
+        let first = Line::open(name, true).ok();
         let (name, listener) = (name.to_owned(), teller.clone());
         thread::Builder::new()
             .name("claude-pipe".to_owned())
-            .spawn(move || {
-                if let Err(error) = listener.listen(&name, first) {
-                    log.write(LOG_NAME, error.code());
-                }
-            })?;
+            .spawn(move || listener.listen(&name, first, &log))?;
         let link = Self {
             stop,
             incoming,
@@ -192,19 +202,50 @@ impl Teller {
         }
     }
 
-    fn listen(&self, name: &str, first: Line) -> Result<()> {
-        let mut line = first;
+    /// Until it is time to stop. The line from before is kept until the next one opens, so that no
+    /// other program can take the name.
+    fn listen(&self, name: &str, first: Option<Line>, log: &ErrorLog) {
+        let mut waits = Attempts::new(self, log);
         let mut last_id = 0;
-        while line.wait_for_a_hook(&self.stop)? {
-            let next = Line::open(name, false)?;
+        let Some(mut line) = first.or_else(|| self.open(name, true, log)) else {
+            return;
+        };
+        loop {
+            let has_come = match line.wait_for_a_hook(&self.stop) {
+                Ok(true) => {
+                    waits.worked();
+                    true
+                }
+                Err(error) if waits.failed(&error) => false,
+                Ok(false) | Err(_) => return,
+            };
+            let Some(next) = self.open(name, false, log) else {
+                return;
+            };
             let hook = std::mem::replace(&mut line, next);
-            last_id += 1;
-            let (teller, id) = (self.clone(), RequestId(last_id));
-            let _started = thread::Builder::new()
-                .name("claude-hook".to_owned())
-                .spawn(move || teller.attend(&hook, id));
+            if has_come {
+                last_id += 1;
+                let (teller, id) = (self.clone(), RequestId(last_id));
+                let _started = thread::Builder::new()
+                    .name("claude-hook".to_owned())
+                    .spawn(move || teller.attend(&hook, id));
+            }
         }
-        Ok(())
+    }
+
+    /// Nothing when it is time to stop.
+    fn open(&self, name: &str, is_first: bool, log: &ErrorLog) -> Option<Line> {
+        let mut attempts = Attempts::new(self, log);
+        loop {
+            match Line::open(name, is_first) {
+                Ok(line) => {
+                    attempts.worked();
+                    return Some(line);
+                }
+                Err(error) if attempts.failed(&error) => {}
+                Err(_) => return None,
+            }
+        }
     }
 
     fn attend(&self, hook: &Line, id: RequestId) {
@@ -268,7 +309,10 @@ impl Teller {
         };
         self.watched().remove(&process);
         if has_ended {
-            self.tell(Incoming::ProcessEnded(process));
+            self.tell(Incoming::ProcessEnded {
+                process,
+                at_milliseconds: now_in_milliseconds(),
+            });
         }
     }
 
@@ -286,6 +330,45 @@ impl Teller {
             self.watch(process);
         }
     }
+}
+
+/// Something that is tried again, each time after a longer pause.
+struct Attempts<'a> {
+    teller: &'a Teller,
+    log: &'a ErrorLog,
+    failures: u32,
+}
+
+impl<'a> Attempts<'a> {
+    const fn new(teller: &'a Teller, log: &'a ErrorLog) -> Self {
+        Self {
+            teller,
+            log,
+            failures: 0,
+        }
+    }
+
+    fn worked(&mut self) {
+        if self.failures >= FAILURES_WORTH_TELLING {
+            self.teller.tell(Incoming::Listening(true));
+        }
+        self.failures = 0;
+    }
+
+    /// Waits before the next attempt. Answers whether there is going to be one.
+    fn failed(&mut self, error: &Error) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        if self.failures == FAILURES_WORTH_TELLING {
+            self.log.write(LOG_NAME, error.code());
+            self.teller.tell(Incoming::Listening(false));
+        }
+        !ends_within(&self.teller.stop, pause_after(self.failures))
+    }
+}
+
+fn pause_after(failures: u32) -> Duration {
+    let longer = 2u32.saturating_pow(failures.saturating_sub(1));
+    FIRST_PAUSE.saturating_mul(longer).min(LONGEST_PAUSE)
 }
 
 pub(crate) fn open(session: &Session) {
@@ -332,13 +415,18 @@ pub(crate) fn close(process: u32) {
 mod tests {
     use std::fs::{File, OpenOptions};
     use std::io::{Read, Write};
-    use std::time::Duration;
+    use std::time::Instant;
 
     use refined_windows_core::claude::{Doing, News, Permission};
 
     use super::*;
 
     const PATIENCE: Duration = Duration::from_secs(10);
+
+    fn name_for(test: &str) -> String {
+        let process = std::process::id();
+        format!(r"\\.\pipe\refined-windows-test-{test}-{process}")
+    }
 
     struct Bar {
         link: ClaudeLink,
@@ -349,10 +437,7 @@ mod tests {
 
     impl Bar {
         fn new(test: &str) -> Self {
-            let name = format!(
-                r"\\.\pipe\refined-windows-test-{test}-{}",
-                std::process::id()
-            );
+            let name = name_for(test);
             let (wake, woken) = mpsc::channel();
             let wake = Mutex::new(wake);
             let wake = Arc::new(move || {
@@ -370,11 +455,24 @@ mod tests {
         }
 
         fn hook(&self, event: &str) -> File {
-            let mut pipe = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.name)
-                .expect("the bar listens");
+            self.try_hook(event).expect("the bar listens")
+        }
+
+        /// What a hook says may still go to the bar from before, so it says it again.
+        fn hears_a_hook_at_last(&self) -> bool {
+            let started = Instant::now();
+            while started.elapsed() < PATIENCE {
+                let _nobody_may_listen_yet = self.try_hook("PreToolUse");
+                let heard = self.link.incoming.recv_timeout(Duration::from_millis(20));
+                if matches!(heard, Ok(Incoming::Told(_))) {
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn try_hook(&self, event: &str) -> std::io::Result<File> {
+            let mut pipe = OpenOptions::new().read(true).write(true).open(&self.name)?;
             let line = serde_json::json!({
                 "caller": {"at_milliseconds": 1},
                 "input": {
@@ -385,8 +483,8 @@ mod tests {
                     "tool_input": {"command": "npm test"},
                 },
             });
-            writeln!(pipe, "{line}").expect("sent");
-            pipe
+            writeln!(pipe, "{line}")?;
+            Ok(pipe)
         }
 
         fn next(&self) -> Incoming {
@@ -405,6 +503,37 @@ mod tests {
             };
             assert_eq!(report.news, News::Doing(Doing::RunningACommand));
         }
+    }
+
+    #[test]
+    fn a_bar_that_cannot_listen_yet_tells_it_and_listens_later() {
+        let before = Line::open(&name_for("taken"), true).expect("the name is free");
+        let bar = Bar::new("taken");
+        assert!(matches!(bar.next(), Incoming::Listening(false)));
+        drop(before);
+        assert!(matches!(bar.next(), Incoming::Listening(true)));
+        bar.hook("PreToolUse");
+        assert!(matches!(bar.next(), Incoming::Told(_)));
+    }
+
+    #[test]
+    fn a_bar_that_is_turned_off_and_on_at_once_still_listens() {
+        for turn in 0..20 {
+            let name = format!("again-{turn}");
+            let before = Bar::new(&name);
+            let waiting = before.hook("PermissionRequest");
+            assert!(matches!(before.next(), Incoming::Asked { .. }));
+            drop(before);
+            let bar = Bar::new(&name);
+            drop(waiting);
+            assert!(bar.hears_a_hook_at_last());
+        }
+    }
+
+    #[test]
+    fn each_attempt_waits_longer_up_to_a_minute() {
+        let pauses = [1, 2, 3, 20, u32::MAX].map(|failures| pause_after(failures).as_millis());
+        assert_eq!(pauses, [50, 100, 200, 60_000, 60_000]);
     }
 
     #[test]
@@ -451,7 +580,8 @@ mod tests {
         ended.wait().expect("it ends");
         drop(ended);
         bar.teller.watch(Some(process));
-        assert!(matches!(bar.next(), Incoming::ProcessEnded(id) if id == process));
+        let told = bar.next();
+        assert!(matches!(told, Incoming::ProcessEnded { process: id, .. } if id == process));
         assert!(bar.teller.watched().is_empty());
     }
 

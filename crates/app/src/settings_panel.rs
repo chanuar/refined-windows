@@ -9,6 +9,7 @@ use refined_windows_core::version::Version;
 
 use crate::app_updates::{CURRENT, DOWNLOAD_PAGE};
 use crate::card_scenes::wrapped;
+use crate::claude_view::Trouble;
 use crate::language::{Language, LanguageChoice, Locale};
 use crate::panel_rows::{ROW_HEIGHT, SECTION_GAP, SWITCH_WIDTH, draw_switch, row_area};
 use crate::panel_scenes::Column;
@@ -61,7 +62,7 @@ pub(crate) struct SettingsPanel {
     pub(crate) check_for_updates: bool,
     pub(crate) claude_sessions: bool,
     /// Its hooks could not be added to the settings of Claude Code.
-    pub(crate) claude_hooks_failed: bool,
+    pub(crate) claude_trouble: Option<Trouble>,
     pub(crate) version: VersionRows,
     pub(crate) pills: Vec<PillSwitch>,
     pub(crate) language: LanguageChoice,
@@ -244,14 +245,9 @@ fn claude_rows(column: &mut Column<'_>, panel: &SettingsPanel, locale: Locale) {
         panel.claude_sessions,
         Preference::ClaudeSessions,
     );
-    let (note, color) = if panel.claude_sessions && panel.claude_hooks_failed {
-        (
-            locale.pick(
-                "No se han podido cambiar los ajustes de Claude Code, así que no cuenta lo que hace.",
-                "The settings of Claude Code could not be changed, so it does not tell what it does.",
-            ),
-            palette.amber_text,
-        )
+    let trouble = panel.claude_trouble.filter(|_| panel.claude_sessions);
+    let (note, color) = if let Some(trouble) = trouble {
+        (trouble.told_in(locale), palette.amber_text)
     } else {
         (
             locale.pick(
@@ -478,7 +474,7 @@ mod tests {
             show_recent_files: true,
             check_for_updates: true,
             claude_sessions: true,
-            claude_hooks_failed: false,
+            claude_trouble: None,
             version: VersionRows::default(),
             pills: vec![
                 PillSwitch {
