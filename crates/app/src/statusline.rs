@@ -194,6 +194,8 @@ fn window_text(label: &str, window: &UsageWindow) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use refined_windows_core::time::Timestamp;
     use refined_windows_core::usage::Percent;
 
@@ -386,13 +388,20 @@ mod tests {
         let folder =
             std::env::temp_dir().join(format!("refined-windows-bash-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let mut command = Command::new(bash);
-        command
-            .args(["-c", "touch started; (sleep 8; touch survived) & wait"])
-            .current_dir(&folder);
-        assert_eq!(previous_output(command, b"", Duration::from_secs(6)), None);
-        assert!(folder.join("started").exists());
-        thread::sleep(Duration::from_secs(3));
+        // A busy computer may need more time to start it, and then there is nothing to check yet.
+        let started = [1, 4, 16].into_iter().find_map(|seconds| {
+            let sleeps = seconds + 1;
+            let script = format!("(: > started; sleep {sleeps}; : > survived) & wait");
+            let mut command = Command::new(&bash);
+            command.args(["-c", &script]).current_dir(&folder);
+            let timeout = Duration::from_secs(seconds);
+            assert_eq!(previous_output(command, b"", timeout), None);
+            let started = std::fs::metadata(folder.join("started")).ok()?;
+            Some(started.modified().unwrap() + Duration::from_secs(sleeps + 2))
+        });
+        let would_have_survived = started.expect("bash starts");
+        let left = would_have_survived.duration_since(SystemTime::now());
+        thread::sleep(left.unwrap_or_default());
         assert!(!folder.join("survived").exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }
