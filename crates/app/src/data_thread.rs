@@ -1009,12 +1009,8 @@ impl Worker {
                 let limits = claude_usage::usage_limits(&report, now);
                 if limits.is_empty() {
                     self.claude_usage_missed += 1;
-                } else {
-                    self.claude_usage_missed = 0;
-                }
-                self.scheduler
-                    .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
-                if limits.is_empty() {
+                    self.scheduler
+                        .reschedule(Job::ClaudeUsage, self.claude_usage_every(), now);
                     let detail = "answered without limits".to_owned();
                     self.fail(
                         Source::Claude,
@@ -1024,6 +1020,9 @@ impl Worker {
                         },
                     );
                 } else {
+                    self.claude_usage_missed = 0;
+                    self.scheduler
+                        .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
                     self.incidents.worked(name_of(Source::Claude));
                     self.offer_claude(Reading::new(limits, now));
                 }
@@ -1545,12 +1544,22 @@ mod tests {
         };
         for _ in 0..MISSED_ANSWERS_ALLOWED {
             assert_eq!(worker.claude_usage_every(), CLAUDE_USAGE_EVERY);
+            let now = SystemClock.now();
+            worker
+                .scheduler
+                .add(Job::ClaudeUsage, CLAUDE_USAGE_EVERY, now);
+            assert!(worker.scheduler.take_due(now).contains(&Job::ClaudeUsage));
             worker.claude_usage_answered(Ok(report(None)));
         }
         assert_eq!(
             worker.claude_usage_every(),
             CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS
         );
+        let long_after = CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS.saturating_sub(CLAUDE_USAGE_EVERY);
+        let due = worker
+            .scheduler
+            .take_due(SystemClock.now().plus(long_after));
+        assert!(!due.contains(&Job::ClaudeUsage));
         worker.claude_usage_answered(Ok(report(Some(ReportedWindow {
             used: window(20.0).used,
             resets: None,
