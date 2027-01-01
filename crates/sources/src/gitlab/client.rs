@@ -193,7 +193,11 @@ impl<G: Glab> GitLabClient<G> {
             year_from
         } else {
             let pipelines_from = today.days_before(PIPELINE_LOOKBACK_DAYS);
-            today.first_of_month().min(pipelines_from)
+            let from = today.first_of_month().min(pipelines_from);
+            match session.calendar {
+                Calendar::Read { on, .. } => from.min(on),
+                Calendar::Unknown { .. } | Calendar::NotOffered => from,
+            }
         };
         let has_news = self.read_events(session, events_from, day_of)?;
         session.has_news = !is_first_time && (session.has_news || has_news);
@@ -212,6 +216,10 @@ impl<G: Glab> GitLabClient<G> {
         let month = projects_by_contributions(history, today.first_of_month(), day_of);
         let work = self.work(session, &projects_to_ask(history, &month), now)?;
         Ok(match &session.calendar {
+            Calendar::Read { days, on } if session.has_news || *on != today => {
+                let days = with_later_events(days, *on, contributions_by_day(history, day_of));
+                snapshot(work, &month, &days, year_from, today)
+            }
             Calendar::Read { days, .. } => snapshot(work, &month, days, year_from, today),
             Calendar::Unknown { .. } | Calendar::NotOffered => snapshot(
                 work,
@@ -383,6 +391,23 @@ fn contributions_by_day(
         .into_iter()
         .map(|(date, count)| ContributionDay { date, count })
         .collect()
+}
+
+/// The day the calendar was read had not ended, so its events can be more than it says.
+fn with_later_events(
+    days: &[ContributionDay],
+    read_on: CalendarDate,
+    from_events: Vec<ContributionDay>,
+) -> Vec<ContributionDay> {
+    let mut later = from_events;
+    later.retain(|day| day.date >= read_on);
+    for known in days {
+        match later.iter_mut().find(|day| day.date == known.date) {
+            Some(day) => day.count = day.count.max(known.count),
+            None => later.push(*known),
+        }
+    }
+    later
 }
 
 fn snapshot(
@@ -633,6 +658,39 @@ mod tests {
             fetch(&mut client).expect("snapshot");
             assert!(!glab.take_asked().iter().any(asks_calendar));
         }
+    }
+
+    #[test]
+    fn what_comes_after_a_calendar_that_keeps_failing_still_counts() {
+        let glab = FakeGlab::new(CALENDAR);
+        let mut client = GitLabClient::new(&glab);
+        let total = |client: &mut GitLabClient<&FakeGlab>, days_later: i64| {
+            let now = Timestamp::from_unix_seconds(NOW + days_later * SECONDS_PER_DAY);
+            let snapshot = client
+                .fetch(now, CalendarDate::containing_utc)
+                .expect("snapshot");
+            assert!(snapshot.is_whole_year);
+            (snapshot.calendar.total, snapshot.month.contributions)
+        };
+        assert_eq!(total(&mut client, 0), (11, 7));
+
+        glab.answer_first("contributionCalendar", failed("glab: HTTP 502"));
+        let on_day = |day: &str, count: usize| {
+            let event = format!(
+                r#"{{"project_id":12,"action_name":"pushed to","created_at":"{day}T14:01:00Z"}},"#
+            );
+            EVENTS.replacen('[', &format!("[{}", event.repeat(count)), 1)
+        };
+        glab.answer_first("&page=1", printed(&on_day("2026-12-26", 3)));
+        for _ in 0..=CALENDAR_FAILURES_ALLOWED {
+            assert_eq!(total(&mut client, 1), (14, 10));
+        }
+        assert_eq!(total(&mut client, 20), (14, 0));
+
+        glab.rules
+            .borrow_mut()
+            .retain(|(_, answer)| answer.succeeded);
+        assert_eq!(total(&mut client, 20), (11, 0));
     }
 
     #[test]
