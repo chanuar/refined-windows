@@ -116,6 +116,11 @@ impl State {
         }
     }
 
+    /// A text that is still being read was meant for the field from before.
+    pub(super) fn forget_pasted_text(&mut self) {
+        self.typing.pasting = None;
+    }
+
     fn panel_has_field(&self) -> bool {
         self.panel.as_ref().is_some_and(PanelWindow::has_field)
     }
