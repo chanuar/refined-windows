@@ -15,6 +15,7 @@ use refined_windows_shell::PillView;
 
 use crate::claude_card::{finish_card, request_card};
 use crate::claude_folders::Job;
+use crate::claude_hooks::HooksRemoval;
 use crate::claude_link::{self, ClaudeLink, Incoming, Reply};
 use crate::claude_panel::{ClaudeList, claude_list, claude_options};
 use crate::claude_pill::{Stage, claude_pill};
@@ -76,6 +77,7 @@ enum OpenPanel {
 pub(crate) enum Trouble {
     Settings,
     Listening,
+    HooksLeft,
 }
 
 impl Trouble {
@@ -88,6 +90,10 @@ impl Trouble {
             Self::Listening => locale.pick(
                 "No se puede recibir lo que cuenta Claude Code. Se volverá a intentar.",
                 "What Claude Code tells cannot be received. It will be tried again.",
+            ),
+            Self::HooksLeft => locale.pick(
+                "No se han podido quitar los hooks de los ajustes de Claude Code. Se volverá a intentar al abrir la aplicación.",
+                "The hooks could not be removed from the settings of Claude Code. It will be tried again when the app opens.",
             ),
         }
     }
@@ -106,7 +112,7 @@ enum View {
 #[derive(Default)]
 pub(crate) struct ClaudeState {
     link: OnDemand<ClaudeLink>,
-    take_hooks_out: Option<Box<dyn Fn()>>,
+    hooks_removal: Option<HooksRemoval>,
     pub(crate) sessions: Sessions,
     replies: HashMap<RequestId, Reply>,
     hooks_failed: bool,
@@ -167,16 +173,26 @@ impl Notice {
 impl ClaudeState {
     pub(crate) fn started_by(
         start: impl Fn() -> Option<ClaudeLink> + 'static,
-        take_hooks_out: impl Fn() + 'static,
+        hooks_removal: HooksRemoval,
     ) -> Self {
         Self {
             link: OnDemand::started_by(start),
-            take_hooks_out: Some(Box::new(take_hooks_out)),
+            hooks_removal: Some(hooks_removal),
             ..Self::default()
         }
     }
 
+    pub(crate) fn start_if(&mut self, is_on: bool) {
+        self.run_while(is_on);
+        if !is_on && let Some(removal) = &self.hooks_removal {
+            removal.resume();
+        }
+    }
+
     pub(crate) fn run_while(&mut self, is_on: bool) {
+        if is_on && let Some(removal) = &self.hooks_removal {
+            removal.forget_failure();
+        }
         self.link.run_while(is_on);
         if !is_on || self.link.running.is_none() {
             self.is_deaf = is_on;
@@ -184,11 +200,14 @@ impl ClaudeState {
         }
     }
 
-    pub(crate) const fn trouble(&self) -> Option<Trouble> {
+    pub(crate) fn trouble(&self) -> Option<Trouble> {
+        let removal = self.hooks_removal.as_ref();
         if self.hooks_failed {
             Some(Trouble::Settings)
         } else if self.is_deaf {
             Some(Trouble::Listening)
+        } else if removal.is_some_and(HooksRemoval::has_failed) {
+            Some(Trouble::HooksLeft)
         } else {
             None
         }
@@ -203,13 +222,13 @@ impl ClaudeState {
         if let Some(link) = &link.running {
             link.ask(Job::Forget);
         }
-        let take_hooks_out = self.take_hooks_out.take();
-        if let Some(take_out) = &take_hooks_out {
-            take_out();
+        let hooks_removal = self.hooks_removal.take();
+        if let Some(removal) = &hooks_removal {
+            removal.start();
         }
         *self = Self {
             link,
-            take_hooks_out,
+            hooks_removal,
             ..Self::default()
         };
         self.link.run_while(false);

@@ -1,6 +1,7 @@
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use refined_windows_sources::claude::{
@@ -16,6 +17,8 @@ use crate::claude_setup::{
 use crate::error_log::ErrorLog;
 use crate::unfinished::Unfinished;
 
+/// It stays while our hooks could not be taken out.
+pub(crate) const LEFT_FILE_NAME: &str = "claude-hooks-left";
 const HOOKS_KEY: &str = "hooks";
 const OUR_NAME: &str = "refined-windows";
 const LOG_NAME: &str = "Claude hooks";
@@ -27,27 +30,97 @@ const LONGEST_WAIT_SECONDS: u32 = 24 * 60 * 60;
 static ARE_WANTED: AtomicBool = AtomicBool::new(false);
 static APPLYING: Mutex<()> = Mutex::new(());
 
-/// Adds our hooks to the settings of Claude Code, or takes them out. The last one asked for wins.
-/// The app waits for `unfinished` before it ends.
-pub(crate) fn apply_aside(
-    are_wanted: bool,
-    log: ErrorLog,
-    unfinished: Option<Unfinished>,
-    done: impl FnOnce(bool) + Send + 'static,
-) {
+/// Adds our hooks to the settings of Claude Code.
+pub(crate) fn add_aside(log: ErrorLog, done: impl FnOnce(bool) + Send + 'static) {
+    change_aside(true, move || {
+        let outcome = apply(true);
+        if let Err(error) = &outcome {
+            log.write(LOG_NAME, error.kind());
+        }
+        done(outcome.is_ok());
+    });
+}
+
+/// The last one asked for wins.
+fn change_aside(are_wanted: bool, change: impl FnOnce() + Send + 'static) {
     ARE_WANTED.store(are_wanted, Ordering::SeqCst);
     let _started = thread::Builder::new()
         .name("claude-hooks".to_owned())
         .spawn(move || {
+            let _turn = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
+            if ARE_WANTED.load(Ordering::SeqCst) == are_wanted {
+                change();
+            }
+        });
+}
+
+/// Takes our hooks out of the settings of Claude Code. The app waits for it before it ends.
+pub(crate) struct HooksRemoval {
+    log: ErrorLog,
+    left: PathBuf,
+    unfinished: Unfinished,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    has_failed: Arc<AtomicBool>,
+}
+
+impl HooksRemoval {
+    pub(crate) fn new(
+        log: ErrorLog,
+        left: PathBuf,
+        unfinished: Unfinished,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            log,
+            left,
+            unfinished,
+            wake: Arc::new(wake),
+            has_failed: Arc::default(),
+        }
+    }
+
+    pub(crate) fn start(&self) {
+        self.run(false);
+    }
+
+    /// Ends what an earlier run of the app could not.
+    pub(crate) fn resume(&self) {
+        self.run(true);
+    }
+
+    pub(crate) fn has_failed(&self) -> bool {
+        self.has_failed.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn forget_failure(&self) {
+        self.has_failed.store(false, Ordering::SeqCst);
+    }
+
+    fn run(&self, only_if_left: bool) {
+        let (log, left, unfinished) =
+            (self.log.clone(), self.left.clone(), self.unfinished.clone());
+        let (wake, has_failed) = (Arc::clone(&self.wake), Arc::clone(&self.has_failed));
+        change_aside(false, move || {
             let _until_it_ends = unfinished;
-            let turn = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
-            let outcome = apply(ARE_WANTED.load(Ordering::SeqCst));
-            drop(turn);
+            if only_if_left && !left.exists() {
+                return;
+            }
+            let outcome = marked_while_left(&left, || apply(false));
             if let Err(error) = &outcome {
                 log.write(LOG_NAME, error.kind());
             }
-            done(outcome.is_ok());
+            let is_still_off = !ARE_WANTED.load(Ordering::SeqCst);
+            has_failed.store(outcome.is_err() && is_still_off, Ordering::SeqCst);
+            wake();
         });
+    }
+}
+
+fn marked_while_left<E>(left: &Path, take_out: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    let _marked = fs::write(left, b"");
+    take_out()?;
+    let _unmarked = fs::remove_file(left);
+    Ok(())
 }
 
 fn apply(are_wanted: bool) -> Result<(), SetupError> {
@@ -242,26 +315,36 @@ mod tests {
     }
 
     #[test]
+    fn what_could_not_be_taken_out_stays_marked_until_it_is() {
+        let name = format!("refined-hooks-left-{}", std::process::id());
+        let left = std::env::temp_dir().join(name);
+        marked_while_left(&left, || Err(SetupError::InvalidSettings)).expect_err("failed");
+        assert!(left.exists());
+        marked_while_left(&left, || Ok::<(), SetupError>(())).expect("taken out");
+        assert!(!left.exists());
+    }
+
+    #[test]
     fn the_copy_is_the_last_one_without_our_hooks() {
         let folder = std::env::temp_dir().join(format!("refined-hooks-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("a folder");
+        fs::create_dir_all(&folder).expect("a folder");
         let path = folder.join("settings.json");
         let copy = folder.join("settings.json.refined-windows-hooks-backup");
         let hooks = |program: &str| our_hooks(Path::new(program), LATEST);
         for theme in ["dark", "light"] {
             let original = format!("{{\"theme\": \"{theme}\"}}");
-            std::fs::write(&path, &original).expect("written");
+            fs::write(&path, &original).expect("written");
             for program in [
                 r"C:\App\refined-windows.exe",
                 r"D:\Other\refined-windows.exe",
             ] {
                 write_hooks(&path, &hooks(program)).expect("installed");
-                assert_eq!(std::fs::read_to_string(&copy).expect("a copy"), original);
+                assert_eq!(fs::read_to_string(&copy).expect("a copy"), original);
             }
             write_hooks(&path, &[]).expect("taken out");
-            assert_eq!(std::fs::read_to_string(&copy).expect("a copy"), original);
+            assert_eq!(fs::read_to_string(&copy).expect("a copy"), original);
         }
-        std::fs::remove_dir_all(&folder).expect("removed");
+        fs::remove_dir_all(&folder).expect("removed");
     }
 
     #[test]

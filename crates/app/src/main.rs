@@ -115,7 +115,7 @@ mod wifi_events;
 mod wifi_profile;
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
@@ -126,6 +126,7 @@ use refined_windows_shell::{Material, Notifier, Shell};
 use refined_windows_core::hotkey::Shortcut;
 use refined_windows_core::time::SystemClock;
 
+use crate::claude_hooks::HooksRemoval;
 use crate::claude_link::ClaudeLink;
 use crate::clipboard_history::{Choices, ClipboardHistory};
 use crate::connections::Connections;
@@ -290,31 +291,28 @@ fn starts_taskbar_reader(
     move || TaskbarReader::start(Incidents::new(log.clone()), wake.clone())
 }
 
-fn follows_claude(
+fn follows_claude<W: Fn() + Clone + Send + Sync + 'static>(
     log: ErrorLog,
-    folders: PathBuf,
+    folder: &Path,
     unfinished: Unfinished,
-    wake: impl Fn() + Clone + Send + Sync + 'static,
-) -> (impl Fn() -> Option<ClaudeLink>, impl Fn()) {
-    let (log_of_hooks, taking_out) = (log.clone(), unfinished.clone());
-    (
-        move || {
-            ClaudeLink::start(
-                log.clone(),
-                folders.clone(),
-                unfinished.clone(),
-                wake.clone(),
-            )
-        },
-        move || {
-            claude_hooks::apply_aside(
-                false,
-                log_of_hooks.clone(),
-                Some(taking_out.clone()),
-                |_| (),
-            );
-        },
-    )
+    wake: W,
+) -> (impl Fn() -> Option<ClaudeLink> + use<W>, HooksRemoval) {
+    let folders = folder.join(claude_folders::FILE_NAME);
+    let removal = HooksRemoval::new(
+        log.clone(),
+        folder.join(claude_hooks::LEFT_FILE_NAME),
+        unfinished.clone(),
+        wake.clone(),
+    );
+    let start = move || {
+        ClaudeLink::start(
+            log.clone(),
+            folders.clone(),
+            unfinished.clone(),
+            wake.clone(),
+        )
+    };
+    (start, removal)
 }
 
 fn start() -> Result<(), Box<dyn Error>> {
@@ -350,7 +348,6 @@ fn start() -> Result<(), Box<dyn Error>> {
     })?;
     let saver = store.sender().ok_or("the settings store has no sender")?;
     let hotkeys = Shortcut::ALL.map(|shortcut| (shortcut, settings.hotkey(shortcut)));
-    let claude_folders = folder.join(claude_folders::FILE_NAME);
     let alerts_path = folder.join(usage_alerts::FILE_NAME);
     let timings_path = std::env::var_os(TIMINGS_VARIABLE).map(|_| folder.join(TIMINGS_FILE));
     let start_media = starts_media(log.clone(), wakes(&wake_when_ready));
@@ -366,12 +363,8 @@ fn start() -> Result<(), Box<dyn Error>> {
         move || StartLoader::start(&log, wake.clone())
     };
     let (unfinished, all_finished) = Unfinished::new();
-    let (start_claude, take_claude_hooks_out) = follows_claude(
-        log.clone(),
-        claude_folders,
-        unfinished,
-        wakes(&wake_when_ready),
-    );
+    let (start_claude, claude_hooks_removal) =
+        follows_claude(log.clone(), &folder, unfinished, wakes(&wake_when_ready));
     let start_clipboard = starts_clipboard(log.clone(), wakes(&wake_when_ready));
     let (updates, inbox) = mpsc::channel();
     let demand = Arc::new(Demand::new()?);
@@ -388,7 +381,7 @@ fn start() -> Result<(), Box<dyn Error>> {
                 .with_sound(start_sound)
                 .with_connections(start_connections)
                 .with_start_menu(start_loader)
-                .with_claude(start_claude, take_claude_hooks_out)
+                .with_claude(start_claude, claude_hooks_removal)
                 .with_clipboard(start_clipboard)
                 .with_alerts(
                     usage_alerts::load(&alerts_path),
