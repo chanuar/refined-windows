@@ -176,13 +176,22 @@ fn is_ours(hook: &Value) -> bool {
             .is_some_and(runs_this_app)
 }
 
-/// Also a copy in another folder, or one with its version in the name.
+/// Also a copy in another folder, or one with its version or the number of a copy in the name.
 fn runs_this_app(command: &str) -> bool {
     let program = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let lowercase = program.to_lowercase();
+    let version = lowercase
+        .strip_prefix(OUR_NAME)
+        .and_then(|rest| rest.strip_suffix(".exe"));
+    let is_version = |rest: &str| !rest.contains(|other: char| !is_of_a_version(other));
     let this_one = std::env::current_exe().ok();
     let this_one = this_one.as_deref().and_then(Path::file_name);
-    program.to_lowercase().starts_with(OUR_NAME)
+    version.is_some_and(is_version)
         || this_one.is_some_and(|name| name.eq_ignore_ascii_case(program))
+}
+
+fn is_of_a_version(character: char) -> bool {
+    character.is_ascii_digit() || "-. ()".contains(character)
 }
 
 #[cfg(test)]
@@ -288,12 +297,19 @@ mod tests {
         for command in [
             "D:/Apps/refined-windows.exe",
             r"D:\Apps\Refined-Windows-0.11.0.exe",
+            "D:/Apps/refined-windows (1).exe",
         ] {
             assert!(runs_this_app(command), "{command}");
         }
         let this_one = std::env::current_exe().expect("a path");
         assert!(runs_this_app(&this_one.to_string_lossy()));
-        assert!(!runs_this_app("D:/refined-windows/other.exe"));
+        for command in [
+            "D:/refined-windows/other.exe",
+            "D:/Apps/refined-windows-helper.exe",
+            "D:/Apps/refined-windows.exe.cmd",
+        ] {
+            assert!(!runs_this_app(command), "{command}");
+        }
     }
 
     #[test]
