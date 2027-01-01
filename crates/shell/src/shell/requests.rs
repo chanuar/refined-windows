@@ -26,6 +26,12 @@ pub(super) struct RequestState {
     reels_move: bool,
 }
 
+impl RequestState {
+    pub(super) const fn shows_a_card(&self) -> bool {
+        self.card.is_some()
+    }
+}
+
 impl State {
     pub(super) fn act_on_claude(&mut self, command: &ClaudeCommand) {
         let action = Action::Claude(command.clone());
@@ -100,6 +106,7 @@ impl State {
             self.put_request_card_away();
         }
         self.keep_reels_moving();
+        self.schedule_tick();
     }
 
     fn show_request_card(&mut self) -> Option<()> {
