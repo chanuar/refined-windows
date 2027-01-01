@@ -68,11 +68,14 @@ impl State {
         }
     }
 
-    /// The folder that was known for a failure turned out to be another one.
+    /// The folder that was known for a failure turned out to be another one. With a fullscreen
+    /// window the question waits for the tick after the user leaves it, because while Windows still
+    /// changes the window in front the panel would close.
     pub(super) fn ask_for_a_folder(&mut self) {
-        if let Some(pill) = self.presenter.take_claude_question()
-            && !self.fullscreen
-        {
+        if self.fullscreen {
+            return;
+        }
+        if let Some(pill) = self.presenter.take_claude_question() {
             self.open_claude_task(pill);
         }
     }
