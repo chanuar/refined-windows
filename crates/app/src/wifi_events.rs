@@ -9,6 +9,7 @@ use windows::Win32::NetworkManagement::WiFi::{
     WLAN_REASON_CODE_SUCCESS, wlan_notification_acm_connection_attempt_fail,
     wlan_notification_acm_connection_complete,
 };
+use windows::core::GUID;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JoinProblem {
@@ -21,6 +22,7 @@ pub(crate) enum JoinProblem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Event {
+    adapter: GUID,
     ssid: Vec<u8>,
     reason: u32,
     is_last: bool,
@@ -39,9 +41,10 @@ impl WifiEvents {
     }
 
     /// `None` while Windows keeps trying.
-    pub(crate) fn outcome(&self, ssid: &[u8]) -> Option<Result<(), JoinProblem>> {
+    pub(crate) fn outcome(&self, adapter: GUID, ssid: &[u8]) -> Option<Result<(), JoinProblem>> {
         let events = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let ours = || events.iter().filter(|event| event.ssid == ssid);
+        let is_ours = |event: &&Event| event.adapter == adapter && event.ssid == ssid;
+        let ours = || events.iter().filter(is_ours);
         let last = ours().rfind(|event| event.is_last)?;
         if last.reason == WLAN_REASON_CODE_SUCCESS {
             return Some(Ok(()));
@@ -103,6 +106,7 @@ fn event_in(notification: &L2_NOTIFICATION_DATA) -> Option<Event> {
     }?;
     let length = usize::try_from(data.dot11Ssid.uSSIDLength).ok()?;
     Some(Event {
+        adapter: notification.InterfaceGuid,
         ssid: data.dot11Ssid.ucSSID.get(..length)?.to_vec(),
         reason: data.wlanReasonCode,
         is_last,
@@ -113,8 +117,11 @@ fn event_in(notification: &L2_NOTIFICATION_DATA) -> Option<Event> {
 mod tests {
     use super::*;
 
+    const ADAPTER: GUID = GUID::from_u128(1);
+
     fn events(happened: &[(&[u8], u32, bool)]) -> WifiEvents {
         let events = happened.iter().map(|(ssid, reason, is_last)| Event {
+            adapter: ADAPTER,
             ssid: ssid.to_vec(),
             reason: *reason,
             is_last: *is_last,
@@ -125,19 +132,21 @@ mod tests {
     #[test]
     fn an_attempt_ends_when_windows_says_so() {
         let home = b"Home".as_slice();
-        assert_eq!(events(&[]).outcome(home), None);
-        assert_eq!(events(&[(home, 7, false)]).outcome(home), None);
-        assert_eq!(events(&[(b"Cafe", 0, true)]).outcome(home), None);
-        assert_eq!(events(&[(home, 0, true)]).outcome(home), Some(Ok(())));
+        assert_eq!(events(&[]).outcome(ADAPTER, home), None);
+        assert_eq!(events(&[(home, 7, false)]).outcome(ADAPTER, home), None);
+        assert_eq!(events(&[(b"Cafe", 0, true)]).outcome(ADAPTER, home), None);
+        let joined = events(&[(home, 0, true)]);
+        assert_eq!(joined.outcome(ADAPTER, home), Some(Ok(())));
+        assert_eq!(joined.outcome(GUID::from_u128(2), home), None);
     }
 
     #[test]
     fn a_wrong_password_is_told_even_if_the_last_reason_is_vague() {
         let home = b"Home".as_slice();
         let mismatch = WLAN_REASON_CODE_MSMSEC_PSK_MISMATCH_SUSPECTED;
-        let outcome = events(&[(home, mismatch, false), (home, 7, true)]).outcome(home);
+        let outcome = events(&[(home, mismatch, false), (home, 7, true)]).outcome(ADAPTER, home);
         assert_eq!(outcome, Some(Err(JoinProblem::WrongPassword)));
-        let vague = events(&[(home, 7, true)]).outcome(home);
+        let vague = events(&[(home, 7, true)]).outcome(ADAPTER, home);
         assert_eq!(vague, Some(Err(JoinProblem::NoAnswer)));
     }
 }

@@ -46,9 +46,10 @@ impl WifiNetwork {
 
 /// An attempt to join a network that Windows accepted and has not finished.
 pub(crate) struct Joining {
+    adapter: GUID,
     ssid: Vec<u8>,
-    /// Where to save it once it works, if Windows did not remember it.
-    save: Option<(GUID, String)>,
+    /// The name to save it with once it works, if Windows did not remember it.
+    save_as: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -115,18 +116,19 @@ impl WifiClient {
             return Err(JoinProblem::NoAnswer);
         }
         Ok(Joining {
+            adapter,
             ssid: network.ssid,
-            save: saved.is_none().then_some((adapter, network.name)),
+            save_as: saved.is_none().then_some(network.name),
         })
     }
 
     /// A network is only remembered once it works, so a wrong password is never saved.
     pub(crate) fn outcome(&self, joining: &Joining) -> Option<Result<(), JoinProblem>> {
-        let outcome = self.events.outcome(&joining.ssid)?;
-        if let (Ok(()), Some((adapter, name))) = (&outcome, &joining.save)
-            && !self.save(adapter, name, 0)
+        let outcome = self.events.outcome(joining.adapter, &joining.ssid)?;
+        if let (Ok(()), Some(name)) = (&outcome, &joining.save_as)
+            && !self.save(&joining.adapter, name, 0)
         {
-            self.save(adapter, name, WLAN_PROFILE_USER);
+            self.save(&joining.adapter, name, WLAN_PROFILE_USER);
         }
         Some(outcome)
     }
@@ -145,13 +147,13 @@ impl WifiClient {
     }
 
     fn find(&self, wanted: &NetworkId) -> Option<(GUID, WifiNetwork)> {
-        self.adapters().into_iter().find_map(|adapter| {
+        best(self.adapters().into_iter().filter_map(|adapter| {
             let networks = strongest_of_each(self.networks_of(&adapter).ok()?);
             let network = networks
                 .into_iter()
                 .find(|network| network.id() == *wanted)?;
             Some((adapter, network))
-        })
+        }))
     }
 
     fn connect(&self, adapter: &GUID, mode: WLAN_CONNECTION_MODE, profile: &str) -> bool {
@@ -272,6 +274,17 @@ fn together(answers: impl IntoIterator<Item = Result<Vec<WifiNetwork>, u32>>) ->
     }
 }
 
+/// The adapter that is connected to it, or one that needs no password, or the one that hears it best.
+fn best<A>(found: impl Iterator<Item = (A, WifiNetwork)>) -> Option<(A, WifiNetwork)> {
+    found.max_by_key(|(_, network)| {
+        (
+            network.connected,
+            network.saved_as.is_some(),
+            network.signal,
+        )
+    })
+}
+
 fn described(network: &WLAN_AVAILABLE_NETWORK) -> Option<WifiNetwork> {
     let length = usize::try_from(network.dot11Ssid.uSSIDLength).ok()?;
     let ssid = network.dot11Ssid.ucSSID.get(..length)?.to_vec();
@@ -335,6 +348,31 @@ pub(crate) mod tests {
     use super::*;
     use crate::radios;
     use refined_windows_core::connections::RadioKind;
+
+    pub(crate) fn joining() -> Joining {
+        Joining {
+            adapter: GUID::default(),
+            ssid: Vec::new(),
+            save_as: None,
+        }
+    }
+
+    #[test]
+    fn the_adapter_of_a_network_is_the_one_that_has_it() {
+        let adapters = |networks: [WifiNetwork; 2]| best((1..).zip(networks)).map(|(a, _)| a);
+        let (weak, strong) = (network("Home", 30), network("Home", 80));
+        assert_eq!(adapters([strong.clone(), weak.clone()]), Some(1));
+        let saved = WifiNetwork {
+            saved_as: Some("Home".to_owned()),
+            ..weak.clone()
+        };
+        assert_eq!(adapters([strong.clone(), saved.clone()]), Some(2));
+        let connected = WifiNetwork {
+            connected: true,
+            ..weak
+        };
+        assert_eq!(adapters([connected, saved]), Some(1));
+    }
 
     pub(crate) fn network(name: &str, signal: u8) -> WifiNetwork {
         WifiNetwork {
@@ -453,7 +491,7 @@ pub(crate) mod tests {
             println!("{security:?}: accepted {accepted}");
             (0..300).find_map(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                client.events.outcome(name.as_bytes())
+                client.events.outcome(adapter, name.as_bytes())
             })
         };
         [
