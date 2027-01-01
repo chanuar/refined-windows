@@ -46,7 +46,9 @@ fn tell(at_milliseconds: u64) -> Option<()> {
     };
     let mut call = HookCall::read(&input, caller)?;
     let mut bar = connect(&pipe_name())?;
-    call.comes_from(ancestors::claude_above(std::process::id()));
+    if call.tells_its_process() {
+        call.comes_from(ancestors::claude_above(std::process::id()));
+    }
     let message = call.message()?;
     if message.len() > LONGEST_MESSAGE {
         return None;
