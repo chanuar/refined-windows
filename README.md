@@ -2,7 +2,7 @@
 
 # Refined Windows
 
-A glass taskbar for Windows 11, with its own Start menu and the numbers you check all day: GitHub and GitLab activity, Codex and Claude usage limits, system usage and what is playing.
+A glass taskbar for Windows 11, with its own Start menu and the numbers you check all day: GitHub and GitLab activity, Codex and Claude usage limits, your Claude Code sessions, system usage and what is playing.
 
 **[Download for Windows 11](https://github.com/chanuar/refined-windows/releases/latest)** · [Install](#install) · [What it does](#what-it-does) · [Keyboard](#keyboard) · [Privacy](#privacy)
 
@@ -26,11 +26,11 @@ It needs Windows 11 and no administrator rights.
 
 ### Numbers on the taskbar
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/pills-dark.webp"><img src="assets/pills-light.webp" width="100%" alt="The left end of the taskbar: 86 commits on GitHub and 124 contributions on GitLab in December, Codex at 38 percent, Claude at 56 percent, processor, memory, graphics card temperature, and the song that is playing"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/pills-dark.webp"><img src="assets/pills-light.webp" width="100%" alt="The left end of the taskbar: 86 commits on GitHub and 124 contributions on GitLab in January, Codex at 38 percent, Claude at 56 percent, three Claude Code sessions as small flames with two of them working, processor, memory and graphics card temperature"></picture>
 
 Click a pill to open its panel.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/github-dark.webp"><img src="assets/github-light.webp" width="100%" alt="GitHub panel with a year of contributions, pull requests waiting for review, open pull requests with their checks, the latest workflow run and the repositories with the most commits"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/github-dark.webp"><img src="assets/github-light.webp" width="100%" alt="GitHub panel with a year of contributions, pull requests waiting for review, open pull requests with their checks, a failed workflow run with a Fix button, the latest run and the repositories with the most commits"></picture>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="assets/gitlab-dark.webp"><img src="assets/gitlab-light.webp" width="100%" alt="GitLab panel with a year of contributions, merge requests waiting for review, open merge requests with their pipelines, the failed pipelines and the projects with the most activity"></picture>
 
@@ -45,12 +45,18 @@ Click a pill to open its panel.
 
 Turn on **Claude Code sessions in the bar** in the settings, and each session you have open in a terminal or in the Claude desktop app gets a mascot in the bar.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/claude-question-dark.webp"><img src="assets/claude-question-light.webp" width="400" alt="Over the bar, a card with a purple flame asks where the theme switch should go, with three answers to choose from"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/claude-sessions-dark.webp"><img src="assets/claude-sessions-light.webp" width="400" alt="List of the Claude Code sessions: two working, one waiting for a message, and a row to start a new task"></picture>
+
 - When Claude asks a question or wants to run a command, a card opens over the bar and you answer there. With several waiting, one shows at a time and the rest wait their turn. You can also put the card away or answer in Claude, as always.
 - When a session finishes, a card shows the beginning of its answer for a few seconds. When the limit runs out, the bar says when it is back.
 - Click the mascots for the list of sessions: open one, close one of a terminal, or take one of the app off the bar.
 - `Win+Alt+C`, or **New task for Claude** in that list, starts a session: write what it should do and choose the folder. It opens in the Claude app or in the terminal with the text written, and you send it.
 - **Fix**, next to each failed run in the GitHub and GitLab panels, starts a session in the folder of that repository with what failed and its link. If the folder is not found, it asks you once.
 - The options of that list change the mascot and its color, and turn off the animations, the cards or the mascots.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/claude-task-dark.webp"><img src="assets/claude-task-light.webp" width="400" alt="New task panel with a text box, the last folders used and a choice between the app and the terminal"></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/claude-options-dark.webp"><img src="assets/claude-options-light.webp" width="400" alt="Options with four mascots (a flame, a cat, a fox and a ghost), their colors, and switches for the mascots, the animations and the cards"></picture>
+
+While the mascots move, the app uses about 0.4% of one processor core. They stop while a fullscreen window covers the bar.
 
 It needs Claude Code 2.1.139 or newer. Sessions in the cloud or on another computer do not appear.
 
