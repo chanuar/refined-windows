@@ -80,6 +80,14 @@ pub enum Event {
     Finished(SessionId),
 }
 
+/// How a report stands against what its session has told already.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    InOrder,
+    Late,
+    AfterTheEnd,
+}
+
 /// The open sessions of Claude and what they wait for.
 #[derive(Debug, Default)]
 pub struct Sessions {
@@ -94,22 +102,39 @@ pub struct Sessions {
 
 impl Sessions {
     /// Each report comes from its own program, so they can arrive in another order.
-    pub fn hear(&mut self, report: Report) -> Option<Event> {
-        let at = report.at();
+    fn arrival(&self, report: &Report) -> Arrival {
         let is_late = self
             .get(&report.session)
             .is_some_and(|session| is_before(report.at_milliseconds, session.heard_at));
+        if is_late {
+            return Arrival::Late;
+        }
+        let has_ended = self.ended_at(&report.session).is_some();
+        if has_ended && (!begins(&report.news) || self.is_over_for(report)) {
+            return Arrival::AfterTheEnd;
+        }
+        Arrival::InOrder
+    }
+
+    /// Whether it tells something newer than what its session has told already.
+    pub fn is_news(&self, report: &Report) -> bool {
+        self.arrival(report) == Arrival::InOrder
+    }
+
+    pub fn hear(&mut self, report: Report) -> Option<Event> {
+        let at = report.at();
+        let arrival = self.arrival(&report);
+        let is_late = arrival == Arrival::Late;
         if report.news == News::Ended {
             if !is_late {
                 self.end(report.session, report.at_milliseconds);
             }
             return None;
         }
-        let begins = matches!(report.news, News::Prompted { .. } | News::Started);
-        if self.ended_at(&report.session).is_some() && (!begins || self.is_over_for(&report)) {
+        if arrival == Arrival::AfterTheEnd {
             return None;
         }
-        if begins {
+        if begins(&report.news) {
             self.come_back(&report.session);
         }
         if self.put_away.contains(&report.session) {
@@ -336,6 +361,10 @@ impl Sessions {
             }
         }
     }
+}
+
+const fn begins(news: &News) -> bool {
+    matches!(news, News::Prompted { .. } | News::Started)
 }
 
 const fn is_before(at: u64, known: u64) -> bool {
@@ -620,6 +649,21 @@ mod tests {
         sessions.hear(report("a", "C:/shop", 6, News::Started));
         sessions.hear(report("a", "C:/shop", 7, doing()));
         assert_eq!(mood(&sessions, "a"), Some(Mood::Working));
+    }
+
+    #[test]
+    fn only_what_arrives_in_order_is_news() {
+        let mut sessions = Sessions::default();
+        let prompted_at = |second| report("a", "C:/shop", second, prompted("x"));
+        assert!(sessions.is_news(&prompted_at(5)));
+        sessions.hear(prompted_at(5));
+        assert!(!sessions.is_news(&prompted_at(4)));
+        assert!(sessions.is_news(&prompted_at(6)));
+        sessions.hear(report("a", "C:/shop", 7, News::Ended));
+        assert!(!sessions.is_news(&prompted_at(6)));
+        let doing = News::Doing(Doing::RunningACommand);
+        assert!(!sessions.is_news(&report("a", "C:/shop", 8, doing)));
+        assert!(sessions.is_news(&prompted_at(8)));
     }
 
     #[test]
