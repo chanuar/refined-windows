@@ -243,6 +243,8 @@ fn watch_until_exit(process: u32) -> bool {
     }) else {
         return false;
     };
+    // What shows the Windows taskbar is loaded now and not when the app has just ended.
+    let _loaded = WatchedApp::windows_taskbars();
     report_ready();
     let log = ErrorLog::of_this_user().ok();
     let exited = watch_for_freezes(handle, WatchedApp::new(process), log.as_ref());
