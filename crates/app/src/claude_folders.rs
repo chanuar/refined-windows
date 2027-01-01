@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::Receiver;
-use std::thread;
+use std::sync::{Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
 
 use refined_windows_core::claude_tasks::Failure;
 use refined_windows_sources::find_clones;
@@ -41,6 +42,32 @@ pub(crate) enum Job {
         failure: Option<Failure>,
     },
     Forget,
+}
+
+/// The threads that attend to the folders, one after another. When the setting is turned off and
+/// on, the one from before may still have to forget them, and both use the same file.
+pub(crate) struct Attendants {
+    last: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Attendants {
+    pub(crate) const fn new() -> Self {
+        Self {
+            last: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn follow_with(&self, work: impl FnOnce() + Send + 'static) {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = last.take();
+        *last = thread::Builder::new()
+            .name("claude-folders".to_owned())
+            .spawn(move || {
+                let _ended = before.map(JoinHandle::join);
+                work();
+            })
+            .ok();
+    }
 }
 
 pub(crate) fn attend(
@@ -227,6 +254,58 @@ mod tests {
         assert_eq!(known(vec![Job::Forget]), folders);
         assert_eq!(known(Vec::new()), [""; 0]);
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn the_folders_are_forgotten_before_the_next_thread_reads_them() {
+        let file =
+            std::env::temp_dir().join(format!("refined-windows-turns-{}.json", std::process::id()));
+        let attendants = Attendants::new();
+        let (told, heard) = mpsc::channel();
+        for turn in 0..20 {
+            let (jobs, asked) = mpsc::channel();
+            let (file, told) = (file.clone(), told.clone());
+            attendants.follow_with(move || {
+                attend(
+                    &file,
+                    &asked,
+                    || false,
+                    move |incoming| {
+                        told.send(incoming).expect("heard");
+                    },
+                );
+            });
+            jobs.send(Job::Save(vec![format!(r"C:\{turn}")]))
+                .expect("it waits");
+            jobs.send(Job::Forget).expect("it waits");
+        }
+        let last = vec![r"C:\last".to_owned()];
+        let (jobs, asked) = mpsc::channel();
+        jobs.send(Job::Save(last.clone())).expect("it waits");
+        drop(jobs);
+        let (own_file, own) = (file.clone(), told.clone());
+        attendants.follow_with(move || {
+            attend(
+                &own_file,
+                &asked,
+                || false,
+                move |incoming| {
+                    own.send(incoming).expect("heard");
+                },
+            );
+        });
+        drop(told);
+        let known: Vec<Vec<String>> = heard
+            .iter()
+            .filter_map(|incoming| match incoming {
+                Incoming::Folders(folders) => Some(folders),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(known, vec![Vec::<String>::new(); 21]);
+        let kept = fs::read(&file).expect("kept");
+        fs::remove_file(&file).expect("cleanup");
+        assert_eq!(kept, serde_json::to_vec(&last).expect("text"));
     }
 
     #[test]

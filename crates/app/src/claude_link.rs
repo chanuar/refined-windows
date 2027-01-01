@@ -13,7 +13,7 @@ use windows::Win32::Foundation::ERROR_INVALID_PARAMETER;
 use windows::core::{Error, Result};
 
 use crate::ancestors::is_run_by_the_app;
-use crate::claude_folders::{self, Job};
+use crate::claude_folders::{self, Attendants, Job};
 use crate::claude_hook::now_in_milliseconds;
 use crate::claude_hooks;
 use crate::claude_pipe::{Line, pipe_name};
@@ -34,6 +34,8 @@ const FIRST_PAUSE: Duration = Duration::from_millis(50);
 const LONGEST_PAUSE: Duration = Duration::from_mins(1);
 /// The one from before may take a moment to let go of the pipe.
 const FAILURES_WORTH_TELLING: u32 = 5;
+
+static ATTENDANTS: Attendants = Attendants::new();
 
 pub(crate) enum Incoming {
     Told(Report),
@@ -125,16 +127,14 @@ impl ClaudeLink {
             .inspect_err(|error| log.write_aside(LOG_NAME, error.code()));
         let (link, teller, jobs) = started.ok()?;
         let about_folders = teller.clone();
-        let _started = thread::Builder::new()
-            .name("claude-folders".to_owned())
-            .spawn(move || {
-                let _until_it_ends = unfinished;
-                let stop = Arc::clone(&about_folders.stop);
-                let is_over = move || ends_within(&stop, Duration::ZERO);
-                claude_folders::attend(&folders, &jobs, is_over, move |incoming| {
-                    about_folders.tell(incoming);
-                });
+        ATTENDANTS.follow_with(move || {
+            let _until_it_ends = unfinished;
+            let stop = Arc::clone(&about_folders.stop);
+            let is_over = move || ends_within(&stop, Duration::ZERO);
+            claude_folders::attend(&folders, &jobs, is_over, move |incoming| {
+                about_folders.tell(incoming);
             });
+        });
         let hooks = teller.clone();
         claude_hooks::apply_aside(true, log, None, move |are_ready| {
             hooks.tell(Incoming::HooksReady(are_ready));
