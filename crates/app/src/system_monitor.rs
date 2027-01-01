@@ -21,15 +21,16 @@ const GPU_REOPEN_AFTER: Duration = Duration::from_secs(30);
 pub(crate) struct SystemMonitor {
     previous_cpu: Option<CpuTimes>,
     gpu: Option<GpuAdapter>,
-    gpu_opened_at: Instant,
+    /// Nothing until the first sample, because the user may not want the pill.
+    gpu_opened_at: Option<Instant>,
 }
 
 impl SystemMonitor {
     pub(crate) fn new() -> Self {
         Self {
             previous_cpu: read_cpu_times(),
-            gpu: GpuAdapter::open(),
-            gpu_opened_at: Instant::now(),
+            gpu: None,
+            gpu_opened_at: None,
         }
     }
 
@@ -52,10 +53,13 @@ impl SystemMonitor {
         let is_lost = sampled
             .as_ref()
             .is_none_or(|gpu| has_lost_readings(gpu, reports_temperature));
-        if !is_lost || self.gpu_opened_at.elapsed() < GPU_REOPEN_AFTER {
+        let was_opened_lately = self
+            .gpu_opened_at
+            .is_some_and(|at| at.elapsed() < GPU_REOPEN_AFTER);
+        if !is_lost || was_opened_lately {
             return sampled;
         }
-        self.gpu_opened_at = Instant::now();
+        self.gpu_opened_at = Some(Instant::now());
         self.gpu = GpuAdapter::open();
         self.gpu.as_ref().map(GpuAdapter::sample)
     }
@@ -353,10 +357,18 @@ mod tests {
     #[test]
     fn an_adapter_opened_a_moment_ago_is_not_opened_again() {
         let mut monitor = SystemMonitor::new();
-        monitor.gpu = None;
-        let opened_at = monitor.gpu_opened_at;
+        let opened_at = Some(Instant::now());
+        monitor.gpu_opened_at = opened_at;
         assert_eq!(monitor.sample().gpu, None);
         assert_eq!(monitor.gpu_opened_at, opened_at);
+    }
+
+    #[test]
+    fn the_gpu_is_left_alone_until_the_first_sample() {
+        let mut monitor = SystemMonitor::new();
+        assert!(monitor.gpu.is_none() && monitor.gpu_opened_at.is_none());
+        monitor.sample();
+        assert!(monitor.gpu_opened_at.is_some());
     }
 
     #[test]
