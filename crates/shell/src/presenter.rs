@@ -5,6 +5,8 @@ use refined_windows_core::hotkey::{Hotkey, Shortcut};
 use refined_windows_core::scene::{Action, ColorMode, Point, Scene, TextMetrics};
 use refined_windows_core::text_field::TextEdit;
 
+use crate::clipboard::ClipboardVersion;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PillView {
     pub scene: Scene,
@@ -24,6 +26,13 @@ pub struct WindowNames {
     pub band_menu: &'static str,
     pub preview: &'static str,
     pub switch: &'static str,
+}
+
+/// Whether the clipboard came to have what was chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadyToPaste {
+    Yes(ClipboardVersion),
+    No,
 }
 
 pub trait Presenter {
@@ -87,7 +96,7 @@ pub trait Presenter {
     fn step_back_in_clipboard(&mut self) -> bool;
 
     /// Whether the chosen item is in the clipboard already, told once.
-    fn take_ready_to_paste(&mut self) -> Option<bool>;
+    fn take_ready_to_paste(&mut self) -> Option<ReadyToPaste>;
 
     fn shown_changed(&mut self, shown: bool);
 

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use refined_windows_core::clipboard::{ClipboardCommand, ClipboardView, Step, TextKind};
 use refined_windows_core::text_field::{TextEdit, TextField};
+use refined_windows_shell::ReadyToPaste;
 
 use crate::app_search::plain;
 use crate::clipboard_history::{
@@ -60,7 +61,7 @@ pub(crate) struct ClipboardPanelState {
     menu: Option<ItemMenu>,
     asks_to_delete_all: bool,
     is_open: bool,
-    ready_to_paste: Option<bool>,
+    ready_to_paste: Option<ReadyToPaste>,
 }
 
 impl ClipboardPanelState {
@@ -232,7 +233,7 @@ impl ClipboardPanelState {
         }
     }
 
-    pub(crate) fn take_ready_to_paste(&mut self) -> Option<bool> {
+    pub(crate) fn take_ready_to_paste(&mut self) -> Option<ReadyToPaste> {
         self.take_answers();
         let ready = self.ready_to_paste.take();
         if ready.is_some() && !self.is_open {
@@ -436,6 +437,7 @@ fn that_fit(sizes: &[usize], most: usize) -> usize {
 #[cfg(test)]
 pub(crate) mod tests {
     use refined_windows_core::time::Timestamp;
+    use refined_windows_shell::ClipboardVersion;
 
     use super::*;
 
@@ -577,8 +579,9 @@ pub(crate) mod tests {
         let mut state = copied(1);
         assert_eq!(state.take_ready_to_paste(), None);
         state.close();
-        state.accept(ClipboardAnswer::ReadyToPaste(true));
-        assert_eq!(state.take_ready_to_paste(), Some(true));
+        let ready = ReadyToPaste::Yes(ClipboardVersion::current());
+        state.accept(ClipboardAnswer::ReadyToPaste(ready));
+        assert_eq!(state.take_ready_to_paste(), Some(ready));
         assert_eq!(state.take_ready_to_paste(), None);
     }
 
@@ -613,7 +616,7 @@ pub(crate) mod tests {
         state.run(&ClipboardCommand::Delete("item 1".to_owned()));
         state.accept(ClipboardAnswer::History(History::Items(Vec::new())));
         state.close();
-        state.accept(ClipboardAnswer::ReadyToPaste(true));
+        state.accept(ClipboardAnswer::ReadyToPaste(ReadyToPaste::No));
         state.run(&ClipboardCommand::ShowView(ClipboardView::Pinned));
         assert_eq!(ids(&state), ["item 0", "item 1"]);
         state.run(&ClipboardCommand::TogglePin("item 0".to_owned()));
