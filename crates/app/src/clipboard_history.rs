@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use refined_windows_core::clipboard::TextKind;
 use refined_windows_core::media::Artwork;
@@ -33,6 +33,8 @@ const LONGEST_SEARCHED: usize = 100_000;
 /// Windows takes some milliseconds, or never does it.
 const FIRST_TRY: Duration = Duration::from_millis(100);
 const SECOND_TRY: Duration = Duration::from_secs(1);
+/// From the moment the user chooses something until it is pasted, with every try in it.
+const LONGEST_PASTE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CopiedContent {
@@ -114,6 +116,18 @@ pub(crate) struct Kept {
 /// What the user chose to paste, in order. Each time the panel opens it has another thread, and
 /// the one from before may still be busy with something that was chosen earlier. That must not
 /// reach the clipboard after the last one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Choice {
+    number: u64,
+    until: Instant,
+}
+
+impl Choice {
+    fn time_left(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Choices {
     last: Arc<AtomicU64>,
@@ -121,22 +135,29 @@ pub(crate) struct Choices {
 }
 
 impl Choices {
-    fn choose(&self) -> u64 {
-        self.last.fetch_add(1, Ordering::SeqCst) + 1
+    fn choose(&self) -> Choice {
+        Choice {
+            number: self.last.fetch_add(1, Ordering::SeqCst) + 1,
+            until: Instant::now() + LONGEST_PASTE,
+        }
     }
 
-    fn is_last(&self, choice: u64) -> bool {
-        self.last.load(Ordering::SeqCst) == choice
+    fn is_last(&self, choice: Choice) -> bool {
+        self.last.load(Ordering::SeqCst) == choice.number
     }
 
-    /// Nothing when something else has been chosen since.
+    fn is_wanted(&self, choice: Choice) -> bool {
+        self.is_last(choice) && !choice.time_left().is_zero()
+    }
+
+    /// Nothing when something else has been chosen since, or when it is too late.
     fn write<T>(
         &self,
-        choice: u64,
+        choice: Choice,
         write: impl FnOnce() -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         let _one_at_a_time = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.is_last(choice) {
+        if self.is_wanted(choice) {
             write()
         } else {
             Ok(None)
@@ -147,8 +168,8 @@ impl Choices {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Asked {
     request: ClipboardRequest,
-    /// Its place among the choices, when it is one.
-    choice: u64,
+    /// When it is something to paste.
+    choice: Option<Choice>,
 }
 
 /// The history belongs to Windows. What is read from it is gone with this, when the panel closes.
@@ -173,10 +194,7 @@ impl ClipboardHistory {
             let mut asked = VecDeque::new();
             while let Some(work) = next_work(&inbox, &mut asked, &mut reader.pictures) {
                 let answer = match work {
-                    Work::Request(asked) => {
-                        reader.choice = asked.choice;
-                        reader.answer(&asked.request)
-                    }
+                    Work::Request(asked) => reader.answer(&asked),
                     Work::Picture(item) => reader.picture(item),
                 };
                 let Some(answer) = answer else {
@@ -202,9 +220,9 @@ impl ClipboardHistory {
         };
         let choice = match request {
             ClipboardRequest::Use { .. } | ClipboardRequest::UseKept { .. } => {
-                self.choices.choose()
+                Some(self.choices.choose())
             }
-            _ => 0,
+            _ => None,
         };
         let _sent = requests.send(Asked { request, choice });
     }
@@ -257,8 +275,6 @@ struct Reader {
     pictures: VecDeque<String>,
     incidents: Arc<Mutex<Incidents>>,
     choices: Choices,
-    /// The one it is busy with.
-    choice: u64,
 }
 
 impl Reader {
@@ -268,20 +284,21 @@ impl Reader {
             pictures: VecDeque::new(),
             incidents,
             choices,
-            choice: 0,
         }
     }
 
-    fn answer(&mut self, request: &ClipboardRequest) -> Option<ClipboardAnswer> {
-        match request {
+    fn answer(&mut self, asked: &Asked) -> Option<ClipboardAnswer> {
+        match &asked.request {
             ClipboardRequest::Read => Some(self.read()),
             ClipboardRequest::Use { item, plain } => {
-                let used = self.put_back(item, *plain);
-                self.ready_to_paste(used)
+                let choice = asked.choice?;
+                let used = self.put_back(choice, item, *plain);
+                self.ready_to_paste(choice, used)
             }
             ClipboardRequest::UseKept { copy, plain } => {
-                let used = self.put_copy(copy, *plain);
-                self.ready_to_paste(used)
+                let choice = asked.choice?;
+                let used = self.put_copy(choice, copy, *plain);
+                self.ready_to_paste(choice, used)
             }
             ClipboardRequest::Keep(item) => {
                 Some(ClipboardAnswer::Kept(item.clone(), self.kept(item).ok()))
@@ -309,13 +326,20 @@ impl Reader {
     }
 
     /// Nothing when what was chosen later is the one that will be pasted.
-    fn ready_to_paste(&self, used: Result<Option<ClipboardVersion>>) -> Option<ClipboardAnswer> {
+    fn ready_to_paste(
+        &self,
+        choice: Choice,
+        used: Result<Option<ClipboardVersion>>,
+    ) -> Option<ClipboardAnswer> {
+        let until = choice.until;
         let ready = match self.worked(used).flatten() {
-            Some(version) if is_free_to_paste(version) => ReadyToPaste::Yes(version),
+            Some(version) if is_free_to_paste(version, until) => {
+                ReadyToPaste::Yes { version, until }
+            }
             _ => ReadyToPaste::No,
         };
         self.choices
-            .is_last(self.choice)
+            .is_last(choice)
             .then_some(ClipboardAnswer::ReadyToPaste(ready))
     }
 
@@ -349,41 +373,52 @@ impl Reader {
         })
     }
 
-    fn write<T>(&self, write: impl FnOnce() -> Result<Option<T>>) -> Result<Option<T>> {
-        self.choices.write(self.choice, write)
+    fn put_copy(
+        &self,
+        choice: Choice,
+        copy: &KeptCopy,
+        plain: bool,
+    ) -> Result<Option<ClipboardVersion>> {
+        copy.written_by(plain, |content| {
+            self.choices
+                .write(choice, || write_to_clipboard(content, choice.until))
+        })
     }
 
-    fn put_copy(&self, copy: &KeptCopy, plain: bool) -> Result<Option<ClipboardVersion>> {
-        copy.written_by(plain, |content| self.write(|| write_to_clipboard(content)))
-    }
-
-    fn put_back(&self, id: &str, plain: bool) -> Result<Option<ClipboardVersion>> {
+    fn put_back(&self, choice: Choice, id: &str, plain: bool) -> Result<Option<ClipboardVersion>> {
         let item = self.item(id)?;
         if plain && let Ok(text) = text_in(&item.Content()?) {
-            return self.write(|| write_plain_text(&text));
+            return self
+                .choices
+                .write(choice, || write_plain_text(&text, choice.until));
         }
+        let set = |id: &str, item, longest: Duration| {
+            set_as_content(id, item, longest.min(choice.time_left()))
+        };
         let is_there = || history_item_in_clipboard().is_some_and(|there| there == id);
-        let put = self.write(|| match ClipboardVersion::of(is_there) {
-            Some(version) => Ok(Some(version)),
-            None => set_as_content(id, item, FIRST_TRY),
-        })?;
+        let put = self
+            .choices
+            .write(choice, || match ClipboardVersion::of(is_there) {
+                Some(version) => Ok(Some(version)),
+                None => set(id, item, FIRST_TRY),
+            })?;
         if put.is_some() {
             return Ok(put);
         }
         // Windows does nothing with the last item it put, also when another program has copied
         // something since that the history leaves out.
         let mut others = self.items.iter().filter(|(known, _)| known != id);
-        let set = |id: &str, item| self.write(|| set_as_content(id, item, SECOND_TRY));
-        if others.any(|(id, item)| set(id, item).is_ok()) {
-            let put = set(id, item)?;
+        let set_again = |id: &str, item| self.choices.write(choice, || set(id, item, SECOND_TRY));
+        if others.any(|(id, item)| set_again(id, item).is_ok()) {
+            let put = set_again(id, item)?;
             if put.is_some() {
                 return Ok(put);
             }
         }
-        if !self.choices.is_last(self.choice) {
+        if !self.choices.is_wanted(choice) {
             return Ok(None);
         }
-        self.put_copy(&KeptCopy::of(&item.Content()?)?, false)
+        self.put_copy(choice, &KeptCopy::of(&item.Content()?)?, false)
     }
 
     fn item(&self, id: &str) -> Result<&ClipboardHistoryItem> {
@@ -500,16 +535,35 @@ mod tests {
     }
 
     const fn asked_for(request: ClipboardRequest) -> Asked {
-        Asked { request, choice: 0 }
+        Asked {
+            request,
+            choice: None,
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_once_it_is_too_late() {
+        let choices = Choices::default();
+        let choice = choices.choose();
+        assert!(choice.time_left() > LONGEST_PASTE / 2);
+        let late = Choice {
+            until: Instant::now(),
+            ..choice
+        };
+        let write = |choice| choices.write(choice, || Ok(Some(())));
+        assert!(write(late).is_ok_and(|done| done.is_none()));
+        assert!(write(choice).is_ok_and(|done| done.is_some()));
+        assert!(choices.is_last(late) && !choices.is_wanted(late));
+        assert_eq!(late.time_left(), Duration::ZERO);
     }
 
     #[test]
     fn what_was_chosen_before_never_goes_over_the_last_one() {
         let choices = Choices::default();
         let clipboard = Arc::new(Mutex::new(Vec::new()));
-        let write = |choices: &Choices, clipboard: &Mutex<Vec<u64>>, choice| {
+        let write = |choices: &Choices, clipboard: &Mutex<Vec<u64>>, choice: Choice| {
             choices.write(choice, || {
-                clipboard.lock().expect("alive").push(choice);
+                clipboard.lock().expect("alive").push(choice.number);
                 Ok(Some(()))
             })
         };
@@ -550,9 +604,10 @@ mod tests {
         for request in [paste("a"), keep, paste("b"), ClipboardRequest::Read] {
             history.request(request);
         }
-        let choices: Vec<u64> = inbox.try_iter().map(|asked| asked.choice).collect();
-        assert_eq!(choices, [1, 0, 2, 0]);
-        assert!(history.choices.is_last(2));
+        let choices: Vec<Option<Choice>> = inbox.try_iter().map(|asked| asked.choice).collect();
+        let numbers = choices.iter().map(|choice| choice.map(|one| one.number));
+        assert!(numbers.eq([Some(1), None, Some(2), None]));
+        assert!(choices[2].is_some_and(|last| history.choices.is_wanted(last)));
     }
 
     #[test]
@@ -596,6 +651,11 @@ mod on_this_computer {
     const MOST_ITEMS: usize = 25;
     const LONGEST: Duration = Duration::from_secs(20);
 
+    fn ask(reader: &mut Reader, request: ClipboardRequest) -> Option<ClipboardAnswer> {
+        let choice = Some(reader.choices.choose());
+        reader.answer(&Asked { request, choice })
+    }
+
     fn read(reader: &mut Reader) -> Vec<CopiedItem> {
         let started = Instant::now();
         let ClipboardAnswer::History(History::Items(items)) = reader.read() else {
@@ -623,13 +683,13 @@ mod on_this_computer {
     fn is_ready(answer: Option<&ClipboardAnswer>) -> bool {
         matches!(
             answer,
-            Some(ClipboardAnswer::ReadyToPaste(ReadyToPaste::Yes(_)))
+            Some(ClipboardAnswer::ReadyToPaste(ReadyToPaste::Yes { .. }))
         )
     }
 
     /// Other programs read what is copied, and that must not look like a change.
     fn stays_ready(answer: Option<&ClipboardAnswer>) {
-        let Some(ClipboardAnswer::ReadyToPaste(ReadyToPaste::Yes(version))) = answer else {
+        let Some(ClipboardAnswer::ReadyToPaste(ReadyToPaste::Yes { version, .. })) = answer else {
             panic!("ready to paste");
         };
         assert_eq!(ClipboardVersion::current(), *version);
@@ -648,13 +708,13 @@ mod on_this_computer {
             .id
             .clone();
         for plain in [true, false, true, false] {
-            write_plain_text("something else").expect("written");
+            write_plain_text("something else", Instant::now() + LONGEST).expect("written");
             let request = ClipboardRequest::Use {
                 item: ours.clone(),
                 plain,
             };
             let started = Instant::now();
-            let answer = reader.answer(&request);
+            let answer = ask(reader, request);
             println!("plain {plain}: {} ms", started.elapsed().as_millis());
             stays_ready(answer.as_ref());
             assert_eq!(clipboard_text().as_deref(), Some(SAMPLE));
@@ -664,19 +724,19 @@ mod on_this_computer {
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(read(reader).len(), items.len());
         let copy = keep_and_delete(reader, &ours);
-        write_plain_text("something else").expect("written");
+        write_plain_text("something else", Instant::now() + LONGEST).expect("written");
         assert_eq!(copy.look().ok(), Some(Look::Text(SAMPLE.to_owned())));
-        let used = reader.answer(&ClipboardRequest::UseKept { copy, plain: false });
+        let used = ask(reader, ClipboardRequest::UseKept { copy, plain: false });
         stays_ready(used.as_ref());
         assert_eq!(clipboard_text().as_deref(), Some(SAMPLE));
     }
 
     fn keep_and_delete(reader: &mut Reader, id: &str) -> Arc<KeptCopy> {
-        let kept = reader.answer(&ClipboardRequest::Keep(id.to_owned()));
+        let kept = ask(reader, ClipboardRequest::Keep(id.to_owned()));
         let Some(ClipboardAnswer::Kept(_, Some(kept))) = kept else {
             panic!("a copy of the item");
         };
-        let deleted = reader.answer(&ClipboardRequest::Delete(id.to_owned()));
+        let deleted = ask(reader, ClipboardRequest::Delete(id.to_owned()));
         assert_eq!(deleted, None);
         assert!(read(reader).iter().all(|item| item.id != id));
         kept.copy
@@ -713,7 +773,7 @@ mod on_this_computer {
             }
         ));
         assert!(copy.thumbnail(32).is_some_and(|small| small.width() == 32));
-        let used = reader.answer(&ClipboardRequest::UseKept { copy, plain: false });
+        let used = ask(reader, ClipboardRequest::UseKept { copy, plain: false });
         stays_ready(used.as_ref());
     }
 
@@ -743,7 +803,7 @@ mod on_this_computer {
             let mut before = read(&mut reader);
             let is_sample = |item: &CopiedItem| item.content == CopiedContent::of_text(SAMPLE);
             for left in before.extract_if(.., |item| is_sample(item)) {
-                reader.answer(&ClipboardRequest::Delete(left.id));
+                ask(&mut reader, ClipboardRequest::Delete(left.id));
             }
             assert!(before.len() < MOST_ITEMS, "a sample would push out an item");
             let newest = before.first().expect("something copied").clone();
@@ -761,10 +821,13 @@ mod on_this_computer {
             });
             let passed = std::panic::catch_unwind(steps).is_ok();
             read(&mut reader);
-            let back = reader.answer(&ClipboardRequest::Use {
-                item: newest.id,
-                plain: false,
-            });
+            let back = ask(
+                &mut reader,
+                ClipboardRequest::Use {
+                    item: newest.id,
+                    plain: false,
+                },
+            );
             let _sent = done.send((passed, back));
         })
         .expect("a thread");

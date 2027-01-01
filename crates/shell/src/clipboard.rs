@@ -17,8 +17,6 @@ const TRIES: u32 = 10;
 const BETWEEN_TRIES: Duration = Duration::from_millis(20);
 const BETWEEN_LOOKS: Duration = Duration::from_millis(4);
 const FREE_FOR: Duration = Duration::from_millis(40);
-/// Later than this a paste would land in whatever the user is doing by then.
-pub(crate) const LONGEST_PASTE: Duration = Duration::from_secs(2);
 const NO: [u8; 4] = [0; 4];
 
 /// The clipboard while this thread has it. Only one program can at a time.
@@ -136,16 +134,20 @@ pub struct ClipboardPicture<'a> {
     pub pixels: &'a [u8],
 }
 
-pub fn write_plain_text(text: &str) -> Result<Option<ClipboardVersion>> {
-    write_to_clipboard(&ClipboardContent {
+pub fn write_plain_text(text: &str, until: Instant) -> Result<Option<ClipboardVersion>> {
+    let content = ClipboardContent {
         text: Some(text),
         ..ClipboardContent::default()
-    })
+    };
+    write_to_clipboard(&content, until)
 }
 
 /// Leaves it for the next paste. It does not go to the clipboard history nor to other devices.
-/// Nothing when another program changed the clipboard right after.
-pub fn write_to_clipboard(content: &ClipboardContent<'_>) -> Result<Option<ClipboardVersion>> {
+/// Nothing when it was too late to write, or when another program changed the clipboard right after.
+pub fn write_to_clipboard(
+    content: &ClipboardContent<'_>,
+    until: Instant,
+) -> Result<Option<ClipboardVersion>> {
     let forms = forms_of(content);
     // SAFETY: the name is a static string.
     let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
@@ -154,6 +156,9 @@ pub fn write_to_clipboard(content: &ClipboardContent<'_>) -> Result<Option<Clipb
     // SAFETY: the name is a static string.
     let ours = unsafe { RegisterClipboardFormatW(w!("RefinedWindowsCopy")) };
     let opened = OpenedClipboard::open_patiently()?;
+    if Instant::now() >= until {
+        return Ok(None);
+    }
     // SAFETY: this thread has the clipboard open.
     unsafe { EmptyClipboard() }?;
     put(history, &NO)?;
@@ -262,10 +267,10 @@ pub fn changes_clipboard(
 
 /// Other programs look at each thing that is copied, and until they are done nobody can paste it.
 /// It takes them longer with a picture. Tells whether it came to be free with the same in it.
-pub fn is_free_to_paste(version: ClipboardVersion) -> bool {
+pub fn is_free_to_paste(version: ClipboardVersion, until: Instant) -> bool {
     let is_free = || OpenedClipboard::open().is_ok();
     let is_the_same = || ClipboardVersion::current() == version;
-    stays(is_free, is_the_same, FREE_FOR, LONGEST_PASTE)
+    stays(is_free, is_the_same, FREE_FOR, until)
 }
 
 /// Waits until something has been so for a while. Tells whether it came to be, which it cannot
@@ -274,11 +279,10 @@ fn stays(
     is_so: impl Fn() -> bool,
     is_worth_it: impl Fn() -> bool,
     long_enough: Duration,
-    longest: Duration,
+    until: Instant,
 ) -> bool {
-    let started = Instant::now();
-    let mut since = started;
-    while started.elapsed() < longest && is_worth_it() {
+    let mut since = Instant::now();
+    while Instant::now() < until && is_worth_it() {
         if !is_so() {
             since = Instant::now();
         } else if since.elapsed() >= long_enough {
@@ -331,12 +335,13 @@ mod tests {
             looks.get() != 3
         };
         let while_long = Duration::from_millis(20);
-        assert!(stays(busy_at_the_third, || true, while_long, LONGEST_PASTE));
+        let far = Instant::now() + Duration::from_secs(5);
+        assert!(stays(busy_at_the_third, || true, while_long, far));
         assert!(looks.get() > 3);
-        assert!(!stays(|| false, || true, while_long, while_long * 2));
-        let started = Instant::now();
-        assert!(!stays(|| true, || false, while_long, LONGEST_PASTE));
-        assert!(started.elapsed() < LONGEST_PASTE);
+        let soon = Instant::now() + while_long * 2;
+        assert!(!stays(|| false, || true, while_long, soon));
+        assert!(!stays(|| true, || false, while_long, far));
+        assert!(Instant::now() < far);
     }
 
     #[test]

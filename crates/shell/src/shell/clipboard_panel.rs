@@ -12,7 +12,7 @@ use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Action, Scene};
 
 use super::{BandClick, CARET_TIMER, PASTE_TIMER, State};
-use crate::clipboard::{ClipboardVersion, LONGEST_PASTE};
+use crate::clipboard::ClipboardVersion;
 use crate::foreground::{can_press_keys, press_nothing, press_paste, program_in_front};
 use crate::notifier::Notifier;
 use crate::panel_window::{Anchor, PanelContent, PanelWindow, room_for_panels};
@@ -37,9 +37,8 @@ pub(super) struct ClipboardState {
 #[derive(Clone, Copy)]
 struct Pasting {
     into: HWND,
-    asked_at: Instant,
-    /// What the clipboard has once the item is in it.
-    version: Option<ClipboardVersion>,
+    /// What the clipboard has once the item is in it, and until when it can be pasted.
+    ready: Option<(ClipboardVersion, Instant)>,
 }
 
 impl ClipboardState {
@@ -123,11 +122,9 @@ impl State {
         match command {
             ClipboardCommand::Paste { .. } => {
                 self.presenter.act(&action);
-                self.clipboard.pasting = self.program_before.map(|into| Pasting {
-                    into,
-                    asked_at: Instant::now(),
-                    version: None,
-                });
+                self.clipboard.pasting = self
+                    .program_before
+                    .map(|into| Pasting { into, ready: None });
                 self.dismiss_panel();
             }
             ClipboardCommand::OpenWindowsSettings => {
@@ -315,9 +312,9 @@ impl State {
     /// The item is in the clipboard. It goes to the program once it has the keyboard again.
     pub(super) fn paste_if_ready(&mut self) {
         match self.presenter.take_ready_to_paste() {
-            Some(ReadyToPaste::Yes(version)) => {
+            Some(ReadyToPaste::Yes { version, until }) => {
                 if let Some(pasting) = self.clipboard.pasting.as_mut() {
-                    pasting.version = Some(version);
+                    pasting.ready = Some((version, until));
                 }
                 self.follow_paste();
             }
@@ -330,8 +327,10 @@ impl State {
         let Some(pasting) = self.clipboard.pasting else {
             return;
         };
-        let has_changed = pasting.version != Some(ClipboardVersion::current());
-        if has_changed || pasting.asked_at.elapsed() > LONGEST_PASTE {
+        let Some((version, until)) = pasting.ready else {
+            return;
+        };
+        if version != ClipboardVersion::current() || Instant::now() >= until {
             self.clipboard.pasting = None;
         } else if is_foreground(pasting.into) && can_press_keys() {
             self.clipboard.pasting = None;

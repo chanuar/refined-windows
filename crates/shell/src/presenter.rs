@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use refined_windows_core::dock::{DockMenu, DockPreview, DockSpace};
 use refined_windows_core::hotkey::{Hotkey, Shortcut};
@@ -31,7 +31,11 @@ pub struct WindowNames {
 /// Whether the clipboard came to have what was chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadyToPaste {
-    Yes(ClipboardVersion),
+    Yes {
+        version: ClipboardVersion,
+        /// Later than this it would land in whatever the user is doing by then.
+        until: Instant,
+    },
     No,
 }
 
