@@ -354,6 +354,11 @@ impl ClaudeState {
         }
     }
 
+    fn leave_the_fix(&mut self) {
+        self.checking = None;
+        self.asks_for_a_folder = false;
+    }
+
     pub(crate) fn take_question_about_a_folder(&mut self) -> bool {
         std::mem::take(&mut self.asks_for_a_folder)
     }
@@ -577,7 +582,7 @@ impl ClaudeState {
     }
 
     fn run_task(&mut self, command: &ClaudeCommand, settings: &ClaudeSettings, locale: Locale) {
-        self.checking = None;
+        self.leave_the_fix();
         match command {
             ClaudeCommand::ShowNewTask => {
                 self.view = View::NewTask;
@@ -686,7 +691,7 @@ impl ClaudeState {
             OpenPanel::Another
         };
         self.notice = None;
-        self.checking = None;
+        self.leave_the_fix();
         if is_ours {
             self.sessions.requests.hide();
         }
@@ -696,7 +701,7 @@ impl ClaudeState {
         self.open_panel = OpenPanel::None;
         self.view = View::List;
         self.closing = None;
-        self.checking = None;
+        self.leave_the_fix();
         self.list = ListLayout::default();
     }
 }
@@ -1174,6 +1179,12 @@ pub(crate) mod tests {
             bar.checked(r"C:\code\shop", true);
             bar.checked(r"C:\code\shop", false);
             assert_eq!(bar.state.starts, None);
+            assert!(!bar.state.take_question_about_a_folder());
+
+            bar.does(&ClaudeCommand::Fix(failure()));
+            bar.checked(r"C:\code\shop", false);
+            assert!(bar.state.asks_for_a_folder);
+            leave(&mut bar);
             assert!(!bar.state.take_question_about_a_folder());
         }
     }
