@@ -645,6 +645,11 @@ impl Worker {
                 } else {
                     self.show_failure(Source::Codex, failure.cause);
                 }
+                // What Codex writes in its files is told by the watch of their folder.
+                if failure.cause == Cause::NotInstalled && self.sessions.is_some() {
+                    self.scheduler
+                        .hold(Job::Codex, MISSING_TOOL_EVERY, SystemClock.now());
+                }
             }
             Err(error) => {
                 let now = SystemClock.now();
@@ -1001,10 +1006,14 @@ impl Worker {
         match outcome {
             Ok(report) => {
                 self.claude_usage_read_at = Some(now);
-                self.claude_usage_missed = 0;
+                let limits = claude_usage::usage_limits(&report, now);
+                if limits.is_empty() {
+                    self.claude_usage_missed += 1;
+                } else {
+                    self.claude_usage_missed = 0;
+                }
                 self.scheduler
                     .set_interval(Job::ClaudeUsage, self.claude_usage_every(), now);
-                let limits = claude_usage::usage_limits(&report, now);
                 if limits.is_empty() {
                     let detail = "answered without limits".to_owned();
                     self.fail(
@@ -1172,6 +1181,7 @@ fn is_high(limits: &UsageLimits, now: Timestamp) -> bool {
 #[cfg(test)]
 mod tests {
     use refined_windows_core::usage::{Percent, UsageWindow};
+    use refined_windows_sources::claude::ReportedWindow;
 
     use super::*;
 
@@ -1523,6 +1533,59 @@ mod tests {
             worker.claude_usage_every(),
             CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS
         );
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn usage_without_limits_is_asked_less_often_until_they_come() {
+        let (mut worker, _inbox) = worker("no-limits", &Cache::default());
+        let report = |used| UsageReport {
+            session: used,
+            week: None,
+        };
+        for _ in 0..MISSED_ANSWERS_ALLOWED {
+            assert_eq!(worker.claude_usage_every(), CLAUDE_USAGE_EVERY);
+            worker.claude_usage_answered(Ok(report(None)));
+        }
+        assert_eq!(
+            worker.claude_usage_every(),
+            CLAUDE_USAGE_EVERY_WITHOUT_ANSWERS
+        );
+        worker.claude_usage_answered(Ok(report(Some(ReportedWindow {
+            used: window(20.0).used,
+            resets: None,
+        }))));
+        assert_eq!(worker.claude_usage_every(), CLAUDE_USAGE_EVERY);
+        std::fs::remove_dir_all(&worker.folder).expect("cleanup");
+    }
+
+    #[test]
+    fn a_missing_codex_with_a_session_is_looked_for_again_after_an_hour() {
+        let (mut worker, _inbox) = worker("missing-codex", &Cache::default());
+        worker.sessions = FolderWatch::tree(&worker.folder)
+            .ok()
+            .map(|changes| SessionWatch {
+                folder: worker.folder.clone(),
+                changes,
+            });
+        worker.scheduler = Scheduler::default();
+        let now = SystemClock.now();
+        worker.scheduler.add(Job::Codex, CODEX_EVERY, now);
+        worker.codex_answered(Ok(SourcedLimits {
+            limits: CodexLimits {
+                limits: UsageLimits {
+                    short: Some(window(20.0)),
+                    weekly: None,
+                },
+                plan: None,
+            },
+            read_at: now,
+            source: LimitsSource::SessionFile {
+                app_server_error: CodexError::NotInstalled,
+            },
+        }));
+        assert!(worker.cache.codex.is_some());
+        assert!(worker.scheduler.is_held(Job::Codex, SystemClock.now()));
         std::fs::remove_dir_all(&worker.folder).expect("cleanup");
     }
 
