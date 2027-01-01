@@ -1,5 +1,5 @@
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -12,7 +12,7 @@ use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Action, Scene};
 
 use super::{BandClick, CARET_TIMER, PASTE_TIMER, State};
-use crate::clipboard::ClipboardVersion;
+use crate::clipboard::{ClipboardVersion, LONGEST_PASTE};
 use crate::foreground::{can_press_keys, press_nothing, press_paste, program_in_front};
 use crate::notifier::Notifier;
 use crate::panel_window::{Anchor, PanelContent, PanelWindow, room_for_panels};
@@ -23,8 +23,6 @@ use crate::win32::{is_foreground, pointer_place};
 const LOOK_EVERY_MS: u32 = 10;
 /// Later than this the panel would seem slow to open.
 const LONGEST_CARET_WAIT_MS: u32 = 150;
-/// Later than this it would land in whatever the user is doing by then.
-const LONGEST_WAIT: Duration = Duration::from_secs(2);
 
 const KEEP_ALL: Action = Action::Clipboard(ClipboardCommand::KeepAll);
 
@@ -333,7 +331,7 @@ impl State {
             return;
         };
         let has_changed = pasting.version != Some(ClipboardVersion::current());
-        if has_changed || pasting.asked_at.elapsed() > LONGEST_WAIT {
+        if has_changed || pasting.asked_at.elapsed() > LONGEST_PASTE {
             self.clipboard.pasting = None;
         } else if is_foreground(pasting.into) && can_press_keys() {
             self.clipboard.pasting = None;

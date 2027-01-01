@@ -1,7 +1,5 @@
 use refined_windows_core::media::Artwork;
-use refined_windows_shell::{
-    ClipboardContent, ClipboardPicture, ClipboardVersion, write_plain_text, write_to_clipboard,
-};
+use refined_windows_shell::{ClipboardContent, ClipboardPicture};
 use windows::ApplicationModel::DataTransfer::{DataPackageView, StandardDataFormats};
 use windows::Graphics::Imaging::{
     BitmapAlphaMode, BitmapDecoder, BitmapEncoder, BitmapPixelFormat, BitmapTransform,
@@ -59,9 +57,17 @@ impl KeptCopy {
         })
     }
 
-    pub(crate) fn put_in_clipboard(&self, plain: bool) -> Result<ClipboardVersion> {
+    /// Gives it to `write` in every form it has, or only as text.
+    pub(crate) fn written_by<T>(
+        &self,
+        plain: bool,
+        write: impl FnOnce(&ClipboardContent<'_>) -> Result<T>,
+    ) -> Result<T> {
         if plain && let Some(text) = &self.text {
-            return write_plain_text(text);
+            return write(&ClipboardContent {
+                text: Some(text),
+                ..ClipboardContent::default()
+            });
         }
         let content = ClipboardContent {
             text: self.text.as_deref(),
@@ -70,10 +76,10 @@ impl KeptCopy {
             picture: None,
         };
         let Some(png) = &self.png else {
-            return write_to_clipboard(&content);
+            return write(&content);
         };
         let (width, height, pixels) = pixels_of(&stream_of(png)?)?;
-        write_to_clipboard(&ClipboardContent {
+        write(&ClipboardContent {
             picture: Some(ClipboardPicture {
                 png,
                 width,

@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -17,7 +17,8 @@ const TRIES: u32 = 10;
 const BETWEEN_TRIES: Duration = Duration::from_millis(20);
 const BETWEEN_LOOKS: Duration = Duration::from_millis(4);
 const FREE_FOR: Duration = Duration::from_millis(40);
-const LONGEST_BUSY: Duration = Duration::from_millis(600);
+/// Later than this a paste would land in whatever the user is doing by then.
+pub(crate) const LONGEST_PASTE: Duration = Duration::from_secs(2);
 const NO: [u8; 4] = [0; 4];
 
 /// The clipboard while this thread has it. Only one program can at a time.
@@ -135,7 +136,7 @@ pub struct ClipboardPicture<'a> {
     pub pixels: &'a [u8],
 }
 
-pub fn write_plain_text(text: &str) -> Result<ClipboardVersion> {
+pub fn write_plain_text(text: &str) -> Result<Option<ClipboardVersion>> {
     write_to_clipboard(&ClipboardContent {
         text: Some(text),
         ..ClipboardContent::default()
@@ -143,23 +144,30 @@ pub fn write_plain_text(text: &str) -> Result<ClipboardVersion> {
 }
 
 /// Leaves it for the next paste. It does not go to the clipboard history nor to other devices.
-pub fn write_to_clipboard(content: &ClipboardContent<'_>) -> Result<ClipboardVersion> {
+/// Nothing when another program changed the clipboard right after.
+pub fn write_to_clipboard(content: &ClipboardContent<'_>) -> Result<Option<ClipboardVersion>> {
     let forms = forms_of(content);
     // SAFETY: the name is a static string.
     let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
     // SAFETY: the name is a static string.
     let other_devices = unsafe { RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")) };
+    // SAFETY: the name is a static string.
+    let ours = unsafe { RegisterClipboardFormatW(w!("RefinedWindowsCopy")) };
     let opened = OpenedClipboard::open_patiently()?;
     // SAFETY: this thread has the clipboard open.
     unsafe { EmptyClipboard() }?;
     put(history, &NO)?;
     put(other_devices, &NO)?;
+    put(ours, &NO)?;
     forms
         .iter()
         .try_for_each(|(format, data)| put(*format, data))?;
     // Windows adds its own forms of the same when it closes, and each one counts.
     drop(opened);
-    Ok(ClipboardVersion::current())
+    Ok(ClipboardVersion::of(|| {
+        // SAFETY: the call takes no pointers, and the clipboard does not have to be open.
+        unsafe { IsClipboardFormatAvailable(ours) }.is_ok()
+    }))
 }
 
 /// Programs take the first one they understand, so the most complete ones go first.
@@ -253,17 +261,24 @@ pub fn changes_clipboard(
 }
 
 /// Other programs look at each thing that is copied, and until they are done nobody can paste it.
-/// It takes them longer with a picture.
-pub fn wait_until_clipboard_is_free() {
+/// It takes them longer with a picture. Tells whether it came to be free with the same in it.
+pub fn is_free_to_paste(version: ClipboardVersion) -> bool {
     let is_free = || OpenedClipboard::open().is_ok();
-    stays(is_free, FREE_FOR, LONGEST_BUSY);
+    let is_the_same = || ClipboardVersion::current() == version;
+    stays(is_free, is_the_same, FREE_FOR, LONGEST_PASTE)
 }
 
-/// Waits until something has been so for a while. Tells whether it came to be.
-fn stays(is_so: impl Fn() -> bool, long_enough: Duration, longest: Duration) -> bool {
+/// Waits until something has been so for a while. Tells whether it came to be, which it cannot
+/// once it is not worth waiting.
+fn stays(
+    is_so: impl Fn() -> bool,
+    is_worth_it: impl Fn() -> bool,
+    long_enough: Duration,
+    longest: Duration,
+) -> bool {
     let started = Instant::now();
     let mut since = started;
-    while started.elapsed() < longest {
+    while started.elapsed() < longest && is_worth_it() {
         if !is_so() {
             since = Instant::now();
         } else if since.elapsed() >= long_enough {
@@ -316,9 +331,12 @@ mod tests {
             looks.get() != 3
         };
         let while_long = Duration::from_millis(20);
-        assert!(stays(busy_at_the_third, while_long, LONGEST_BUSY));
+        assert!(stays(busy_at_the_third, || true, while_long, LONGEST_PASTE));
         assert!(looks.get() > 3);
-        assert!(!stays(|| false, while_long, while_long * 2));
+        assert!(!stays(|| false, || true, while_long, while_long * 2));
+        let started = Instant::now();
+        assert!(!stays(|| true, || false, while_long, LONGEST_PASTE));
+        assert!(started.elapsed() < LONGEST_PASTE);
     }
 
     #[test]
