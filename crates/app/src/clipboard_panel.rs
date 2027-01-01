@@ -580,7 +580,10 @@ pub(crate) mod tests {
         let mut state = copied(1);
         assert_eq!(state.take_ready_to_paste(), None);
         state.close();
-        let ready = ReadyToPaste::Yes(ClipboardVersion::current());
+        let ready = ReadyToPaste::Yes {
+            version: ClipboardVersion::current(),
+            until: std::time::Instant::now(),
+        };
         state.accept(ClipboardAnswer::ReadyToPaste(ready));
         assert_eq!(state.take_ready_to_paste(), Some(ready));
         assert_eq!(state.take_ready_to_paste(), None);
