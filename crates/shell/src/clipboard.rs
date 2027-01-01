@@ -49,6 +49,23 @@ impl Drop for OpenedClipboard {
     }
 }
 
+/// Tells one thing in the clipboard from the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipboardVersion(u32);
+
+impl ClipboardVersion {
+    pub fn current() -> Self {
+        // SAFETY: GetClipboardSequenceNumber has no preconditions.
+        Self(unsafe { GetClipboardSequenceNumber() })
+    }
+
+    /// The one of what the clipboard has, if it is what was wanted and nobody changed it meanwhile.
+    pub fn of(holds_it: impl FnOnce() -> bool) -> Option<Self> {
+        let version = Self::current();
+        (holds_it() && version == Self::current()).then_some(version)
+    }
+}
+
 /// The program that copied may write the text only now, and nothing says how long that takes.
 pub(crate) fn read_text(on_read: impl FnOnce() + Send + 'static) -> Option<Receiver<String>> {
     let (sender, text) = mpsc::channel();
@@ -118,7 +135,7 @@ pub struct ClipboardPicture<'a> {
     pub pixels: &'a [u8],
 }
 
-pub fn write_plain_text(text: &str) -> Result<()> {
+pub fn write_plain_text(text: &str) -> Result<ClipboardVersion> {
     write_to_clipboard(&ClipboardContent {
         text: Some(text),
         ..ClipboardContent::default()
@@ -126,20 +143,23 @@ pub fn write_plain_text(text: &str) -> Result<()> {
 }
 
 /// Leaves it for the next paste. It does not go to the clipboard history nor to other devices.
-pub fn write_to_clipboard(content: &ClipboardContent<'_>) -> Result<()> {
+pub fn write_to_clipboard(content: &ClipboardContent<'_>) -> Result<ClipboardVersion> {
     let forms = forms_of(content);
     // SAFETY: the name is a static string.
     let history = unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
     // SAFETY: the name is a static string.
     let other_devices = unsafe { RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")) };
-    let _opened = OpenedClipboard::open_patiently()?;
+    let opened = OpenedClipboard::open_patiently()?;
     // SAFETY: this thread has the clipboard open.
     unsafe { EmptyClipboard() }?;
     put(history, &NO)?;
     put(other_devices, &NO)?;
     forms
         .iter()
-        .try_for_each(|(format, data)| put(*format, data))
+        .try_for_each(|(format, data)| put(*format, data))?;
+    // Windows adds its own forms of the same when it closes, and each one counts.
+    drop(opened);
+    Ok(ClipboardVersion::current())
 }
 
 /// Programs take the first one they understand, so the most complete ones go first.
@@ -208,25 +228,28 @@ fn device_independent(picture: &ClipboardPicture<'_>) -> Vec<u8> {
     data
 }
 
-/// Runs something that asks Windows to change the clipboard, which it does a little later. Tells
-/// whether it came to hold what was wanted.
+/// Runs something that asks Windows to change the clipboard, which it does a little later. Nothing
+/// when it did not come to hold what was wanted.
 pub fn changes_clipboard(
     ask: impl FnOnce() -> Result<()>,
     holds_it: impl Fn() -> bool,
     longest: Duration,
-) -> Result<bool> {
-    let mut seen = version();
+) -> Result<Option<ClipboardVersion>> {
+    let mut seen = ClipboardVersion::current();
     ask()?;
     let started = Instant::now();
     while started.elapsed() < longest {
-        let current = version();
-        if current != seen && holds_it() {
-            return Ok(true);
+        let current = ClipboardVersion::current();
+        if current != seen {
+            let held = ClipboardVersion::of(&holds_it);
+            if held.is_some() {
+                return Ok(held);
+            }
         }
         seen = current;
         thread::sleep(BETWEEN_LOOKS);
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Other programs look at each thing that is copied, and until they are done nobody can paste it.
@@ -249,11 +272,6 @@ fn stays(is_so: impl Fn() -> bool, long_enough: Duration, longest: Duration) -> 
         thread::sleep(BETWEEN_LOOKS);
     }
     false
-}
-
-fn version() -> u32 {
-    // SAFETY: GetClipboardSequenceNumber has no preconditions.
-    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// This thread must have the clipboard open.

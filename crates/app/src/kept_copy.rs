@@ -1,6 +1,6 @@
 use refined_windows_core::media::Artwork;
 use refined_windows_shell::{
-    ClipboardContent, ClipboardPicture, write_plain_text, write_to_clipboard,
+    ClipboardContent, ClipboardPicture, ClipboardVersion, write_plain_text, write_to_clipboard,
 };
 use windows::ApplicationModel::DataTransfer::{DataPackageView, StandardDataFormats};
 use windows::Graphics::Imaging::{
@@ -59,7 +59,7 @@ impl KeptCopy {
         })
     }
 
-    pub(crate) fn put_in_clipboard(&self, plain: bool) -> Result<()> {
+    pub(crate) fn put_in_clipboard(&self, plain: bool) -> Result<ClipboardVersion> {
         if plain && let Some(text) = &self.text {
             return write_plain_text(text);
         }

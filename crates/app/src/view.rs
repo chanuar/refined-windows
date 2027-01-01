@@ -23,7 +23,7 @@ use refined_windows_core::scroll::ListName;
 use refined_windows_core::start::{StartCommand, StartMenu};
 use refined_windows_core::text_field::TextEdit;
 use refined_windows_core::time::{Clock, Timestamp};
-use refined_windows_shell::{PillView, Pills, Presenter, WindowNames};
+use refined_windows_shell::{PillView, Pills, Presenter, ReadyToPaste, WindowNames};
 
 use crate::account_view::{AccountView, long_label, short_label};
 use crate::activity_panel::ActivityLook;
@@ -1508,7 +1508,7 @@ impl<C: Clock> Presenter for AppPresenter<C> {
         self.clipboard.step_back()
     }
 
-    fn take_ready_to_paste(&mut self) -> Option<bool> {
+    fn take_ready_to_paste(&mut self) -> Option<ReadyToPaste> {
         self.clipboard.take_ready_to_paste()
     }
 

@@ -7,8 +7,8 @@ use refined_windows_core::clipboard::TextKind;
 use refined_windows_core::media::Artwork;
 use refined_windows_core::time::Timestamp;
 use refined_windows_shell::{
-    changes_clipboard, clipboard_text, history_item_in_clipboard, start_com_thread,
-    wait_until_clipboard_is_free, write_plain_text,
+    ClipboardVersion, ReadyToPaste, changes_clipboard, clipboard_text, history_item_in_clipboard,
+    start_com_thread, wait_until_clipboard_is_free, write_plain_text,
 };
 use windows::ApplicationModel::DataTransfer::{
     Clipboard, ClipboardHistoryItem, ClipboardHistoryItemsResultStatus,
@@ -101,7 +101,7 @@ pub(crate) enum ClipboardAnswer {
     /// Nothing when it could not be read.
     Kept(String, Option<Kept>),
     Look(String, Option<Look>),
-    ReadyToPaste(bool),
+    ReadyToPaste(ReadyToPaste),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -238,7 +238,7 @@ impl Reader {
                     .item(item)
                     .and_then(Clipboard::DeleteItemFromHistory)
                     .and_then(done);
-                (!self.worked(deleted)).then(|| self.read())
+                self.worked(deleted).is_none().then(|| self.read())
             }
             ClipboardRequest::DeleteAll => {
                 let deleted = Clipboard::ClearHistory().and_then(done);
@@ -248,27 +248,29 @@ impl Reader {
         }
     }
 
-    fn ready_to_paste(&self, used: Result<()>) -> ClipboardAnswer {
-        let is_ready = self.worked(used);
-        if is_ready {
-            wait_until_clipboard_is_free();
-        }
-        ClipboardAnswer::ReadyToPaste(is_ready)
+    fn ready_to_paste(&self, used: Result<ClipboardVersion>) -> ClipboardAnswer {
+        ClipboardAnswer::ReadyToPaste(match self.worked(used) {
+            Some(version) => {
+                wait_until_clipboard_is_free();
+                ReadyToPaste::Yes(version)
+            }
+            None => ReadyToPaste::No,
+        })
     }
 
-    fn worked(&self, result: Result<()>) -> bool {
+    fn worked<T>(&self, result: Result<T>) -> Option<T> {
         let mut incidents = self
             .incidents
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match result {
-            Ok(()) => {
+            Ok(done) => {
                 incidents.worked(LOG_NAME);
-                true
+                Some(done)
             }
             Err(error) => {
                 incidents.failed(LOG_NAME, error.code());
-                false
+                None
             }
         }
     }
@@ -286,22 +288,25 @@ impl Reader {
         })
     }
 
-    fn put_back(&self, id: &str, plain: bool) -> Result<()> {
+    fn put_back(&self, id: &str, plain: bool) -> Result<ClipboardVersion> {
         let item = self.item(id)?;
         if plain && let Ok(text) = text_in(&item.Content()?) {
             return write_plain_text(&text);
         }
-        let is_there = history_item_in_clipboard().is_some_and(|there| there == id);
-        if is_there || set_as_content(id, item, FIRST_TRY)? {
-            return Ok(());
+        let is_there = || history_item_in_clipboard().is_some_and(|there| there == id);
+        if let Some(version) = ClipboardVersion::of(is_there) {
+            return Ok(version);
+        }
+        if let Some(version) = set_as_content(id, item, FIRST_TRY)? {
+            return Ok(version);
         }
         // Windows does nothing with the last item it put, also when another program has copied
         // something since that the history leaves out.
         let mut others = self.items.iter().filter(|(known, _)| known != id);
         if others.any(|(id, item)| set_as_content(id, item, SECOND_TRY).is_ok())
-            && set_as_content(id, item, SECOND_TRY)?
+            && let Some(version) = set_as_content(id, item, SECOND_TRY)?
         {
-            return Ok(());
+            return Ok(version);
         }
         KeptCopy::of(&item.Content()?)?.put_in_clipboard(false)
     }
@@ -320,7 +325,7 @@ impl Reader {
             Ok(Some(items)) => items,
             Ok(None) => return ClipboardAnswer::History(History::Off),
             Err(error) => {
-                self.worked(Err(error));
+                self.worked::<()>(Err(error));
                 return ClipboardAnswer::History(History::Unreadable);
             }
         };
@@ -380,8 +385,12 @@ fn picture_in(item: &ClipboardHistoryItem) -> Result<Option<Artwork>> {
     decode_within(&picture_stream(&item.Content()?)?, PICTURE_SIDE)
 }
 
-/// Tells whether it is that item what the clipboard holds now.
-fn set_as_content(id: &str, item: &ClipboardHistoryItem, longest: Duration) -> Result<bool> {
+/// Nothing when it is not that item what the clipboard holds after it.
+fn set_as_content(
+    id: &str,
+    item: &ClipboardHistoryItem,
+    longest: Duration,
+) -> Result<Option<ClipboardVersion>> {
     let ask = || match Clipboard::SetHistoryItemAsContent(item)? {
         SetHistoryItemAsContentStatus::Success => Ok(()),
         SetHistoryItemAsContentStatus::AccessDenied => Err(E_ACCESSDENIED.into()),
@@ -482,6 +491,24 @@ mod on_this_computer {
         std::thread::sleep(Duration::from_millis(700));
     }
 
+    fn is_ready(answer: Option<&ClipboardAnswer>) -> bool {
+        matches!(
+            answer,
+            Some(ClipboardAnswer::ReadyToPaste(ReadyToPaste::Yes(_)))
+        )
+    }
+
+    /// Other programs read what is copied, and that must not look like a change.
+    fn stays_ready(answer: Option<&ClipboardAnswer>) {
+        let Some(ClipboardAnswer::ReadyToPaste(ReadyToPaste::Yes(version))) = answer else {
+            panic!("ready to paste");
+        };
+        assert_eq!(ClipboardVersion::current(), *version);
+        clipboard_text();
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(ClipboardVersion::current(), *version);
+    }
+
     fn use_and_delete(reader: &mut Reader) {
         copy_in_another_program(SAMPLE);
         let items = read(reader);
@@ -500,7 +527,7 @@ mod on_this_computer {
             let started = Instant::now();
             let answer = reader.answer(&request);
             println!("plain {plain}: {} ms", started.elapsed().as_millis());
-            assert_eq!(answer, Some(ClipboardAnswer::ReadyToPaste(true)));
+            stays_ready(answer.as_ref());
             assert_eq!(clipboard_text().as_deref(), Some(SAMPLE));
             let put_by_windows = (!plain).then(|| ours.clone());
             assert_eq!(history_item_in_clipboard(), put_by_windows);
@@ -511,7 +538,7 @@ mod on_this_computer {
         write_plain_text("something else").expect("written");
         assert_eq!(copy.look().ok(), Some(Look::Text(SAMPLE.to_owned())));
         let used = reader.answer(&ClipboardRequest::UseKept { copy, plain: false });
-        assert_eq!(used, Some(ClipboardAnswer::ReadyToPaste(true)));
+        stays_ready(used.as_ref());
         assert_eq!(clipboard_text().as_deref(), Some(SAMPLE));
     }
 
@@ -558,7 +585,23 @@ mod on_this_computer {
         ));
         assert!(copy.thumbnail(32).is_some_and(|small| small.width() == 32));
         let used = reader.answer(&ClipboardRequest::UseKept { copy, plain: false });
-        assert_eq!(used, Some(ClipboardAnswer::ReadyToPaste(true)));
+        stays_ready(used.as_ref());
+    }
+
+    fn is_the_same_picture(item: &ClipboardHistoryItem) -> bool {
+        let Ok(Look::Picture { width, height, .. }) =
+            item.Content().and_then(|content| look_in(&content))
+        else {
+            return false;
+        };
+        let script = "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \
+            $picture = [Windows.Forms.Clipboard]::GetImage(); \
+            \"$($picture.Width) $($picture.Height)\"";
+        let size = Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .output()
+            .expect("powershell.exe");
+        String::from_utf8_lossy(&size.stdout).trim() == format!("{width} {height}")
     }
 
     /// Goes on only when what is in the clipboard now can be put back.
@@ -575,9 +618,12 @@ mod on_this_computer {
             }
             assert!(before.len() < MOST_ITEMS, "a sample would push out an item");
             let newest = before.first().expect("something copied").clone();
-            let current = clipboard_text().map(|text| CopiedContent::of_text(&text));
+            let has_the_same = match clipboard_text() {
+                Some(text) => CopiedContent::of_text(&text) == newest.content,
+                None => is_the_same_picture(reader.item(&newest.id).expect("read")),
+            };
             assert!(
-                current == Some(newest.content),
+                has_the_same,
                 "the history could not give back what is in the clipboard"
             );
             let steps = std::panic::AssertUnwindSafe(|| {
@@ -594,7 +640,7 @@ mod on_this_computer {
         })
         .expect("a thread");
         let (passed, back) = ended.recv_timeout(LONGEST).expect("an answer");
-        assert_eq!(back, Some(ClipboardAnswer::ReadyToPaste(true)));
+        assert!(is_ready(back.as_ref()));
         assert!(passed);
     }
 }

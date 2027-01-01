@@ -56,14 +56,14 @@ mod window_contact;
 
 pub use appearance::Material;
 pub use clipboard::{
-    ClipboardContent, ClipboardPicture, changes_clipboard, clipboard_text,
+    ClipboardContent, ClipboardPicture, ClipboardVersion, changes_clipboard, clipboard_text,
     history_item_in_clipboard, wait_until_clipboard_is_free, write_plain_text, write_to_clipboard,
 };
 pub use com_thread::start_com_thread;
 pub use hidden_icons::{hidden_icons_window, veil_hidden_icons};
 pub use launch::launch;
 pub use notifier::Notifier;
-pub use presenter::{PillView, Pills, Presenter, WindowNames};
+pub use presenter::{PillView, Pills, Presenter, ReadyToPaste, WindowNames};
 pub use shell::{Shell, ask_running_instance_for_settings, ask_running_instance_to_quit};
 pub use taskbar::restore_windows_taskbar;
 pub use watched_app::WatchedApp;

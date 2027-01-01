@@ -12,9 +12,11 @@ use refined_windows_core::layout::Rect;
 use refined_windows_core::scene::{Action, Scene};
 
 use super::{BandClick, CARET_TIMER, PASTE_TIMER, State};
+use crate::clipboard::ClipboardVersion;
 use crate::foreground::{can_press_keys, press_nothing, press_paste, program_in_front};
 use crate::notifier::Notifier;
 use crate::panel_window::{Anchor, PanelContent, PanelWindow, room_for_panels};
+use crate::presenter::ReadyToPaste;
 use crate::text_caret;
 use crate::win32::{is_foreground, pointer_place};
 
@@ -38,6 +40,8 @@ pub(super) struct ClipboardState {
 struct Pasting {
     into: HWND,
     asked_at: Instant,
+    /// What the clipboard has once the item is in it.
+    version: Option<ClipboardVersion>,
 }
 
 impl ClipboardState {
@@ -124,6 +128,7 @@ impl State {
                 self.clipboard.pasting = self.program_before.map(|into| Pasting {
                     into,
                     asked_at: Instant::now(),
+                    version: None,
                 });
                 self.dismiss_panel();
             }
@@ -312,8 +317,13 @@ impl State {
     /// The item is in the clipboard. It goes to the program once it has the keyboard again.
     pub(super) fn paste_if_ready(&mut self) {
         match self.presenter.take_ready_to_paste() {
-            Some(true) => self.follow_paste(),
-            Some(false) => self.clipboard.pasting = None,
+            Some(ReadyToPaste::Yes(version)) => {
+                if let Some(pasting) = self.clipboard.pasting.as_mut() {
+                    pasting.version = Some(version);
+                }
+                self.follow_paste();
+            }
+            Some(ReadyToPaste::No) => self.clipboard.pasting = None,
             None => {}
         }
     }
@@ -322,7 +332,8 @@ impl State {
         let Some(pasting) = self.clipboard.pasting else {
             return;
         };
-        if pasting.asked_at.elapsed() > LONGEST_WAIT {
+        let has_changed = pasting.version != Some(ClipboardVersion::current());
+        if has_changed || pasting.asked_at.elapsed() > LONGEST_WAIT {
             self.clipboard.pasting = None;
         } else if is_foreground(pasting.into) && can_press_keys() {
             self.clipboard.pasting = None;
