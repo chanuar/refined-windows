@@ -12,8 +12,9 @@ use refined_windows_core::scene::{Action, Area, Color, Point, Scene, Shape, Weig
 use refined_windows_core::scroll::ListName;
 use refined_windows_core::time::Timestamp;
 
+use crate::card_scenes::wrapped;
 use crate::claude_pill::{Stage, draw_dot};
-use crate::claude_view::Trouble;
+use crate::claude_view::{Closing, Trouble};
 use crate::claude_words::{activity, group, look_name, mascot_name, place};
 use crate::clipboard_scenes::{draw_button, glyph_of};
 use crate::language::{Language, Locale};
@@ -66,8 +67,7 @@ const NEW_TASK_GAP: f32 = 6.0;
 pub(crate) struct ClaudeList<'a> {
     pub(crate) stage: Stage<'a>,
     pub(crate) scrolled: f32,
-    /// It works, so closing it is asked first.
-    pub(crate) closing: Option<&'a SessionId>,
+    pub(crate) closing: &'a Closing,
     pub(crate) trouble: Option<Trouble>,
     pub(crate) now: Timestamp,
 }
@@ -93,6 +93,16 @@ pub(crate) fn claude_list(list: &ClaudeList<'_>) -> (Scene, ListLayout) {
     draw_title(&mut column, "Claude", PADDING_X);
     if let Some(trouble) = list.trouble {
         note(&mut column, trouble.told_in(locale), palette.amber_text);
+    }
+    if *list.closing == Closing::Failed {
+        note(
+            &mut column,
+            locale.pick(
+                "No se ha podido cerrar la sesión y solo se ha quitado de la barra. Ciérrala donde la tienes abierta.",
+                "The session could not be closed and was only removed from the bar. Close it where it is open.",
+            ),
+            palette.amber_text,
+        );
     }
     if list.stage.sessions.is_empty() {
         note(
@@ -153,7 +163,7 @@ impl ClaudeList<'_> {
                 title_before = title;
             }
             self.draw_session(rows, session, index, reels);
-            if self.closing == Some(&session.id) {
+            if matches!(self.closing, Closing::Asked(id) if *id == session.id) {
                 self.draw_confirmation(rows, &session.id);
             }
         }
@@ -656,8 +666,13 @@ pub(crate) fn icon_button(
 }
 
 fn note(column: &mut Column<'_>, text: &str, color: Color) {
+    let text_style = style(13.0, Weight::Regular, color);
+    let width_of = |text: &str| column.measure(text, text_style).width;
+    let lines = wrapped(text, column.width(), width_of);
     column.gap(NOTE_GAP);
-    column.line(text, style(13.0, Weight::Regular, color));
+    for line in lines {
+        column.line(&line, text_style);
+    }
     column.gap(NOTE_GAP);
 }
 
@@ -665,6 +680,7 @@ fn note(column: &mut Column<'_>, text: &str, color: Color) {
 mod tests {
     use refined_windows_core::claude::{News, RequestId};
     use refined_windows_core::claude_sessions::Sessions;
+    use refined_windows_core::scene::TextMetrics;
 
     use super::*;
     use crate::claude_view::tests::{NOW, all_texts, command, finished, report, works};
@@ -694,7 +710,7 @@ mod tests {
         claude_list(&ClaudeList {
             stage: stage(sessions, &ClaudeSettings::default(), SPANISH),
             scrolled,
-            closing: None,
+            closing: &Closing::No,
             trouble: None,
             now: NOW,
         })
@@ -769,6 +785,28 @@ mod tests {
                 let checked = |label: &&Label| label.checked == Some(true);
                 assert_eq!(scene.labels.iter().filter(checked).count(), 6);
             }
+        }
+    }
+
+    #[test]
+    fn a_long_note_is_read_whole() {
+        let sessions = Sessions::default();
+        for (trouble, closing) in [
+            (Some(Trouble::Listening), Closing::No),
+            (None, Closing::Failed),
+        ] {
+            let (scene, _) = claude_list(&ClaudeList {
+                stage: stage(&sessions, &ClaudeSettings::default(), SPANISH),
+                scrolled: 0.0,
+                closing: &closing,
+                trouble,
+                now: NOW,
+            });
+            let too_wide = |shape: &&Shape| {
+                matches!(shape, Shape::Text { text, style, max_width: Some(room), .. }
+                    if FixedWidthText.measure(text, *style).width > *room)
+            };
+            assert_eq!(scene.shapes.iter().find(too_wide), None);
         }
     }
 

@@ -34,6 +34,7 @@ const FIRST_PAUSE: Duration = Duration::from_millis(50);
 const LONGEST_PAUSE: Duration = Duration::from_mins(1);
 /// The one from before may take a moment to let go of the pipe.
 const FAILURES_WORTH_TELLING: u32 = 5;
+const LONGEST_GOODBYE: Duration = Duration::from_secs(2);
 
 static ATTENDANTS: Attendants = Attendants::new();
 
@@ -53,6 +54,8 @@ pub(crate) enum Incoming {
         process: u32,
         at_milliseconds: u64,
     },
+    /// The user wanted to close a session, and it goes on.
+    NotClosed(SessionId),
     HooksReady(bool),
     /// Whether the hooks can reach the bar. It is only told when it changes.
     Listening(bool),
@@ -117,7 +120,7 @@ impl Reply {
 
 /// What the sessions of Claude Code tell the bar while it runs.
 pub(crate) struct ClaudeLink {
-    stop: Arc<OwnedHandle>,
+    teller: Teller,
     incoming: Receiver<Incoming>,
     jobs: Sender<Job>,
 }
@@ -156,11 +159,10 @@ impl ClaudeLink {
         log: ErrorLog,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> Result<(Self, Teller, Receiver<Job>)> {
-        let stop = Arc::new(manual_reset_event()?);
         let (jobs, asked) = mpsc::channel();
         let (sender, incoming) = mpsc::channel();
         let teller = Teller {
-            stop: Arc::clone(&stop),
+            stop: Arc::new(manual_reset_event()?),
             sender,
             wake: Arc::new(wake),
             watched: Arc::default(),
@@ -171,7 +173,7 @@ impl ClaudeLink {
             .name("claude-pipe".to_owned())
             .spawn(move || listener.listen(&name, first, &log))?;
         let link = Self {
-            stop,
+            teller: teller.clone(),
             incoming,
             jobs,
         };
@@ -185,11 +187,23 @@ impl ClaudeLink {
     pub(crate) fn take(&self) -> impl Iterator<Item = Incoming> {
         self.incoming.try_iter()
     }
+
+    pub(crate) fn close(&self, session: SessionId, process: u32) {
+        let teller = self.teller.clone();
+        let _started = thread::Builder::new()
+            .name("claude-close".to_owned())
+            .spawn(move || {
+                let id = process.to_string();
+                if !own_process::succeeds([claude_terminal::CLOSE_COMMAND, &id]) {
+                    teller.tell_whether_it_ended(session, process);
+                }
+            });
+    }
 }
 
 impl Drop for ClaudeLink {
     fn drop(&mut self) {
-        let _signaled = signal(&self.stop);
+        let _signaled = signal(&self.teller.stop);
     }
 }
 
@@ -311,7 +325,7 @@ impl Teller {
     fn wait_for_the_end_of(&self, process: u32) {
         let has_ended = match kernel::process(process) {
             Ok(session) => wait_for_any(&[self.stop.as_ref(), &session]) == Some(1),
-            Err(error) => error.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+            Err(error) => is_gone(&error),
         };
         self.watched().remove(&process);
         if has_ended {
@@ -320,6 +334,22 @@ impl Teller {
                 at_milliseconds: now_in_milliseconds(),
             });
         }
+    }
+
+    /// It could not be closed, or needs a little longer to save its conversation.
+    fn tell_whether_it_ended(&self, session: SessionId, process: u32) {
+        let has_ended = match kernel::process(process) {
+            Ok(process) => ends_within(&process, LONGEST_GOODBYE),
+            Err(error) => is_gone(&error),
+        };
+        self.tell(if has_ended {
+            Incoming::ProcessEnded {
+                process,
+                at_milliseconds: now_in_milliseconds(),
+            }
+        } else {
+            Incoming::NotClosed(session)
+        });
     }
 
     fn watched(&self) -> std::sync::MutexGuard<'_, HashSet<u32>> {
@@ -336,6 +366,10 @@ impl Teller {
             self.watch(process);
         }
     }
+}
+
+fn is_gone(error: &Error) -> bool {
+    error.code() == ERROR_INVALID_PARAMETER.to_hresult()
 }
 
 /// Something that is tried again, each time after a longer pause.
@@ -407,14 +441,6 @@ fn link_to(place: &Place, id: &SessionId) -> Option<String> {
 fn fits_in_a_link(id: &str) -> bool {
     let is_plain = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
     !id.is_empty() && id.chars().all(is_plain)
-}
-
-pub(crate) fn close(process: u32) {
-    let _started = thread::Builder::new()
-        .name("claude-close".to_owned())
-        .spawn(move || {
-            own_process::succeeds([claude_terminal::CLOSE_COMMAND, &process.to_string()])
-        });
 }
 
 #[cfg(test)]
@@ -592,6 +618,26 @@ mod tests {
         let told = bar.next();
         assert!(matches!(told, Incoming::ProcessEnded { process: id, .. } if id == process));
         assert!(bar.teller.watched().is_empty());
+    }
+
+    #[test]
+    fn one_that_goes_on_is_told_apart_from_one_that_ended() {
+        let bar = Bar::new("goes-on");
+        let mut open = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("cmd.exe");
+        let (process, session) = (open.id(), SessionId::new("a"));
+        bar.teller.tell_whether_it_ended(session.clone(), process);
+        assert!(matches!(bar.next(), Incoming::NotClosed(id) if id == session));
+        drop(open.stdin.take());
+        open.wait().expect("it ends");
+        drop(open);
+        bar.teller.tell_whether_it_ended(session, process);
+        let told = bar.next();
+        assert!(matches!(told, Incoming::ProcessEnded { process: id, .. } if id == process));
     }
 
     #[test]
