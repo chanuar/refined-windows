@@ -33,6 +33,8 @@ pub(crate) enum Job {
     FindClones {
         repositories: Vec<String>,
         folders: Vec<String>,
+        /// The ones the user chose for some repository, which may be gone.
+        chosen: Vec<String>,
     },
     Choose {
         title: &'static str,
@@ -60,18 +62,17 @@ pub(crate) fn attend(
             }
             Job::Survey(folders) => tell(Incoming::Surveyed {
                 places: places(),
-                gone: folders
-                    .into_iter()
-                    .filter(|folder| !Path::new(folder).is_dir())
-                    .collect(),
+                gone: missing(folders),
             }),
             Job::FindClones {
                 repositories,
                 folders,
-            } => tell(Incoming::Clones(as_text(find_clones(
-                &repositories,
-                &folders,
-            )))),
+                chosen,
+            } => tell(Incoming::Clones {
+                found: as_text(find_clones(&repositories, &folders)),
+                asked: repositories,
+                gone: missing(chosen),
+            }),
             Job::Choose { title, failure } => {
                 let tell = tell.clone();
                 let _started = thread::Builder::new()
@@ -89,6 +90,11 @@ pub(crate) fn attend(
             }
         }
     }
+}
+
+fn missing(mut folders: Vec<String>) -> Vec<String> {
+    folders.retain(|folder| !Path::new(folder).is_dir());
+    folders
 }
 
 fn as_text(clones: HashMap<String, PathBuf>) -> HashMap<String, String> {

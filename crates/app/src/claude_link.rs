@@ -48,8 +48,13 @@ pub(crate) enum Incoming {
         places: Places,
         gone: Vec<String>,
     },
-    /// The folder of each repository found.
-    Clones(HashMap<String, String>),
+    Clones {
+        asked: Vec<String>,
+        /// The folder of each repository found.
+        found: HashMap<String, String>,
+        /// Folders the user had chosen.
+        gone: Vec<String>,
+    },
     /// The user chose a folder for a new session.
     Chosen {
         folder: String,

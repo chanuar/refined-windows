@@ -39,6 +39,8 @@ pub(crate) struct Tasks {
     pub(crate) folders: WorkFolders,
     pub(crate) places: Places,
     clones: HashMap<String, String>,
+    /// The folder the user said for a repository goes before the one found.
+    chosen: HashMap<String, String>,
 }
 
 impl Default for Tasks {
@@ -51,17 +53,32 @@ impl Default for Tasks {
                 terminal: true,
             },
             clones: HashMap::new(),
+            chosen: HashMap::new(),
         }
     }
 }
 
 impl Tasks {
-    pub(crate) fn found_clones(&mut self, found: HashMap<String, String>) {
+    /// What was asked for and is not found any more has been moved or deleted.
+    pub(crate) fn found_clones(
+        &mut self,
+        asked: &[String],
+        found: HashMap<String, String>,
+        gone: &[String],
+    ) {
+        self.clones.retain(|known, _| !asked.contains(known));
         self.clones.extend(found);
+        self.chosen.retain(|_, folder| !gone.contains(folder));
     }
 
     pub(crate) fn clone_of(&self, failure: &Failure) -> Option<String> {
-        self.clones.get(&failure.repository).cloned()
+        let address = failure.address()?;
+        let chosen = self.chosen.get(&address);
+        chosen.or_else(|| self.clones.get(&address)).cloned()
+    }
+
+    pub(crate) fn chosen_folders(&self) -> Vec<String> {
+        self.chosen.values().cloned().collect()
     }
 
     /// The link that opens the session with its text written and not sent.
@@ -73,8 +90,10 @@ impl Tasks {
         locale: Locale,
     ) -> String {
         let text = if let Some(failure) = failure {
-            let repository = failure.repository.clone();
-            self.clones.insert(repository, folder.to_owned());
+            let is_known = self.clone_of(failure).as_deref() == Some(folder);
+            if let Some(address) = failure.address().filter(|_| !is_known) {
+                self.chosen.insert(address, folder.to_owned());
+            }
             how_to_fix(failure, locale)
         } else {
             let text = self.field.text().trim().to_owned();
@@ -245,6 +264,34 @@ pub(crate) mod tests {
         let both = Tasks::default().places;
         assert_eq!(both.nearest_to(TaskPlace::App), TaskPlace::App);
         assert_eq!(both.nearest_to(TaskPlace::Terminal), TaskPlace::Terminal);
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_forgotten() {
+        let mut tasks = Tasks::default();
+        let address = failure().address().expect("a site");
+        let found = || HashMap::from([(address.clone(), r"C:\found".to_owned())]);
+        let asked = [address.clone()];
+        tasks.found_clones(&asked, found(), &[]);
+        assert_eq!(tasks.clone_of(&failure()).as_deref(), Some(r"C:\found"));
+        tasks.start(r"C:\found", Some(&failure()), TaskPlace::App, SPANISH);
+        assert_eq!(tasks.chosen_folders(), [""; 0]);
+        tasks.start(r"C:\chosen", Some(&failure()), TaskPlace::App, SPANISH);
+        tasks.found_clones(&asked, found(), &[]);
+        assert_eq!(tasks.clone_of(&failure()).as_deref(), Some(r"C:\chosen"));
+        tasks.found_clones(&asked, HashMap::new(), &tasks.chosen_folders());
+        assert_eq!(tasks.clone_of(&failure()), None);
+    }
+
+    #[test]
+    fn the_same_repository_in_another_site_is_another_one() {
+        let mut tasks = Tasks::default();
+        tasks.start(r"C:\shop", Some(&failure()), TaskPlace::App, SPANISH);
+        let elsewhere = Failure {
+            url: "https://gitlab.example.com/ana/shop/-/pipelines/7".to_owned(),
+            ..failure()
+        };
+        assert_eq!(tasks.clone_of(&elsewhere), None);
     }
 
     #[test]
