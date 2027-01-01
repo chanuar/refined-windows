@@ -34,6 +34,7 @@ pub(crate) const WM_CLOCK_CHANGED: u32 = WM_APP + 30;
 pub(crate) const WM_PASTED: u32 = WM_APP + 31;
 pub(crate) const WM_FRAME: u32 = WM_APP + 32;
 pub(crate) const WM_CARET_ANSWER: u32 = WM_APP + 33;
+pub(crate) const WM_EXPLORER_ANSWER: u32 = WM_APP + 34;
 
 thread_local! {
     static CONTROL: Cell<Option<HWND>> = const { Cell::new(None) };

@@ -7,7 +7,8 @@ use refined_windows_core::autohide::{
 };
 
 use super::{AUTOHIDE_TIMER, SLIDE_TIMER, State};
-use crate::autohide::{BandAutoHide, TaskbarFollower, pointer_inside, windows_autohides_taskbar};
+use crate::autohide::{BandAutoHide, TaskbarFollower, pointer_inside};
+use crate::explorer_answers::Question;
 use crate::glass::to_f32;
 use crate::panel_visual::animations_enabled;
 use crate::slide::Slide;
@@ -45,7 +46,7 @@ impl State {
     }
 
     pub(super) fn sync_autohide(&mut self) {
-        let wanted = windows_autohides_taskbar();
+        let wanted = Question::AutohidesTaskbar.last_answer();
         if wanted == self.autohide.is_some() {
             return;
         }

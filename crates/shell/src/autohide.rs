@@ -3,7 +3,6 @@ use std::cell::Cell;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
-use windows::Win32::UI::Shell::{ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EVENT_OBJECT_LOCATIONCHANGE, GetCursorPos,
     GetWindowThreadProcessId, HWND_TOPMOST, MA_NOACTIVATE, OBJID_WINDOW, SWP_HIDEWINDOW,
@@ -84,20 +83,6 @@ impl BandAutoHide {
             trigger.hide();
         }
     }
-}
-
-pub(crate) fn windows_autohides_taskbar() -> bool {
-    let Ok(size) = u32::try_from(size_of::<APPBARDATA>()) else {
-        return false;
-    };
-    let mut data = APPBARDATA {
-        cbSize: size,
-        ..APPBARDATA::default()
-    };
-    // SAFETY: `data` is a fully initialised APPBARDATA whose size is in `cbSize`; ABM_GETSTATE
-    // only reads it.
-    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &raw mut data) };
-    u32::try_from(state).is_ok_and(|state| state & ABS_AUTOHIDE == ABS_AUTOHIDE)
 }
 
 pub(crate) fn pointer_inside(rect: Rect) -> bool {

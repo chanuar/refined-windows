@@ -10,6 +10,7 @@ mod com_thread;
 mod control;
 mod deferred;
 mod event_hook;
+mod explorer_answers;
 mod fade;
 mod flight;
 mod foreground;
