@@ -23,10 +23,10 @@ struct Hold {
 
 impl<J> Job<J> {
     /// A clock that is set back does not make a hold longer.
-    fn held_until(&self, now: Timestamp) -> Option<Timestamp> {
-        let hold = self.held?;
-        let until = hold.until.min(now.plus(hold.wait));
-        (until > now).then_some(until)
+    fn held_until(&mut self, now: Timestamp) -> Option<Timestamp> {
+        let hold = self.held.as_mut()?;
+        hold.until = hold.until.min(now.plus(hold.wait));
+        (hold.until > now).then_some(hold.until)
     }
 }
 
@@ -70,7 +70,8 @@ impl<J: Copy + PartialEq> Scheduler<J> {
 
     pub fn is_held(&self, id: J, now: Timestamp) -> bool {
         let job = self.jobs.iter().find(|job| job.id == id);
-        job.is_some_and(|job| job.held_until(now).is_some())
+        job.and_then(|job| job.held)
+            .is_some_and(|hold| hold.until > now)
     }
 
     pub fn reschedule(&mut self, id: J, every: Duration, now: Timestamp) {
@@ -180,6 +181,9 @@ mod tests {
         scheduler.hold('a', Duration::from_hours(1), at(100_000));
         assert_eq!(scheduler.take_due(at(1_000)), Vec::<char>::new());
         assert_eq!(scheduler.next_due(), Some(at(4_600)));
+        scheduler.set_interval('a', Duration::from_secs(5), at(2_000));
+        assert_eq!(scheduler.take_due(at(4_599)), Vec::<char>::new());
+        assert_eq!(scheduler.take_due(at(4_600)), vec!['a']);
     }
 
     #[test]
