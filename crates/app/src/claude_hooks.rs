@@ -16,6 +16,7 @@ use crate::claude_setup::{
 use crate::error_log::ErrorLog;
 
 const HOOKS_KEY: &str = "hooks";
+const OUR_NAME: &str = "refined-windows";
 const LOG_NAME: &str = "Claude hooks";
 /// Claude Code waits for the end of a session, and nothing more, while it closes.
 const WAITS_WHILE_CLOSING: &str = "SessionEnd";
@@ -162,14 +163,22 @@ fn take_out_ours(groups: &mut Value) {
     });
 }
 
+/// Another program may use the same argument.
 fn is_ours(hook: &Value) -> bool {
-    hook.get("args")
-        .and_then(Value::as_array)
-        .is_some_and(|arguments| {
-            arguments
-                .iter()
-                .any(|argument| argument.as_str() == Some(claude_hook::COMMAND))
-        })
+    hook.get("args") == Some(&json!([claude_hook::COMMAND]))
+        && hook
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(runs_this_app)
+}
+
+/// Also a copy in another folder, or one with its version in the name.
+fn runs_this_app(command: &str) -> bool {
+    let program = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    let this_one = std::env::current_exe().ok();
+    let this_one = this_one.as_deref().and_then(Path::file_name);
+    program.to_lowercase().starts_with(OUR_NAME)
+        || this_one.is_some_and(|name| name.eq_ignore_ascii_case(program))
 }
 
 #[cfg(test)]
@@ -252,6 +261,35 @@ mod tests {
             groups[0]["hooks"][0]["command"],
             "D:/Other/refined-windows.exe"
         );
+    }
+
+    #[test]
+    fn a_hook_of_another_program_with_our_argument_stays() {
+        let of_others = object(json!({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "C:/refined-windows/other.exe", "args": ["claude-hook"]},
+            {"type": "command", "command": "other", "args": ["run", "claude-hook"]},
+            {"type": "command", "command": "refined-windows.exe", "args": ["x", "claude-hook"]}
+        ]}]}}));
+        let with_ours = installed(&of_others);
+        assert_eq!(
+            with_ours[HOOKS_KEY]["Stop"][0],
+            of_others[HOOKS_KEY]["Stop"][0]
+        );
+        let without = with_hooks(&with_ours, &[]).expect("valid settings");
+        assert_eq!(without, of_others);
+    }
+
+    #[test]
+    fn a_copy_of_this_app_is_known_by_its_name() {
+        for command in [
+            "D:/Apps/refined-windows.exe",
+            r"D:\Apps\Refined-Windows-0.11.0.exe",
+        ] {
+            assert!(runs_this_app(command), "{command}");
+        }
+        let this_one = std::env::current_exe().expect("a path");
+        assert!(runs_this_app(&this_one.to_string_lossy()));
+        assert!(!runs_this_app("D:/refined-windows/other.exe"));
     }
 
     #[test]
