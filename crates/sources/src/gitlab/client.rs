@@ -100,11 +100,21 @@ impl<G: Glab> GitLabClient<G> {
         day_of: impl Fn(Timestamp) -> CalendarDate,
     ) -> Result<GitLabSnapshot, GitLabError> {
         let mut session = match self.session.take() {
-            Some(session) if session.account.is_second_choice => self.signed_in_again(session),
+            Some(session) if session.account.is_second_choice => {
+                self.session_elsewhere(&session).unwrap_or(session)
+            }
             Some(session) => session,
             None => self.sign_in()?,
         };
         let mut outcome = self.read(&mut session, now, &day_of);
+        if matches!(
+            outcome,
+            Err(GitLabError::Unreachable | GitLabError::TimedOut(_))
+        ) && let Some(elsewhere) = self.session_elsewhere(&session)
+        {
+            session = elsewhere;
+            outcome = self.read(&mut session, now, &day_of);
+        }
         if matches!(&outcome, Ok(snapshot) if snapshot.username != session.account.username) {
             session = self.sign_in()?;
             outcome = self.read(&mut session, now, &day_of);
@@ -115,12 +125,11 @@ impl<G: Glab> GitLabClient<G> {
         outcome
     }
 
-    /// The site of a company may answer now, for example once its VPN is connected.
-    fn signed_in_again(&self, session: Session) -> Session {
+    /// The site of a company may answer now, or no longer, for example when its VPN changes.
+    fn session_elsewhere(&self, session: &Session) -> Option<Session> {
         self.sign_in()
             .ok()
             .filter(|now| now.account != session.account)
-            .unwrap_or(session)
     }
 
     fn sign_in(&self) -> Result<Session, GitLabError> {
@@ -143,6 +152,24 @@ impl<G: Glab> GitLabClient<G> {
     }
 
     fn read(
+        &self,
+        session: &mut Session,
+        now: Timestamp,
+        day_of: &impl Fn(Timestamp) -> CalendarDate,
+    ) -> Result<GitLabSnapshot, GitLabError> {
+        let failures_before = match session.calendar {
+            Calendar::Unknown { failures } => Some(failures),
+            Calendar::NotOffered | Calendar::Read { .. } => None,
+        };
+        let outcome = self.read_every_part(session, now, day_of);
+        // A site that fails in everything says nothing about its calendar.
+        if let (Err(_), Some(failures)) = (&outcome, failures_before) {
+            session.calendar = Calendar::Unknown { failures };
+        }
+        outcome
+    }
+
+    fn read_every_part(
         &self,
         session: &mut Session,
         now: Timestamp,
@@ -197,12 +224,15 @@ impl<G: Glab> GitLabClient<G> {
     }
 
     fn calendar(&self, account: &Account, today: CalendarDate) -> Result<Calendar, GitLabError> {
-        let answer = self.graphql(account, query::CALENDAR, parse::calendar)?;
-        Ok(match answer {
-            CalendarAnswer::Days(days) => Calendar::Read { days, on: today },
-            CalendarAnswer::NotOffered => Calendar::NotOffered,
-            CalendarAnswer::Failed => Calendar::Unknown { failures: 0 },
-        })
+        match self.graphql(account, query::CALENDAR, parse::calendar) {
+            Ok(CalendarAnswer::Days(days)) => Ok(Calendar::Read { days, on: today }),
+            Ok(CalendarAnswer::NotOffered) => Ok(Calendar::NotOffered),
+            Ok(CalendarAnswer::Failed)
+            | Err(GitLabError::Refused | GitLabError::Malformed | GitLabError::TimedOut(_)) => {
+                Ok(Calendar::Unknown { failures: 0 })
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The newest events come first, so after the first time it stops at those already known.
@@ -238,6 +268,7 @@ impl<G: Glab> GitLabClient<G> {
         let before = std::mem::take(&mut history.events);
         fresh.extend(before.iter().copied().filter(is_known));
         fresh.retain(|event| day_of(event.at) >= wanted_from);
+        parse::without_repeated(&mut fresh);
         fresh.sort_by_key(|event| std::cmp::Reverse((event.at, event.project)));
         let has_news = fresh != before;
         history.events = fresh;
@@ -626,17 +657,70 @@ mod tests {
 
     #[test]
     fn a_calendar_that_always_fails_ends_up_counted_from_the_events() {
-        let glab = FakeGlab::new(r#"{"errors":[{"message":"Internal server error"}]}"#);
-        let mut client = GitLabClient::new(&glab);
-        for _ in 1..CALENDAR_FAILURES_ALLOWED {
-            assert!(!fetch(&mut client).expect("snapshot").is_whole_year);
+        for failure in [
+            printed(r#"{"errors":[{"message":"Internal server error"}]}"#),
+            failed("glab: HTTP 502"),
+        ] {
+            let glab = FakeGlab::new(CALENDAR);
+            glab.answer_first("contributionCalendar", failure);
+            let mut client = GitLabClient::new(&glab);
+            for _ in 1..CALENDAR_FAILURES_ALLOWED {
+                assert!(!fetch(&mut client).expect("snapshot").is_whole_year);
+            }
+            let snapshot = fetch(&mut client).expect("snapshot");
+            assert!(snapshot.is_whole_year);
+            assert_eq!(snapshot.calendar.total, 3);
+            glab.take_asked();
+            fetch(&mut client).expect("snapshot");
+            assert_eq!(glab.take_asked().len(), 2);
         }
-        let snapshot = fetch(&mut client).expect("snapshot");
-        assert!(snapshot.is_whole_year);
+    }
+
+    #[test]
+    fn a_site_that_was_down_still_has_its_calendar() {
+        let glab = FakeGlab::new(CALENDAR);
+        glab.answer_first("api", failed("glab: HTTP 502"));
+        let mut client = GitLabClient::new(&glab);
+        for _ in 0..=CALENDAR_FAILURES_ALLOWED {
+            fetch(&mut client).expect_err("nothing answers");
+        }
+        glab.rules.borrow_mut().remove(0);
+        assert_eq!(fetch(&mut client).expect("snapshot").calendar.total, 11);
+    }
+
+    #[test]
+    fn an_event_that_moves_to_the_next_page_counts_once() {
+        let glab = FakeGlab::new(NO_CALENDAR);
+        let last = r#"[{"id":2,"project_id":12,"action_name":"opened","created_at":"2026-12-22T16:40:00.000Z"}]"#;
+        glab.answer_first("&page=2", printed(last));
+        let snapshot = fetch(&mut GitLabClient::new(&glab)).expect("snapshot");
         assert_eq!(snapshot.calendar.total, 3);
-        glab.take_asked();
+    }
+
+    #[test]
+    fn another_site_is_used_when_the_one_of_a_company_stops_answering() {
+        let glab = FakeGlab::new(CALENDAR);
+        let mut client = GitLabClient::new(&glab);
         fetch(&mut client).expect("snapshot");
-        assert_eq!(glab.take_asked().len(), 2);
+        let down = || failed("dial tcp: no such host");
+        glab.answer_first("gitlab.example.com", down());
+        fetch(&mut client).expect_err("there is no other site");
+        glab.answer_first(
+            "auth status",
+            printed(
+                "gitlab.com\n  ✓ Logged in to gitlab.com as ana.sample (keyring)\ngitlab.example.com\n  x gitlab.example.com: API call failed: dial tcp: no such host\n",
+            ),
+        );
+        fetch(&mut client).expect("snapshot");
+        let asked = glab.take_asked();
+        assert!(
+            asked
+                .last()
+                .is_some_and(|last| last.contains("--hostname gitlab.com"))
+        );
+        glab.rules.borrow_mut().drain(..2);
+        fetch(&mut client).expect("snapshot");
+        assert!(glab.take_asked()[1].contains("--hostname gitlab.example.com"));
     }
 
     #[test]

@@ -16,6 +16,7 @@ const MERGE_REQUEST_REF: &str = "refs/merge-requests/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Event {
+    id: Option<u64>,
     pub(super) at: Timestamp,
     pub(super) project: Option<u64>,
 }
@@ -50,6 +51,12 @@ pub(super) enum CalendarAnswer {
     Failed,
 }
 
+/// A page asked for after something new has happened starts with the last one of the page before.
+pub(super) fn without_repeated(events: &mut Vec<Event>) {
+    let mut seen = HashSet::new();
+    events.retain(|event| event.id.is_none_or(|id| seen.insert(id)));
+}
+
 pub(super) fn events(body: &[u8]) -> Result<EventPage, GitLabError> {
     let raw: Vec<RawEvent> = parsed(body)?;
     Ok(EventPage {
@@ -59,6 +66,7 @@ pub(super) fn events(body: &[u8]) -> Result<EventPage, GitLabError> {
             .filter(|event| !NOT_CONTRIBUTIONS.contains(&event.action_name.as_str()))
             .filter_map(|event| {
                 Some(Event {
+                    id: event.id,
                     at: date_time(&event.created_at)?,
                     project: event.project_id,
                 })
@@ -319,6 +327,7 @@ fn split_offset(text: &str) -> Option<(&str, i64)> {
 
 #[derive(Deserialize)]
 struct RawEvent {
+    id: Option<u64>,
     project_id: Option<u64>,
     #[serde(default)]
     action_name: String,
