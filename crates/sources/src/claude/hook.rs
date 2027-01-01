@@ -9,13 +9,14 @@ pub const FOLLOWED_EVENTS: [(&str, [u32; 3]); 8] = [
     ("SessionStart", [2, 1, 139]),
     ("SessionEnd", [2, 1, 139]),
     ("UserPromptSubmit", [2, 1, 139]),
-    ("PreToolUse", [2, 1, 139]),
+    (BEFORE_EACH_TOOL, [2, 1, 139]),
     (WAITS_FOR_AN_ANSWER, [2, 1, 139]),
     ("Stop", [2, 1, 139]),
     ("StopFailure", [2, 1, 139]),
     ("Interrupt", [2, 1, 335]),
 ];
 pub const WAITS_FOR_AN_ANSWER: &str = "PermissionRequest";
+const BEFORE_EACH_TOOL: &str = "PreToolUse";
 
 const QUESTIONS_TOOL: &str = "AskUserQuestion";
 const PLAN_TOOL: &str = "ExitPlanMode";
@@ -65,7 +66,12 @@ impl HookCall {
         (call.waits_for_an_answer() || !is_from_a_subagent).then_some(call)
     }
 
-    /// Looking for the process takes longer than knowing whether the call matters.
+    /// Looking for the process is most of the work of a hook. The one before each tool runs the
+    /// most, and the others of its session already tell it.
+    pub fn tells_its_process(&self) -> bool {
+        text_in(&self.input, "hook_event_name") != Some(BEFORE_EACH_TOOL)
+    }
+
     pub const fn comes_from(&mut self, process: Option<u32>) {
         self.caller.process = process;
     }
@@ -413,6 +419,20 @@ mod tests {
         assert!(call(&works).is_none());
         works["hook_event_name"] = WAITS_FOR_AN_ANSWER.into();
         assert!(call(&works).is_some());
+    }
+
+    #[test]
+    fn the_hook_before_each_tool_does_not_look_for_its_process() {
+        let tells = |name: &str| {
+            let call = call(&event(name, &json!({}))).expect("followed");
+            call.tells_its_process()
+        };
+        let quick: Vec<&str> = FOLLOWED_EVENTS
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| !tells(name))
+            .collect();
+        assert_eq!(quick, ["PreToolUse"]);
     }
 
     #[test]
