@@ -1,7 +1,12 @@
-use windows::Win32::Foundation::CloseHandle;
+use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+use windows::Win32::Foundation::{CloseHandle, FILETIME};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Threading::{GetProcessTimes, PROCESS_BASIC_INFORMATION};
+
+use crate::kernel::{self, Waitable};
+use crate::open_windows::window_process;
 
 const FARTHEST: usize = 12;
 /// Claude Code is its own program, or runs in one of these.
@@ -13,13 +18,63 @@ struct Process {
     program: String,
 }
 
-/// The Claude Code that ran this process.
+/// The Claude Code that ran this process. Each hook asks for it, and going up from parent to parent
+/// takes much less than listing all that runs.
 pub(crate) fn claude_above(process: u32) -> Option<u32> {
-    let running = running();
-    above(&running, process)
-        .into_iter()
-        .find(|above| is_claude(above))
-        .map(|above| above.id)
+    let mut child = Origin::of(process)?;
+    for _ in 0..FARTHEST {
+        let id = child.parent;
+        let parent = Origin::of(id)?;
+        // The id of one that ended can belong to another program by now.
+        if parent.started_at > child.started_at {
+            return None;
+        }
+        let executable = window_process(id).executable?;
+        if is_claude(&executable.file_name()?.to_string_lossy()) {
+            return Some(id);
+        }
+        child = parent;
+    }
+    None
+}
+
+struct Origin {
+    parent: u32,
+    started_at: u64,
+}
+
+impl Origin {
+    fn of(process: u32) -> Option<Self> {
+        let process = kernel::process_to_ask(process).ok()?;
+        let mut information = PROCESS_BASIC_INFORMATION::default();
+        // SAFETY: `information` is what this question writes, and its size goes with it.
+        let asked = unsafe {
+            NtQueryInformationProcess(
+                process.raw_handle(),
+                ProcessBasicInformation,
+                (&raw mut information).cast(),
+                u32::try_from(size_of_val(&information)).ok()?,
+                std::ptr::null_mut(),
+            )
+        };
+        asked.ok().ok()?;
+        let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: the process is open and the four times are writable.
+        unsafe {
+            GetProcessTimes(
+                process.raw_handle(),
+                &raw mut created,
+                &raw mut exited,
+                &raw mut kernel,
+                &raw mut user,
+            )
+        }
+        .ok()?;
+        Some(Self {
+            parent: u32::try_from(information.InheritedFromUniqueProcessId).ok()?,
+            started_at: u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime),
+        })
+    }
 }
 
 /// The desktop app starts Claude Code itself, and a terminal has its shell in between.
@@ -40,10 +95,10 @@ pub(crate) fn ancestors_of(process: u32) -> Vec<u32> {
     above.into_iter().map(|above| above.id).collect()
 }
 
-fn is_claude(process: &Process) -> bool {
+fn is_claude(program: &str) -> bool {
     CLAUDE_PROGRAMS
         .iter()
-        .any(|program| process.program.eq_ignore_ascii_case(program))
+        .any(|claude| program.eq_ignore_ascii_case(claude))
 }
 
 fn above(running: &[Process], process: u32) -> Vec<&Process> {
@@ -121,7 +176,7 @@ mod tests {
         };
         assert_eq!(ids(5), [4, 3, 2, 1]);
         assert_eq!(ids(9), [0; 0]);
-        assert!(is_claude(above(&running, 5)[0]));
+        assert!(is_claude(&above(&running, 5)[0].program));
     }
 
     #[test]

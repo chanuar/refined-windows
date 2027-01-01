@@ -24,11 +24,14 @@ const CONNECT_RETRY: Duration = Duration::from_millis(20);
 
 /// Whatever goes wrong here ends without an answer, and then Claude Code asks the user as always.
 pub(crate) fn run() -> ExitCode {
-    let at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or_default(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
-    let _nothing_to_say = tell(at);
+    let _nothing_to_say = tell(now_in_milliseconds());
     ExitCode::SUCCESS
+}
+
+pub(crate) fn now_in_milliseconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or_default(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn tell(at_milliseconds: u64) -> Option<()> {
@@ -46,9 +49,7 @@ fn tell(at_milliseconds: u64) -> Option<()> {
     };
     let mut call = HookCall::read(&input, caller)?;
     let mut bar = connect(&pipe_name())?;
-    if call.tells_its_process() {
-        call.comes_from(ancestors::claude_above(std::process::id()));
-    }
+    call.comes_from(ancestors::claude_above(std::process::id()));
     let message = call.message()?;
     if message.len() > LONGEST_MESSAGE {
         return None;

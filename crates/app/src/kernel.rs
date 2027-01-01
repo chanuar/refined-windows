@@ -7,8 +7,9 @@ use windows::Win32::Storage::FileSystem::{
     FindFirstChangeNotificationW, FindNextChangeNotification,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateWaitableTimerExW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, SetEvent,
-    SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, CreateWaitableTimerExW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, SetEvent, SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects,
+    WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, Result};
 
@@ -92,6 +93,13 @@ pub(crate) fn manual_reset_event() -> Result<OwnedHandle> {
 pub(crate) fn process(id: u32) -> Result<OwnedHandle> {
     // SAFETY: the call takes no pointers.
     let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }?;
+    Ok(OwnedHandle(handle))
+}
+
+/// To ask about it, also when it has more rights than this one.
+pub(crate) fn process_to_ask(id: u32) -> Result<OwnedHandle> {
+    // SAFETY: the call takes no pointers.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id) }?;
     Ok(OwnedHandle(handle))
 }
 
