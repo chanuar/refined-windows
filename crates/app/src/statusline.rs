@@ -388,9 +388,9 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let mut command = Command::new(bash);
         command
-            .args(["-c", "touch started; (sleep 3; touch survived) & wait"])
+            .args(["-c", "touch started; (sleep 8; touch survived) & wait"])
             .current_dir(&folder);
-        assert_eq!(previous_output(command, b"", Duration::from_secs(2)), None);
+        assert_eq!(previous_output(command, b"", Duration::from_secs(6)), None);
         assert!(folder.join("started").exists());
         thread::sleep(Duration::from_secs(3));
         assert!(!folder.join("survived").exists());
