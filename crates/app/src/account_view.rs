@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use refined_windows_core::claude_tasks::{FailedPart, Failure};
+use refined_windows_core::claude_tasks::{FailedPart, Failure, address_of};
 use refined_windows_core::freshness::{Freshness, Reading, Source};
 use refined_windows_core::scene::{Color, Scene, TextMetrics};
 use refined_windows_core::time::Timestamp;
@@ -203,8 +203,12 @@ impl AccountView {
             let snapshot = &reading.value;
             let runs = snapshot.actions.failed_runs.iter();
             let branches = snapshot.failing_default_branches();
-            runs.map(|run| run.repository.clone())
-                .chain(branches.map(|branch| branch.repository.clone()))
+            runs.filter_map(|run| address_of(&run.url, &run.repository))
+                .chain(
+                    branches.filter_map(|branch| {
+                        address_of(&branch.repository_url, &branch.repository)
+                    }),
+                )
                 .collect()
         })
     }
@@ -212,7 +216,8 @@ impl AccountView {
     pub(crate) fn failing_in_gitlab(&self) -> Vec<String> {
         self.gitlab.as_ref().map_or_default(|reading| {
             let runs = reading.value.pipelines.failed_runs.iter();
-            runs.map(|run| run.repository.clone()).collect()
+            runs.filter_map(|run| address_of(&run.url, &run.repository))
+                .collect()
         })
     }
 

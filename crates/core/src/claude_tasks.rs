@@ -30,6 +30,24 @@ impl Failure {
     pub fn project(&self) -> &str {
         self.repository.rsplit('/').next().unwrap_or_default()
     }
+
+    /// With its site, like `github.com/ana/shop`.
+    pub fn address(&self) -> Option<String> {
+        address_of(&self.url, &self.repository)
+    }
+}
+
+/// The same path can be another repository in another site. `page` is any page of its site.
+pub fn address_of(page: &str, repository: &str) -> Option<String> {
+    let (_, rest) = page.split_once("://")?;
+    let site = site_of(rest.split(['/', '?', '#']).next()?);
+    (!site.is_empty()).then(|| format!("{site}/{repository}"))
+}
+
+/// Without the user and the port that can come with it.
+pub fn site_of(authority: &str) -> String {
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    host.split(':').next().unwrap_or(host).to_ascii_lowercase()
 }
 
 /// The folders where the user works with Claude. The last one used goes first.
@@ -106,6 +124,17 @@ pub fn folder_name(folder: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repository_goes_with_its_site() {
+        let address = |page| address_of(page, "ana/shop");
+        let github = Some("github.com/ana/shop".to_owned());
+        assert_eq!(address("https://GitHub.com/ana/shop/actions"), github);
+        let gitlab = Some("git.example.com/ana/shop".to_owned());
+        assert_eq!(address("https://ana@git.example.com:8443/x"), gitlab);
+        assert_eq!(address("ana/shop"), None);
+        assert_eq!(address("https:///x"), None);
+    }
 
     #[test]
     fn the_last_folder_used_goes_first_and_only_once() {

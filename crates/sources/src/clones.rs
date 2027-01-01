@@ -2,15 +2,16 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use refined_windows_core::claude_tasks::site_of;
+
 const MOST_FOLDERS_INSIDE: usize = 300;
 
 /// Where each repository is cloned, among these folders, the ones inside them and the ones beside
-/// them. Repositories go by their path in their site, like `ana/shop`.
+/// them. Repositories go by their site and their path in it, like `github.com/ana/shop`.
 pub fn find_clones(
     repositories: &[String],
     folders: &[impl AsRef<Path>],
 ) -> HashMap<String, PathBuf> {
-    let mut found = HashMap::new();
     let folders: Vec<&Path> = folders.iter().map(AsRef::as_ref).collect();
     let mut parents: Vec<&Path> = Vec::new();
     for folder in folders
@@ -24,6 +25,8 @@ pub fn find_clones(
     }
     let inside = parents.into_iter().flat_map(folders_inside);
     let candidates = folders.iter().map(|folder| folder.to_path_buf());
+    let mut found = HashMap::new();
+    let mut maybe: HashMap<&String, Vec<PathBuf>> = HashMap::new();
     for folder in candidates.chain(inside) {
         if found.len() == repositories.len() {
             break;
@@ -31,18 +34,64 @@ pub fn find_clones(
         let Ok(config) = fs::read_to_string(folder.join(".git").join("config")) else {
             continue;
         };
-        for remote in remotes(&config) {
-            let known = repositories
-                .iter()
-                .find(|repository| repository.eq_ignore_ascii_case(remote));
-            if let Some(repository) = known {
-                found
-                    .entry(repository.clone())
-                    .or_insert_with(|| folder.clone());
+        for (site, path) in remotes(&config) {
+            for repository in repositories {
+                match likeness(repository, &site, path) {
+                    Likeness::Same => {
+                        found
+                            .entry(repository.clone())
+                            .or_insert_with(|| folder.clone());
+                    }
+                    Likeness::MaybeTheSame => {
+                        let folders = maybe.entry(repository).or_default();
+                        if !folders.contains(&folder) {
+                            folders.push(folder.clone());
+                        }
+                    }
+                    Likeness::Another => {}
+                }
             }
         }
     }
+    for (repository, mut folders) in maybe {
+        if folders.len() == 1 && !found.contains_key(repository) {
+            found.extend(folders.pop().map(|folder| (repository.clone(), folder)));
+        }
+    }
     found
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Likeness {
+    Same,
+    /// The remote goes through a name from the SSH settings of the user.
+    MaybeTheSame,
+    Another,
+}
+
+fn likeness(repository: &str, site: &str, path: &str) -> Likeness {
+    let Some((wanted_site, wanted_path)) = repository.split_once('/') else {
+        return Likeness::Another;
+    };
+    let is_drive = site.len() == 1;
+    if is_drive || !wanted_path.eq_ignore_ascii_case(path) {
+        return Likeness::Another;
+    }
+    let beside = |mark: char| match mark {
+        '.' => site
+            .strip_suffix(wanted_site)
+            .is_some_and(|rest| rest.ends_with(mark)),
+        _ => site
+            .strip_prefix(wanted_site)
+            .is_some_and(|rest| rest.starts_with(mark)),
+    };
+    if site == wanted_site || beside('.') {
+        Likeness::Same
+    } else if !site.contains('.') || beside('-') {
+        Likeness::MaybeTheSame
+    } else {
+        Likeness::Another
+    }
 }
 
 fn folders_inside(folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
@@ -55,7 +104,7 @@ fn folders_inside(folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
         .map(|entry| entry.path())
 }
 
-fn remotes(config: &str) -> impl Iterator<Item = &str> {
+fn remotes(config: &str) -> impl Iterator<Item = (String, &str)> {
     let mut in_a_remote = false;
     config.lines().filter_map(move |line| {
         let line = line.trim();
@@ -69,16 +118,16 @@ fn remotes(config: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The path of a repository in an address like `https://github.com/ana/shop.git` or
+/// The site and the path of a repository in an address like `https://github.com/ana/shop.git` or
 /// `git@github.com:ana/shop.git`.
-fn repository_of(address: &str) -> Option<&str> {
-    let path = match address.split_once("://") {
-        Some((_, rest)) => rest.split_once('/')?.1,
-        None => address.split_once(':')?.1,
+fn repository_of(address: &str) -> Option<(String, &str)> {
+    let (site, path) = match address.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        None => address.split_once(':')?,
     };
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    path.contains('/').then_some(path)
+    path.contains('/').then(|| (site_of(site), path))
 }
 
 #[cfg(test)]
@@ -87,20 +136,23 @@ mod tests {
 
     #[test]
     fn every_kind_of_address_names_its_repository() {
-        for (address, repository) in [
-            ("https://github.com/ana/shop.git", "ana/shop"),
+        for (address, site, repository) in [
+            ("https://github.com/ana/shop.git", "github.com", "ana/shop"),
             (
                 "https://ana@gitlab.example.com/group/team/shop/",
+                "gitlab.example.com",
                 "group/team/shop",
             ),
-            ("git@github.com:ana/shop.git", "ana/shop"),
-            ("work:group/shop", "group/shop"),
+            ("git@GitHub.com:ana/shop.git", "github.com", "ana/shop"),
+            ("work:group/shop", "work", "group/shop"),
             (
                 "ssh://git@gitlab.example.com:2222/group/shop.git",
+                "gitlab.example.com",
                 "group/shop",
             ),
         ] {
-            assert_eq!(repository_of(address), Some(repository), "{address}");
+            let found = Some((site.to_owned(), repository));
+            assert_eq!(repository_of(address), found, "{address}");
         }
         assert_eq!(repository_of("../shop"), None);
         assert_eq!(repository_of("https://github.com"), None);
@@ -112,9 +164,51 @@ mod tests {
             [remote \"origin\"]\n\turl = git@github.com:bea/shop.git\n\tfetch = +refs/heads/*\n\
             [remote \"upstream\"]\n\turl = https://github.com/ana/shop\n";
         assert_eq!(
-            remotes(config).collect::<Vec<_>>(),
+            remotes(config).map(|(_, path)| path).collect::<Vec<_>>(),
             ["bea/shop", "ana/shop"]
         );
+    }
+
+    #[test]
+    fn the_same_path_in_another_site_is_another_repository() {
+        for (site, likeness_of_it) in [
+            ("github.com", Likeness::Same),
+            ("ssh.github.com", Likeness::Same),
+            ("github.com-work", Likeness::MaybeTheSame),
+            ("work", Likeness::MaybeTheSame),
+            ("gitlab.example.com", Likeness::Another),
+            ("notgithub.com", Likeness::Another),
+            ("c", Likeness::Another),
+        ] {
+            let found = likeness("github.com/ana/shop", site, "Ana/Shop");
+            assert_eq!(found, likeness_of_it, "{site}");
+        }
+        let other = likeness("github.com/ana/shop", "github.com", "ana/docs");
+        assert_eq!(other, Likeness::Another);
+    }
+
+    #[test]
+    fn a_name_of_the_user_counts_only_when_one_folder_has_it() {
+        let root =
+            std::env::temp_dir().join(format!("refined-windows-names-{}", std::process::id()));
+        let clone = |folder: &str, remote: &str| {
+            let git = root.join(folder).join(".git");
+            fs::create_dir_all(&git).expect("a folder");
+            let config = format!("[remote \"origin\"]\n\turl = {remote}\n");
+            fs::write(git.join("config"), config).expect("a file");
+        };
+        clone("a", "https://gitlab.example.com/ana/shop.git");
+        clone("b", "work:ana/shop");
+        clone("c", "git@github.com:ana/docs.git");
+        clone("d", "work:ana/docs");
+        clone("e", "work:ana/api");
+        clone("f", "home:ana/api");
+        let wanted = ["shop", "docs", "api"].map(|name| format!("github.com/ana/{name}"));
+        let found = find_clones(&wanted, &[root.join("a")]);
+        fs::remove_dir_all(&root).expect("cleaned");
+        assert_eq!(found.get(&wanted[0]), Some(&root.join("b")));
+        assert_eq!(found.get(&wanted[1]), Some(&root.join("c")));
+        assert_eq!(found.get(&wanted[2]), None);
     }
 
     #[test]
@@ -131,13 +225,17 @@ mod tests {
         clone("known", "ana/known");
         clone("beside", "ana/beside");
         clone("known/inside", "ana/inside");
-        let wanted = ["ana/inside", "Ana/Beside", "ana/known", "ana/missing"].map(str::to_owned);
+        let wanted = ["ana/inside", "Ana/Beside", "ana/known", "ana/missing"]
+            .map(|path| format!("github.com/{path}"));
         let found = find_clones(&wanted, &[root.join("known")]);
         fs::remove_dir_all(&root).expect("cleaned");
-        assert_eq!(found.get("ana/known"), Some(&root.join("known")));
-        assert_eq!(found.get("Ana/Beside"), Some(&root.join("beside")));
+        assert_eq!(found.get("github.com/ana/known"), Some(&root.join("known")));
         assert_eq!(
-            found.get("ana/inside"),
+            found.get("github.com/Ana/Beside"),
+            Some(&root.join("beside"))
+        );
+        assert_eq!(
+            found.get("github.com/ana/inside"),
             Some(&root.join("known").join("inside"))
         );
         assert_eq!(found.len(), 3);

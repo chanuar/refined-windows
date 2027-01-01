@@ -259,8 +259,8 @@ impl ClaudeState {
                     self.save_folders();
                 }
             }
-            Incoming::Clones(found) => {
-                self.tasks.found_clones(found);
+            Incoming::Clones { asked, found, gone } => {
+                self.tasks.found_clones(&asked, found, &gone);
                 self.offer_the_clone_first();
             }
             Incoming::Chosen { folder, failure } => {
@@ -303,6 +303,7 @@ impl ClaudeState {
             self.ask(Job::FindClones {
                 repositories,
                 folders: self.tasks.folders.all().to_vec(),
+                chosen: self.tasks.chosen_folders(),
             });
         }
     }
@@ -505,7 +506,7 @@ impl ClaudeState {
                 } else {
                     self.view = View::AskFolder(failure.clone());
                     self.ask(Job::Survey(self.tasks.folders.all().to_vec()));
-                    self.find_clones(vec![failure.repository.clone()]);
+                    self.find_clones(failure.address().into_iter().collect());
                 }
             }
             _ => {}
@@ -998,8 +999,12 @@ pub(crate) mod tests {
         bar.does(&fix);
         assert_eq!(bar.state.starts, None);
         assert!(bar.state.view == View::AskFolder(failure()));
-        let elsewhere = [("ana/other".to_owned(), r"C:\code\other".to_owned())];
-        let found = Incoming::Clones(elsewhere.into());
+        let other = "github.com/ana/other".to_owned();
+        let found = Incoming::Clones {
+            asked: vec![other.clone()],
+            found: [(other, r"C:\code\other".to_owned())].into(),
+            gone: Vec::new(),
+        };
         bar.state.hear(found, &bar.settings, bar.now, SPANISH);
         assert_eq!(bar.state.tasks.folders.all(), [""; 0]);
         let chosen = Incoming::Chosen {
