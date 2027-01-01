@@ -70,7 +70,8 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 ## Contracts: Claude Code sessions
 
 - The sessions tell what they do through hooks in the user settings of Claude Code. They are only installed when the user turns the setting on, after keeping a copy, and turning it off removes ours and nothing else. Test with another folder in `CLAUDE_CONFIG_DIR`, never with the real settings.
-- A hook is the short `claude-hook` process. It writes one message to a named pipe of the bar and ends. Whatever goes wrong, it ends in silence and without an error, so Claude Code goes on as if it were not there. Only `PermissionRequest` waits, for the answer of the user.
+- A hook is the short `claude-hook` process. It writes one message to a named pipe of the bar and ends. Whatever goes wrong, it ends in silence and without an error, so Claude Code goes on as if it were not there. Only `PermissionRequest` waits, for the answer of the user. A `Reply` that is dropped without one ends the wait, and Claude asks as it always does.
+- Each hook is its own process, so what they say can arrive in another order. A report older than the last one of its session only fills in its name, and a session that ended only comes back when it starts again (`Sessions::hear`).
 - The bar never answers on its own, has no "allow all", and shows the whole command. A command that does not fit has no button to allow it. After an answer, the buttons of the next card ignore clicks for half a second.
 - The first answer wins, in the bar or in Claude. When Claude is answered first it ends the hook, and the request leaves the queue.
 - What the sessions say stays in memory: never in the cache or a log. `claude agents --json` tells the sessions that were already open, once, when the setting is turned on or the app starts. Never read `~/.claude/sessions`, `jobs` or `daemon`: they are not documented and hold keys.
@@ -79,7 +80,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - Closing a session of a terminal presses Ctrl+C in its console from the short `claude-close` process. A session of the desktop app is only taken off the bar.
 - A new session opens with a link that writes its text without sending it, and the user sends it: `claude://code/new?folder=&q=` for the desktop app, not documented, and `claude-cli://open?cwd=&q=` for the terminal, documented. Never send it for them, and never answer the question about trusting a folder.
 - The text of **Fix with Claude** says what failed, its link and the tool that reads its log, in the language of the bar. It carries no log. Names of workflows and branches can come from others, so they go in one short line without hidden marks.
-- The folders where the user works with Claude are kept in `claude-folders.json`, 12 at most, and deleted when the setting is turned off. The folder of a repository is found by reading the `.git/config` of those folders, the ones inside them and the ones beside them. Which repository is in which folder stays in memory, because GitLab projects can belong to a company.
+- The folders where the user works with Claude are kept in `claude-folders.json`, 12 at most, and deleted when the setting is turned off. The folder of a repository is found by reading the `.git/config` of those folders, the ones inside them and the ones beside them. A repository goes by its site and its path, because the same path can be another repository in another site. A remote that uses a name from the SSH settings of the user only counts when a single folder has it. Which repository is in which folder stays in memory, because GitLab projects can belong to a company.
 - The Windows folder dialog brings what other programs add to it, so it runs in the short `choose-folder` process.
 - The mascots are original drawings in code (`crates/app/src/mascot`). Each frame is drawn once and a timer moves the strip (`reels.rs`), only while something moves in sight: with a fullscreen window, the display off or the animations off there is no timer. Three working mascots cost 0.3 % of one core. Measure again after touching it.
 
@@ -151,7 +152,7 @@ Full rules in `CONTRIBUTING.md`. The ones agents break most:
 - What changes in a row under the pointer or the keyboard, like its cross, is a `Shape::Reacting`, so the shell draws it without asking for a new scene.
 - **Delete all** asks first. Deleting one item does not.
 - An app cannot pin an item in Windows nor tell which ones are pinned there. **Delete all** keeps those because Windows does.
-- The pins of the panel are the app's own copies (`KeptCopy`), only in memory and gone when the app ends: 25 at most and 32 MB together, and the oldest ones leave first. While Windows still has the item, it is the one pasted. The copy is only used afterwards, marked so that it does not enter the history.
+- The pins of the panel are the app's own copies (`KeptCopy`), only in memory and gone when the app ends: 25 at most and 32 MB together, and the oldest ones leave first. One that takes more than that on its own is not pinned, and a picture of more than 40 million pixels is not read. While Windows still has the item, it is the one pasted. The copy is only used afterwards, marked so that it does not enter the history.
 - The preview takes the place of the list in a window of its own, one fading under the other. A picture is read at full size only for it, and forgotten when it closes.
 
 ## Contracts: notifications
