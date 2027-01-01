@@ -19,6 +19,7 @@ use crate::claude_terminal;
 use crate::error_log::ErrorLog;
 use crate::kernel::{self, OwnedHandle, manual_reset_event, signal, wait_for_any};
 use crate::own_process;
+use crate::unfinished::Unfinished;
 
 const LOG_NAME: &str = "Claude sessions";
 const APP_LINK: &str = "claude://claude.ai/epitaxy/";
@@ -91,6 +92,7 @@ impl ClaudeLink {
     pub(crate) fn start(
         log: ErrorLog,
         folders: PathBuf,
+        unfinished: Unfinished,
         wake: impl Fn() + Clone + Send + Sync + 'static,
     ) -> Option<Self> {
         let started = Self::listen(&pipe_name(), log.clone(), wake.clone())
@@ -100,12 +102,13 @@ impl ClaudeLink {
         let _started = thread::Builder::new()
             .name("claude-folders".to_owned())
             .spawn(move || {
+                let _until_it_ends = unfinished;
                 claude_folders::attend(&folders, &jobs, move |incoming| {
                     about_folders.tell(incoming);
                 });
             });
         let hooks = teller.clone();
-        claude_hooks::apply_aside(true, log, move |are_ready| {
+        claude_hooks::apply_aside(true, log, None, move |are_ready| {
             hooks.tell(Incoming::HooksReady(are_ready));
         });
         let _started = thread::Builder::new()

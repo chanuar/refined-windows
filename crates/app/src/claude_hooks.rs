@@ -14,6 +14,7 @@ use crate::claude_setup::{
     write_settings,
 };
 use crate::error_log::ErrorLog;
+use crate::unfinished::Unfinished;
 
 const HOOKS_KEY: &str = "hooks";
 const OUR_NAME: &str = "refined-windows";
@@ -27,15 +28,18 @@ static ARE_WANTED: AtomicBool = AtomicBool::new(false);
 static APPLYING: Mutex<()> = Mutex::new(());
 
 /// Adds our hooks to the settings of Claude Code, or takes them out. The last one asked for wins.
+/// The app waits for `unfinished` before it ends.
 pub(crate) fn apply_aside(
     are_wanted: bool,
     log: ErrorLog,
+    unfinished: Option<Unfinished>,
     done: impl FnOnce(bool) + Send + 'static,
 ) {
     ARE_WANTED.store(are_wanted, Ordering::SeqCst);
     let _started = thread::Builder::new()
         .name("claude-hooks".to_owned())
         .spawn(move || {
+            let _until_it_ends = unfinished;
             let turn = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
             let outcome = apply(ARE_WANTED.load(Ordering::SeqCst));
             drop(turn);
