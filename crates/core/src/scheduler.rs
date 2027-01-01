@@ -12,6 +12,22 @@ struct Job<J> {
     id: J,
     every: Duration,
     next_at: Timestamp,
+    held: Option<Hold>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    until: Timestamp,
+    wait: Duration,
+}
+
+impl<J> Job<J> {
+    /// A clock that is set back does not make a hold longer.
+    fn held_until(&self, now: Timestamp) -> Option<Timestamp> {
+        let hold = self.held?;
+        let until = hold.until.min(now.plus(hold.wait));
+        (until > now).then_some(until)
+    }
 }
 
 impl<J: Copy + PartialEq> Default for Scheduler<J> {
@@ -31,26 +47,44 @@ impl<J: Copy + PartialEq> Scheduler<J> {
             id,
             every,
             next_at: first_at,
+            held: None,
         });
     }
 
     pub fn set_interval(&mut self, id: J, every: Duration, now: Timestamp) {
         if let Some(job) = self.job_mut(id) {
             job.every = every;
-            job.next_at = job.next_at.min(now.plus(every));
+            let next_at = job.next_at.min(now.plus(every));
+            job.next_at = job.held_until(now).unwrap_or(next_at);
         }
+    }
+
+    /// It waits this long even if its interval changes. Only `run_soon` ends the wait.
+    pub fn hold(&mut self, id: J, wait: Duration, now: Timestamp) {
+        if let Some(job) = self.job_mut(id) {
+            let until = now.plus(wait);
+            job.next_at = until;
+            job.held = Some(Hold { until, wait });
+        }
+    }
+
+    pub fn is_held(&self, id: J, now: Timestamp) -> bool {
+        let job = self.jobs.iter().find(|job| job.id == id);
+        job.is_some_and(|job| job.held_until(now).is_some())
     }
 
     pub fn reschedule(&mut self, id: J, every: Duration, now: Timestamp) {
         if let Some(job) = self.job_mut(id) {
             job.every = every;
             job.next_at = now.plus(every);
+            job.held = None;
         }
     }
 
     pub fn run_soon(&mut self, id: J, now: Timestamp) {
         if let Some(job) = self.job_mut(id) {
             job.next_at = now;
+            job.held = None;
         }
     }
 
@@ -65,9 +99,11 @@ impl<J: Copy + PartialEq> Scheduler<J> {
     pub fn take_due(&mut self, now: Timestamp) -> Vec<J> {
         let mut due = Vec::new();
         for job in &mut self.jobs {
-            job.next_at = job.next_at.min(now.plus(job.every));
+            let next_at = job.next_at.min(now.plus(job.every));
+            job.next_at = job.held_until(now).unwrap_or(next_at);
             if job.next_at <= now {
                 due.push(job.id);
+                job.held = None;
                 job.next_at = now.plus(job.every);
             }
         }
@@ -114,6 +150,36 @@ mod tests {
             scheduler.take_due(start.plus(Duration::from_secs(60))),
             Vec::<char>::new()
         );
+    }
+
+    #[test]
+    fn a_held_job_waits_whatever_its_interval_is() {
+        let hour = Duration::from_hours(1);
+        let mut scheduler = scheduler();
+        scheduler.hold(Task::Fast, hour, at(100));
+        scheduler.set_interval(Task::Fast, Duration::from_secs(5), at(200));
+        assert!(scheduler.is_held(Task::Fast, at(3_699)));
+        assert!(!scheduler.take_due(at(3_699)).contains(&Task::Fast));
+        assert!(scheduler.take_due(at(3_700)).contains(&Task::Fast));
+        assert!(!scheduler.is_held(Task::Fast, at(3_700)));
+        assert!(scheduler.take_due(at(3_705)).contains(&Task::Fast));
+    }
+
+    #[test]
+    fn a_held_job_runs_when_it_is_asked_for() {
+        let mut scheduler = scheduler();
+        scheduler.hold(Task::Fast, Duration::from_hours(1), at(100));
+        scheduler.run_soon(Task::Fast, at(200));
+        assert_eq!(scheduler.take_due(at(200)), vec![Task::Fast]);
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_make_a_hold_longer() {
+        let mut scheduler = Scheduler::new();
+        scheduler.add('a', Duration::from_secs(60), at(0));
+        scheduler.hold('a', Duration::from_hours(1), at(100_000));
+        assert_eq!(scheduler.take_due(at(1_000)), Vec::<char>::new());
+        assert_eq!(scheduler.next_due(), Some(at(4_600)));
     }
 
     #[test]
